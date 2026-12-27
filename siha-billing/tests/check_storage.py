@@ -20,6 +20,9 @@ import asyncpg
 import httpx
 from core import db, redis_store
 from core.billing import Payment, Promo, Rules
+from core.device_access import BLOCKED, FULL, REMOVED, UNSUPPORTED, Policy
+from panel.imperia_local import LocalNodes
+from stores import subscription_devices as slots
 from core.subscriptions import Tariff, Tier, TrialSettings
 from stores import subscription_billing as billing, subscriptions as store
 
@@ -405,6 +408,142 @@ async def exercise_last_promo(owner, pool, tariff_id, start):
             await owner.execute("DELETE FROM users WHERE user_id=ANY($1)", buyers + [inviter])
 
 
+async def exercise_devices(pool, user, start):
+    """The main fixture has five devices until day 90 and two for the next term."""
+    from api import web
+
+    sid = await pool.fetchval("SELECT id FROM subscriptions WHERE user_id=$1", user)
+    web.app.state.db = pool
+    async with pool.acquire() as conn:
+        initial = await slots.subscription_link(conn, user)
+        assert initial == await slots.subscription_link(conn, user)
+        tx = conn.transaction()
+        await tx.start()
+        try:
+            await slots.set_policy(conn, Policy(48, 12))
+            assert await slots.policy(conn) == Policy(48, 12)
+        finally:
+            await tx.rollback()
+    settings = await slots.policy(pool)
+    ttl = settings.ttl_hours
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
+                                 base_url=imperia.SITE) as client:
+        path = "/sub/" + initial.rsplit("/", 1)[1]
+        response = await client.get(path, headers={"X-Sub-Debug": "ignored"})
+        assert response.status_code == 200 and response.json()[0]["remarks"] == UNSUPPORTED
+        assert response.headers["profile-update-interval"] == str(settings.update_hours)
+        assert "no-store" in response.headers["cache-control"]
+        assert not await pool.fetchval(
+            "SELECT count(*) FROM subscription_devices WHERE subscription_id=$1", sid,
+        )
+        first = await client.get(path, headers={"X-HWID": "owner-device"})
+        assert first.status_code == 200 and len(first.json()) == 2
+        async with pool.acquire() as conn:
+            link = await slots.subscription_link(conn, user, renew=True)
+        assert link != initial and (await client.get(path)).status_code == 404
+        token = link.rsplit("/", 1)[1]
+        refreshed = await client.get("/sub/" + token, headers={"X-HWID": "owner-device"})
+        assert refreshed.json() == first.json()
+
+    async def get(hwid, moment, nodes=slots.NODES):
+        async with pool.acquire() as conn:
+            value = await slots.fetch_subscription(conn, token, hwid, at=moment, nodes=nodes)
+            return value[0] if value else None
+
+    async def clients():
+        rows = await pool.fetch(
+            """SELECT * FROM simulated_device_clients WHERE subscription_id=$1
+               ORDER BY device_num,node""", sid,
+        )
+        return {(r["device_num"], r["node"]): r["client_uuid"] for r in rows}
+
+    async def change(action, number, moment):
+        async with pool.acquire() as conn:
+            await slots.manage(conn, user, action, number, at=moment)
+
+    async def maintain(moment, nodes=slots.NODES):
+        async with pool.acquire() as conn:
+            await slots.maintain(conn, user, at=moment, nodes=nodes)
+
+    hour = timedelta(hours=1)
+    now = start + timedelta(days=61, hours=1)
+    for name in ("two", "three", "four"):
+        await get(name, now)
+    before = await clients()
+    assert len(before) == 8
+    claimants = ("five", "six", "seven")
+    attempts = await asyncio.gather(*(get(name, now) for name in claimants))
+    assert sum(body[0]["remarks"] == FULL for body in attempts) == 2
+    assert len(await clients()) == 10
+    assert await get("owner-device", now) == first.json()
+    labels = await pool.fetch(
+        """SELECT c.email, c.limit_ip, c.device_num, a.short_id, a.public_id
+           FROM simulated_device_clients c JOIN subscription_access a USING(subscription_id)
+           WHERE subscription_id=$1""", sid,
+    )
+    for row in labels:
+        assert row["email"] == f"{row['short_id']}_{row['public_id']}_{row['device_num']}"
+        assert row["limit_ip"] == 4
+
+    initial_keys = await clients()
+    await get("two", now + hour * ttl - timedelta(seconds=1))
+    assert await clients() == initial_keys
+    rotated = await asyncio.gather(*(get("two", now + hour * ttl) for _ in range(3)))
+    assert rotated[0] == rotated[1] == rotated[2]
+    keys = await clients()
+    assert {k for k in keys if keys[k] != initial_keys[k]} == {(2, "alpha"), (2, "beta")}
+    assert await pool.fetchval(
+        "SELECT generation FROM subscription_devices WHERE subscription_id=$1 AND device_num=2", sid,
+    ) == 2
+    partial = LocalNodes(frozenset({"beta"}))
+    assert len(await get("three", now + hour * (ttl + 1), partial)) == 1
+    degraded = await clients()
+    assert degraded[3, "beta"] == keys[3, "beta"] and degraded[3, "alpha"] != keys[3, "alpha"]
+    offline_nodes = LocalNodes(frozenset({"alpha", "beta"}))
+    assert await get("four", now + hour * (ttl + 1), offline_nodes) == []
+    assert await clients() == degraded
+    await maintain(now + hour * (ttl + 2))
+    recovered = await clients()
+    assert recovered[3, "beta"] != keys[3, "beta"]
+    assert recovered[3, "alpha"] == degraded[3, "alpha"]
+    assert recovered[4, "alpha"] != degraded[4, "alpha"]
+
+    # A worker pass without a request rotates only keys that reached 72 hours.
+    if ttl + 2 < 72:
+        prior = await clients()
+        await maintain(now + hour * 72)
+        forced = await clients()
+        assert {k[0] for k in forced if forced[k] != prior[k]} == {1, 5}
+    race = now + hour * (ttl + 72)
+    await asyncio.gather(maintain(race), get("two", race))
+    assert await pool.fetchval(
+        "SELECT generation FROM subscription_devices WHERE subscription_id=$1 AND device_num=2", sid,
+    ) == 3
+
+    end = start + timedelta(days=90)
+    await get("three", end - 2 * hour)
+    await get("four", end - hour)
+    result = await slots.sweep(pool, at=end, user_id=user)
+    assert result == {"checked": 1, "failed": 0}
+    assert {key[0] for key in await clients()} == {3, 4}
+    assert (await get("two", end))[0]["remarks"] == FULL
+    await change("remove", 3, end)
+    assert (await get("three", end))[0]["remarks"] == REMOVED
+    assert len(await get("three", end + hour)) == 2
+    await change("block", 4, end + hour)
+    await change("reset", None, end + hour)
+    assert not await clients()
+    assert (await get("four", end + 2 * hour))[0]["remarks"] == BLOCKED
+    await change("unblock", 4, end + 2 * hour)
+    assert len(await get("four", end + 2 * hour)) == 2
+    async with pool.acquire() as conn:
+        listed = await slots.devices(conn, user, at=end + 2 * hour)
+        assert len(listed) == 5 and all("hwid_hash" not in row for row in listed)
+    assert await get("four", start + timedelta(days=180)) is None
+    assert not await clients()
+    print("Devices: signed GET, concurrent slots, per-node rotation, retry, downgrade and expiry passed")
+
+
 async def run(with_redis):
     owner = await asyncpg.connect(
         host=imperia.HOST, port=imperia.PG_PORT, database=imperia.DATABASE,
@@ -412,7 +551,7 @@ async def run(with_redis):
     )
     try:
         assert await owner.fetchval("SELECT current_setting('imperia.profile',true)") == "test"
-        assert await owner.fetchval("SELECT max(version) FROM imperia_meta.migrations") == 4
+        assert await owner.fetchval("SELECT max(version) FROM imperia_meta.migrations") == 5
         if with_redis:
             await check_redis()
         async with await db.create_pool(min_size=1, max_size=5) as pool:
@@ -428,7 +567,9 @@ async def run(with_redis):
                     await exercise_billing(conn, user, tariff_id, datetime(2030, 1, 1, tzinfo=UTC))
                 await exercise_last_promo(owner, pool, tariff_id, datetime(2030, 1, 1, tzinfo=UTC))
                 await exercise_trial(pool, user, tariff_id, datetime(2030, 1, 1, tzinfo=UTC))
-                await exercise(owner, pool, user, tariff_id, datetime(2030, 1, 1, tzinfo=UTC))
+                start = datetime.now(UTC) - timedelta(days=61, minutes=1)
+                await exercise(owner, pool, user, tariff_id, start)
+                await exercise_devices(pool, user, start)
                 await check_pages(pool, name, with_redis)
             finally:
                 # Delete only this run's unique test data, never flush a DB.

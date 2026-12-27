@@ -145,7 +145,8 @@ def test_xray_artifacts():
 @pytest.mark.asyncio
 async def test_only_permitted_worker_jobs_run():
     settings = arq_worker.WorkerSettings
-    assert settings.functions == [arq_worker.health_check] and not settings.cron_jobs
+    assert settings.functions == [arq_worker.health_check]
+    assert [job.coroutine for job in settings.cron_jobs] == [arq_worker.maintain_devices]
     for job in settings.functions:
         results = await asyncio.gather(job({}), job({}))
         assert all(result["ok"] for result in results)

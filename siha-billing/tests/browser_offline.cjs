@@ -12,6 +12,7 @@ async function check(browser, { url, html, csp }) {
   let requests = 0;
   const billing = {rules:{threshold_kopecks:10000, bonus_kopecks:5000, rate_bps:1000,
                           active_draw:null, allow_referral:false}, draws:[], promos:[]};
+  let policy = {ttl_hours:24, update_hours:24};
   let trial = {enabled:false, duration_days:3, price_kopecks:0};
   await ctx.routeWebSocket("**/*", socket => {
     denied.push("WebSocket");
@@ -32,6 +33,10 @@ async function check(browser, { url, html, csp }) {
     if (/^\/admin\/static\/admin_dashboard\.(js|css)$/.test(target.pathname)) {
       return route.fulfill({ path: path.join(__dirname, "../frontend/static",
                                             path.basename(target.pathname)) });
+    }
+    if (target.pathname === "/admin/api/config/device-policy") {
+      if (req.method() === "POST") policy = req.postDataJSON();
+      return route.fulfill({ json:policy });
     }
     if (target.pathname === "/admin/api/config/trial") {
       if (req.method() === "POST") trial = req.postDataJSON();
@@ -70,6 +75,13 @@ async function check(browser, { url, html, csp }) {
   }
   if (new URL(url).pathname === "/admin") {
     page.setDefaultTimeout(4000);
+    await page.locator("#tab-sub-settings").click();
+    const settingsForm = page.locator("#device-policy");
+    await settingsForm.locator("[name=ttl_hours]").fill("48");
+    await settingsForm.locator("[name=update_hours]").fill("12");
+    await settingsForm.getByRole("button").click();
+    await settingsForm.getByText("Настройки сохранены.").waitFor();
+    assert.deepEqual(policy, {ttl_hours:48, update_hours:12});
     await page.locator("#tab-trial").click();
     const form = page.locator("#trial-form");
     await form.getByRole("checkbox").check();

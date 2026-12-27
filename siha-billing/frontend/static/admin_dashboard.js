@@ -525,47 +525,32 @@ async function nnDelete(id){
   else alert(j.msg||'Ошибка');
 }
 
-async function loadSubSettings(){
-  const j=await(await fetch('/admin/api/sub-settings')).json();
-  const items=j.items||[];
-  const box=document.getElementById('sub-settings-list');
-  if(!items.length){box.innerHTML='<div class="text-gray-500 text-center py-8">Настроек нет</div>';return;}
-  box.innerHTML=items.map(it=>{
-    const placeholder=esc(it.placeholder||'');
-    const value=esc(it.value||'');
-    const def=esc(it.default||'');
-    const defLabel=def?`Дефолт: <code>${def}</code>`:'Дефолт берётся из .env';
-    // kind==textarea → многострочное поле (для per_app_list и т.п. длинных
-    // значений). По умолчанию — обычный input, как было.
-    const isArea=it.kind==='textarea';
-    const field=isArea
-      ? `<textarea id="ss-${esc(it.key)}" rows="8" placeholder="${placeholder}"
-           class="flex-1 bg-black/60 border border-gray-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-blue-500">${value}</textarea>`
-      : `<input type="text" id="ss-${esc(it.key)}" value="${value}" placeholder="${placeholder}"
-           class="flex-1 bg-black/60 border border-gray-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500"/>`;
-    const layoutClass=isArea?'flex flex-col gap-2':'flex gap-2';
-    return `<div class="bg-gray-800 rounded-2xl p-4 border border-gray-700">
-      <label class="font-semibold block mb-1">${esc(it.title)}</label>
-      <div class="text-xs text-gray-500 mb-2"><code>${esc(it.key)}</code> · ${defLabel}</div>
-      <div class="${layoutClass}">
-        ${field}
-        <button onclick="saveSubSetting('${esc(it.key)}')"
-                class="bg-blue-600 hover:bg-blue-500 px-4 py-2 rounded-lg text-sm font-semibold whitespace-nowrap ${isArea?'self-end':''}">
-          <i class="fa-solid fa-floppy-disk mr-1"></i> Сохранить
-        </button>
-      </div>
-    </div>`;
-  }).join('');
+async function loadSubSettings(save = false) {
+  const form = document.getElementById('device-policy');
+  const group = form.querySelector('fieldset');
+  const output = form.querySelector('output');
+  if (form.dataset.busy) return;
+  form.dataset.busy = '1';
+  group.disabled = true;
+  output.textContent = save ? 'Сохраняем…' : 'Загружаем…';
+  try {
+    const fields = form.elements;
+    const values = await configRequest('device-policy', save ? {
+      ttl_hours:fields.ttl_hours.valueAsNumber, update_hours:fields.update_hours.valueAsNumber
+    } : undefined);
+    fields.ttl_hours.value = values.ttl_hours;
+    fields.update_hours.value = values.update_hours;
+    group.disabled = false;
+    output.textContent = save ? 'Настройки сохранены.' : '';
+  } catch (e) {
+    output.textContent = e.message;
+    group.disabled = !save;
+  } finally { delete form.dataset.busy; }
 }
-
-async function saveSubSetting(key){
-  const value=document.getElementById('ss-'+key).value;
-  const j=await(await fetch('/admin/api/sub-settings/save',{
-    method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({key,value})
-  })).json();
-  if(j.status==='ok'){loadSubSettings();}else alert(j.msg||'Ошибка');
-}
+document.getElementById('device-policy').addEventListener('submit', event => {
+  event.preventDefault();
+  loadSubSettings(true);
+});
 
 /* ---- СЕРВЕРЫ ---- */
 function toggleAuthFields() {
@@ -5552,7 +5537,7 @@ function billingUnits(value) {
 function billingDecimal(value) {
   return String(value).padStart(3, '0').replace(/(..)$/, ',$1');
 }
-async function billingRequest(path, body) {
+async function configRequest(path, body) {
   const options = {cache:'no-store'};
   if (body) Object.assign(options, {method:'POST', headers:{'Content-Type':'application/json'},
                                     body:JSON.stringify(body)});
@@ -5575,7 +5560,7 @@ async function loadSubscriptionPayments() {
   const labels = {settled:'Зачислен', failed:'Отклонён', review:'Нужна сверка'};
   const operations = {purchase:'Покупка', trial:'Пробный доступ', renew:'Продление', upgrade:'Повышение тира'};
   try {
-    const {items} = await billingRequest('payments');
+    const {items} = await configRequest('payments');
     box.textContent = items.length ? '' : 'Событий пока нет.';
     for (const p of items) {
       billingItem(box, `${labels[p.result]} · ${operations[p.operation]} · ${billingDecimal(p.amount_kopecks)} ₽`,
@@ -5612,8 +5597,8 @@ function renderDiscounts(promos) {
     button.onclick = async () => {
       button.disabled = true;
       try {
-        await billingRequest('promos', {disable:p.code});
-        renderDiscounts((await billingRequest('billing')).promos);
+        await configRequest('promos', {disable:p.code});
+        renderDiscounts((await configRequest('billing')).promos);
       } catch (e) {
         discountForm.querySelector('output').textContent = e.message;
         button.disabled = false;
@@ -5627,7 +5612,7 @@ async function loadBilling() {
   output.textContent = 'Загрузка…';
   for (const form of [referralForm, discountForm]) form.querySelector('fieldset').disabled = true;
   try {
-    const {rules, draws, promos} = await billingRequest('billing');
+    const {rules, draws, promos} = await configRequest('billing');
     const f = referralForm.elements;
     f.threshold.value = billingDecimal(rules.threshold_kopecks);
     f.bonus.value = billingDecimal(rules.bonus_kopecks);
@@ -5651,7 +5636,7 @@ for (const form of [referralForm, discountForm]) {
     output.textContent = 'Сохраняем…';
     try {
       if (form === referralForm) {
-        const {rules} = await billingRequest('billing', {
+        const {rules} = await configRequest('billing', {
           threshold_kopecks:billingUnits(f.threshold.value), bonus_kopecks:billingUnits(f.bonus.value),
           rate_bps:billingUnits(f.rate.value), active_draw:f.draw.value.trim() || null,
           allow_referral:f.allow.checked
@@ -5659,12 +5644,12 @@ for (const form of [referralForm, discountForm]) {
         if (rules.active_draw) drawPolicies.set(rules.active_draw, rules.allow_referral);
         output.textContent = 'Настройки сохранены.';
       } else {
-        await billingRequest('promos', {code:f.code.value, kind:f.kind.value,
+        await configRequest('promos', {code:f.code.value, kind:f.kind.value,
           value:billingUnits(f.amount.value), max_uses:f.uses.valueAsNumber,
           expires_at:new Date(f.expiry.value).toISOString()});
         form.reset();
         output.textContent = 'Промокод создан.';
-        renderDiscounts((await billingRequest('billing')).promos);
+        renderDiscounts((await configRequest('billing')).promos);
       }
     } catch (e) { output.textContent = e.message; }
     finally { group.disabled = false; }

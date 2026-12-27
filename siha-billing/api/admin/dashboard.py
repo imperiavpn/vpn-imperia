@@ -11,7 +11,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
 from core.subscriptions import TrialSettings
-from stores import subscriptions
+from core.device_access import Policy
+from stores import subscriptions, subscription_devices
 
 from core.utils import msk
 
@@ -567,6 +568,28 @@ async def api_traffic(request: Request, scope: str = "user",
                      "total_human": users_store.format_bytes(int(r["up"]) + int(r["down"]))}
                     for r in rows
                 ]}
+
+@router.get("/api/config/device-policy")
+async def read_device_policy(request: Request):
+    if not _is_authed(request):
+        return _need_login_json()
+    return await subscription_devices.policy(request.app.state.db)
+
+
+@router.post("/api/config/device-policy")
+async def save_device_policy(request: Request):
+    if not _is_authed(request):
+        return _need_login_json()
+    try:
+        data = await request.json()
+        if not isinstance(data, dict) or set(data) != {"ttl_hours", "update_hours"}:
+            raise ValueError("Invalid policy")
+        settings = Policy(**data)
+    except ValueError:
+        return JSONResponse({"msg": "Укажите целые часы от 1 до 72."}, status_code=422)
+    await subscription_devices.set_policy(request.app.state.db, settings)
+    return settings
+
 
 @router.get("/api/config/trial")
 async def read_trial(request: Request):

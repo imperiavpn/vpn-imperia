@@ -28,6 +28,8 @@ from fastapi.responses import (
 from pydantic import BaseModel
 
 from core import auth
+from core.device_access import TOKEN
+from stores import subscription_devices
 
 from bot import bot_content as bc
 
@@ -131,20 +133,6 @@ async def lifespan(app: FastAPI):
     app.state._site_content_task = _asyncio.create_task(
         site_content_store.start_invalidation_listener()
     )
-    # Часть 2: дублирующий маршрут подписки по новому пути (SUB_PATH) — для CDN-
-    # фронтинга origin→master. Старый /sub остаётся навсегда. Регистрируем при
-    # старте, если SUB_PATH валиден (8 букв/цифр) и не совпадает с системным
-    # префиксом. Смена SUB_PATH требует рестарта sihaweb (маршрут фиксируется тут).
-    _sp = config.SUB_PATH
-    _sp_reserved = {"sub", "api", "app", "connect", "geo", "tgapp", "payment",
-                    "admin", "static", "health", "metrics", "ref", "auth", "pay"}
-    if _sp and _sp.lower() not in _sp_reserved:
-        try:
-            app.add_api_route(f"/{_sp}/{{device_id}}", get_subscription,
-                              methods=["GET"], include_in_schema=False)
-            log.info("Подписка: доп. маршрут /%s/{device_id} активен", _sp)
-        except Exception as e:
-            log.warning("Не зарегистрирован маршрут подписки /%s: %s", _sp, e)
     try:
         yield
     finally:
@@ -176,11 +164,12 @@ app.middleware("http")(security_headers.security_headers_middleware)
 
 @app.middleware("http")
 async def local_preview(request, call_next):
-    """The offline simulation has its own entry point. Keep the web preview read-only."""
+    """Only the signed subscription GET may mutate device bindings on this stand."""
     path = request.url.path
     if request.method not in {"GET", "HEAD"} or not (
         path in {"/", "/pricing", "/health", "/health/ready", "/metrics", "/favicon.ico"}
         or path.startswith("/api/brand/")
+        or (request.method == "GET" and path.startswith("/sub/") and TOKEN.fullmatch(path[5:]))
     ):
         return JSONResponse({"status": "disabled", "profile": config.PROFILE}, status_code=403)
     return await call_next(request)
@@ -2320,7 +2309,26 @@ async def _lifeline_diag(device) -> str:
         uris_count=uris_count, sid=sid, marker=marker)
 
 
-@app.get("/sub/{device_id}")
+@app.get("/sub/{token}", include_in_schema=False)
+async def imperia_subscription(request: Request, token: str):
+    headers = {"Cache-Control": "private, no-store", "Vary": "X-HWID"}
+    hwids = request.headers.getlist("x-hwid")
+    try:
+        async with request.app.state.db.acquire() as conn:
+            result = await subscription_devices.fetch_subscription(
+                conn, token, hwids[0] if len(hwids) == 1 else None,
+            )
+    except Exception as exc:
+        log.warning("Subscription unavailable (%s)", type(exc).__name__)
+        return JSONResponse([], status_code=503, headers=headers)
+    if result is None:
+        return JSONResponse([], status_code=404, headers=headers)
+    profiles, update_hours = result
+    headers["profile-update-interval"] = str(update_hours)
+    return JSONResponse(profiles, status_code=200 if profiles else 503, headers=headers)
+
+
+# Legacy helper for isolated compatibility tests only. Never register or fall back to it.
 async def get_subscription(request: Request, device_id: str):
     """Тонкая обёртка: /sub на боевом НИКОГДА не должен отдавать 500. Любая
     необработанная ошибка основного пути (транзиентный сбой БД/xray/Redis на

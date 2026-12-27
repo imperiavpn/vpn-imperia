@@ -1,4 +1,4 @@
-"""Local worker. Only the health job is registered."""
+"""Local worker. Health checks and isolated subscription device maintenance."""
 
 import asyncio
 import logging
@@ -6,7 +6,9 @@ import os
 import time
 from datetime import datetime, UTC
 
+from arq import cron
 from arq.connections import RedisSettings
+from stores import subscription_devices
 
 from core import config
 
@@ -39,16 +41,7 @@ logging.basicConfig(
 
 
 async def health_check(ctx) -> str:
-    """No-op task — для проверки что воркер живёт и принимает задачи.
-
-    Дёрнуть из shell:
-        echo "from arq import create_pool; from arq.connections import RedisSettings; \\
-              import asyncio; \\
-              async def m(): \\
-                p = await create_pool(RedisSettings()); \\
-                await p.enqueue_job('health_check'); \\
-              asyncio.run(m())" | venv/bin/python
-    """
+    """Confirm that the isolated worker accepts jobs."""
     now = datetime.now(UTC).isoformat()
     log.info("health_check: ts=%s job_id=%s", now, ctx.get("job_id"))
     return {"ok": True, "ts": now}
@@ -686,6 +679,11 @@ async def shutdown(ctx) -> None:
         await pool.close()
 
 
+async def maintain_devices(ctx):
+    """Retry failed syncs and enforce expiry, lower tiers and the 72-hour deadline."""
+    return await subscription_devices.sweep(ctx["db"])
+
+
 class WorkerSettings:
     """Конфигурация arq воркера.
 
@@ -696,9 +694,9 @@ class WorkerSettings:
         port=config.REDIS_PORT, password=config.REDIS_PASSWORD,
         database=config.REDIS_DB_ARQ,
     )
-    # No retries, billing, node actions or external schedules on this stand.
+    # The only scheduled task uses the local PostgreSQL node simulator.
     functions = [health_check]
-    cron_jobs = []
+    cron_jobs = [cron(maintain_devices, second=0, run_at_startup=True, unique=True)]
     on_startup = startup
     on_shutdown = shutdown
     # Максимум одновременно выполняемых задач в одном воркере.

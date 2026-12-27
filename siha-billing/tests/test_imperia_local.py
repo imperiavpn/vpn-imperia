@@ -82,7 +82,7 @@ def test_offline_process_boundary(expected_denials):
 def test_no_inherited_files_in_bundle():
     paths = {p.relative_to(check_package.BASE).as_posix() for p in check_package.package_paths()}
     assert {"scripts/001_imperia.sql", "scripts/002_subscriptions.sql",
-            "scripts/003_checkout.sql", "scripts/004_billing.sql", "local.py", "core/imperia.py"} <= paths
+            "scripts/003_checkout.sql", "scripts/004_billing.sql", "scripts/005_devices.sql", "local.py", "core/imperia.py"} <= paths
     assert not any(p.startswith(("scripts/systemd/", "tests/", "scripts/ops/", ".env"))
                    or p.endswith(".md") for p in paths)
     with pytest.raises(ValueError):
@@ -111,7 +111,7 @@ async def test_clients_agree_on_isolated_redis():
     from stores import sub_cache
     from workers.arq_worker import WorkerSettings
 
-    assert not WorkerSettings.cron_jobs
+    assert [job.coroutine.__name__ for job in WorkerSettings.cron_jobs] == ["maintain_devices"]
     assert await arq_client.enqueue("reconcile_pending_payments") is None
     for client in (arq_client._redis_settings(), WorkerSettings.redis_settings):
         assert (client.host, client.port, client.password) == (

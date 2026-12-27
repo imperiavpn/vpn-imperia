@@ -711,12 +711,24 @@
     </div>
   </div>
 
-  <!-- ВКЛАДКА: ПОДПИСКА (/sub headers) -->
-  <div id="view-sub-settings" class="hidden">
-    <h2 class="text-lg font-bold mb-1">Настройки подписки</h2>
-    <p class="text-xs text-gray-500 mb-5">Эти значения отдаются в HTTP-заголовках <code>/sub</code> и показываются в VPN-клиентах (HAPP, V2Box, Hiddify, V2RayTun). Изменения подхватываются мгновенно — без рестарта sihaweb. Пустое поле = брать дефолт (из .env или хардкода).</p>
-    <div id="sub-settings-list" class="space-y-4 max-w-3xl"><div class="text-gray-500 text-center py-8">Загрузка...</div></div>
-  </div>
+  <section id="view-sub-settings" class="hidden billing-panel">
+    <h2>Подписка и устройства</h2>
+    <p>Ключи каждого устройства меняются независимо.</p>
+    <form id="device-policy">
+      <fieldset disabled>
+        <label>Срок действия ключей до ротации, ч
+          <input type="number" name="ttl_hours" min="1" max="72" required>
+        </label>
+        <small>После этого срока ключи сменятся при следующем запросе устройства. Через 72 часа они сменятся даже без запроса.</small>
+        <label>Интервал обновления в приложении, ч
+          <input type="number" name="update_hours" min="1" max="72" required>
+        </label>
+        <small>Клиент получает интервал в заголовке profile-update-interval. Лимит IP на одно устройство — 4.</small>
+        <button type="submit">Сохранить</button>
+      </fieldset>
+      <output role="status"></output>
+    </form>
+  </section>
 
   <!-- ВКЛАДКА: СИСТЕМА -->
   <div id="view-system" class="hidden">

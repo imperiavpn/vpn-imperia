@@ -125,7 +125,8 @@ async def verify_pg():
         for table in ("users", "devices", "servers", "master_ips", "domain_pool",
                       "edge_domains", "cdn_fronts", "node_tokens", "payments",
                       "subscriptions", "subscription_periods", "subscription_orders", "subscription_checkouts",
-                      "subscription_payments", "referral_entries"):
+                      "subscription_payments", "referral_entries", "subscription_access",
+                      "subscription_devices", "simulated_device_clients"):
             if await conn.fetchval(f"SELECT EXISTS (SELECT FROM {table})"):
                 raise RuntimeError(f"Expected an empty table: {table}")
         if await conn.fetchval("SELECT EXISTS (SELECT FROM plans WHERE is_active)"):
@@ -198,7 +199,7 @@ def main():
         import uvicorn
         app = "api.web:app" if cmd == "web" else "api.admin_app:app"
         uvicorn.run(app, host=env.HOST, port=env.WEB_PORT + int(cmd == "admin"),
-                    loop="asyncio", proxy_headers=False)
+                    loop="asyncio", proxy_headers=False, access_log=(cmd == "admin"))
     elif cmd == "worker":
         from arq import run_worker
         from workers.arq_worker import WorkerSettings
