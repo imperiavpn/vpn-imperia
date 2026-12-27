@@ -26,7 +26,7 @@ async def create_tariff(conn, tariff: Tariff, *, active: bool = False, descripti
 
 async def catalogue(conn) -> list[dict]:
     rows = await conn.fetch(
-        """SELECT t.id, t.name, t.description, t.duration_days, p.device_limit, p.total_kopecks
+        """SELECT t.id, t.name, t.description, t.duration_days, t.base_tickets, p.device_limit, p.total_kopecks
            FROM tariffs t JOIN tariff_tiers p ON p.tariff_id = t.id
            WHERE t.is_active AND NOT t.is_trial ORDER BY t.duration_days, t.id, p.device_limit"""
     )
@@ -34,7 +34,7 @@ async def catalogue(conn) -> list[dict]:
     for row in rows:
         item = items.setdefault(row["id"], {
             "id": row["id"], "name": row["name"], "description": row["description"],
-            "duration_days": row["duration_days"], "tiers": [],
+            "duration_days": row["duration_days"], "tiers": [], "base_tickets": row["base_tickets"],
         })
         item["tiers"].append(Tier(row["device_limit"], row["total_kopecks"]))
     return list(items.values())
@@ -113,8 +113,9 @@ async def _tail(conn, user_id: int):
 
 async def create_order(conn, *, order_id: UUID, user_id: int, operation: str,
                        tariff_id: int, devices: int, at: datetime,
-                       promo_code: str | None = None, referral_kopecks: int = 0) -> Order:
-    """Final checkout after user consent. No invoice for a fully covered order."""
+                       promo_code: str | None = None, referral_kopecks: int = 0,
+                       preview: bool = False) -> Order:
+    """Price under the same locks for previews and checkout. Previews never reserve or activate."""
     promo_code = normalize_code(promo_code) if promo_code is not None else None
     integer(referral_kopecks, 0, 2**63 - 1)
     if type(devices) is not int or type(tariff_id) is not int:
@@ -145,6 +146,8 @@ async def create_order(conn, *, order_id: UUID, user_id: int, operation: str,
             tail=tail, current=current,
         )
         order = await billing.price_order(conn, order, promo_code, referral_kopecks)
+        if preview:
+            return order
         await conn.execute(
             """INSERT INTO subscription_checkouts
                (order_id, user_id, operation, tariff_id, duration_days, device_limit,

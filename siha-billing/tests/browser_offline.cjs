@@ -56,7 +56,7 @@ async function check(browser, { url, html, csp }) {
       return route.fulfill({json:{self:"123",items:members}});
     }
     if (target.pathname === "/api/csrf") return route.fulfill({json:{token:"fixture"}});
-    if (target.pathname === "/api/draw") {
+    if (["/api/v1/draw","/api/v1/draw/phone"].includes(target.pathname)) {
       if (req.method() === "POST") {
         assert.equal(req.headers()["x-csrf-token"], "fixture");
         phone = req.postDataJSON().phone;

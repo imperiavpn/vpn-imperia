@@ -5,13 +5,21 @@ import secrets
 from core.admin_access import FULL, READ_ONLY, Principal
 
 
+async def consume_launch(conn, launch_hash: bytes) -> bool:
+    await conn.execute("DELETE FROM imperia_launches WHERE expires_at <= now()")
+    return bool(await conn.fetchval(
+        """INSERT INTO imperia_launches(launch_hash) VALUES ($1)
+           ON CONFLICT DO NOTHING RETURNING true""", launch_hash,
+    ))
+
+
 async def open_session(conn, user: int, launch_hash: bytes) -> tuple[str, str] | None:
     token = "tg." + secrets.token_hex(32)
     async with conn.transaction():
         role = await conn.fetchval(
             "SELECT role FROM imperia_admins WHERE telegram_id=$1 FOR SHARE", user,
         )
-        if not role:
+        if not role or not await consume_launch(conn, launch_hash):
             return None
         await conn.execute("DELETE FROM imperia_admin_sessions WHERE expires_at <= now()")
         created = await conn.fetchval(

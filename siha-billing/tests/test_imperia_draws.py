@@ -106,6 +106,8 @@ async def test_profile_signed_session_only_and_csrf(monkeypatch):
     from api import web
 
     pool = MagicMock()
+    conn = pool.acquire.return_value.__aenter__.return_value
+    conn.fetchrow = AsyncMock(side_effect=[{"tg_id": None}, {}])
     monkeypatch.setattr(web.app.state, "db", pool, raising=False)
     monkeypatch.setattr(draws, "save_phone", AsyncMock())
     monkeypatch.setattr(draws, "profile", AsyncMock(return_value={"code": "TEST", "phone": None, "tickets": 2}))
@@ -125,7 +127,7 @@ async def test_profile_signed_session_only_and_csrf(monkeypatch):
         assert res.status_code == 200 and "no-store" in res.headers["cache-control"]
         draws.save_phone.assert_awaited_once_with(pool.acquire.return_value.__aenter__.return_value,
                                                  123, data["phone"])
-        draws.profile.assert_awaited_once_with(pool, 123)
+        draws.profile.assert_awaited_once_with(conn, 123)
 
 
 @pytest.mark.asyncio

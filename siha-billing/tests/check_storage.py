@@ -742,7 +742,7 @@ async def run(with_redis):
     )
     try:
         assert await owner.fetchval("SELECT current_setting('imperia.profile',true)") == "test"
-        assert await owner.fetchval("SELECT max(version) FROM imperia_meta.migrations") == 7
+        assert await owner.fetchval("SELECT max(version) FROM imperia_meta.migrations") == 8
         await check_postgres(owner)
         if with_redis:
             await check_redis()
@@ -756,7 +756,9 @@ async def run(with_redis):
                 )
             try:
                 async with pool.acquire() as conn:
+                    from tests.check_customer_api import exercise as exercise_api
                     await exercise_admin(conn)
+                    await exercise_api(conn, tariff_id, with_redis)
                     await exercise_billing(conn, user, tariff_id, datetime(2030, 1, 1, tzinfo=UTC))
                 await exercise_last_promo(owner, pool, tariff_id, datetime(2030, 1, 1, tzinfo=UTC))
                 await exercise_trial(pool, user, tariff_id, datetime(2030, 1, 1, tzinfo=UTC))

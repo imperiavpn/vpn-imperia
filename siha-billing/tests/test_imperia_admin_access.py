@@ -114,7 +114,7 @@ async def test_every_restricted_route_denied_to_reader(monkeypatch):
         assert "Только чтение" in response.text and "draw-remind" not in response.text
         assert all(m == "GET" for m, _ in admin_app.READ)
         assert {p.rsplit("/", 1)[1] for _, p in admin_app.READ} == {
-            "admin", "billing", "device-policy", "trial", "tariff-tickets", "payments",
+            "admin", "billing", "device-policy", "trial", "tariff-tickets", "payments", "summary",
         }
         for method, path in admin_app.FULL_ONLY:
             result = await api.request(method, path, json={"role": FULL, "telegram_id": str(USER)})

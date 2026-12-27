@@ -148,8 +148,6 @@ async def read_session_token(token: str) -> int | None:
         except Exception as e:
             log.warning("read_session: redis fail on et check (%s) — assume revoked", e)
             return None
-        log.info("read_session et check: cookie_et_prefix=%s redis_returned=%s",
-                 cookie_et[:8], redis_uid)
         if redis_uid != str(uid):
             log.info("read_session: revoked by entry_token (uid=%s, redis=%s)",
                      uid, redis_uid)

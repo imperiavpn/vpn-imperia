@@ -44,6 +44,7 @@ from core import metrics
 from core import security_headers
 
 from api.admin import _common as common
+from api.admin.cabinet import router as cabinet_router
 from core import imperia
 from core.admin_access import FULL, READ_ONLY, Principal
 from stores import admin_access
@@ -165,6 +166,24 @@ async def admin_access_middleware(request: Request, call_next):
 
 
 app.include_router(admin_router)
+# Reuse the exact same handlers and permission class for each existing versioned alias.
+for permissions in (READ, FULL_ONLY, PUBLIC):
+    for method, path in sorted(permissions):
+        if not path.startswith("/admin/api/"):
+            continue
+        endpoint = next(route.endpoint for route in admin_router.routes
+                        if route.path == path and method in route.methods)
+        alias = path.replace("/admin/api/", "/admin/api/v1/", 1)
+        app.add_api_route(alias, endpoint, methods=[method])
+        permissions.add((method, alias))
+
+app.include_router(cabinet_router)
+READ.add(("GET", "/admin/api/v1/summary"))
+FULL_ONLY.update({
+    ("GET", "/admin/api/v1/account"), ("GET", "/admin/api/v1/support"),
+    ("GET", "/admin/api/v1/support/history"), ("GET", "/admin/api/v1/support/file"),
+    ("POST", "/admin/api/v1/support/reply"), ("POST", "/admin/api/v1/support/close"),
+})
 
 # Sprint 1.D.1: HTTP auto-instrumentation + /metrics endpoint.
 _instrumentator = Instrumentator(

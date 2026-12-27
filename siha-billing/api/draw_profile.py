@@ -5,7 +5,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from core import auth
-from stores import draws
+from stores import cabinet
 
 router = APIRouter()
 PRIVATE = {"Cache-Control": "private, no-store"}
@@ -30,9 +30,11 @@ async def account(request: Request):
             data = await request.json()
             if not isinstance(data, dict) or set(data) != {"phone"}:
                 raise ValueError("Unexpected fields")
-            async with request.app.state.db.acquire() as conn:
-                await draws.save_phone(conn, user_id, data["phone"])
-        result = await draws.profile(request.app.state.db, user_id)
+        async with request.app.state.db.acquire() as conn:
+            customer = await cabinet.account(conn, user_id)
+            result = await customer.phone(data["phone"]) if request.method == "POST" else await customer.draw()
+    except PermissionError:
+        return JSONResponse({"msg": "Доступ закрыт."}, status_code=403, headers=PRIVATE)
     except ValueError:
         return JSONResponse({"msg": "Проверьте номер телефона и аккаунт."}, status_code=422, headers=PRIVATE)
     return JSONResponse(result, headers=PRIVATE)

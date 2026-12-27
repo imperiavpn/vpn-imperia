@@ -44,9 +44,9 @@ async function profile(save) {
         headers:{'Content-Type':'application/json','X-CSRF-Token':(await csrf.json()).token},
         body:JSON.stringify({phone:form.elements.phone.value})});
     }
-    const response = await fetch('/api/draw',options);
+    const response = await fetch(save ? '/api/v1/draw/phone' : '/api/v1/draw',options);
     const data = await response.json();
-    if (!response.ok) throw new Error(data.msg || 'Обновите страницу.');
+    if (!response.ok) throw new Error(data.error === 'invalid_phone' ? 'Проверьте номер телефона.' : 'Обновите страницу.');
     document.querySelector('#summary').textContent = data.code ?
       data.code + ' · Билетов ' + data.tickets : 'Сейчас нет активного розыгрыша.';
     form.elements.phone.value = data.phone || '';

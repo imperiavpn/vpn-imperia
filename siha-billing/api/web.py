@@ -29,6 +29,7 @@ from pydantic import BaseModel
 
 from core import auth
 from api.draw_profile import router as draw_router
+from api.customer import router as customer_router
 from core.device_access import TOKEN
 from stores import subscription_devices
 
@@ -167,6 +168,11 @@ app.middleware("http")(security_headers.security_headers_middleware)
 async def local_preview(request, call_next):
     """Allow only the private draw profile, signed subscription GET and local previews."""
     path = request.url.path
+    if path.startswith("/api/v1/") and any(
+        request.method in route.methods and route.path_regex.fullmatch(path)
+        for route in customer_router.routes
+    ):
+        return await call_next(request)
     if path == "/api/draw" and request.method in {"GET", "POST"}:
         return await call_next(request)
     if request.method not in {"GET", "HEAD"} or not (
@@ -180,6 +186,7 @@ async def local_preview(request, call_next):
 
 
 app.include_router(draw_router)
+app.include_router(customer_router)
 
 # Sprint 1.A.5c: admin_router больше НЕ подключается к sihaweb.
 # Админка живёт в отдельном процессе sihaadmin (admin_app.py на :8001).

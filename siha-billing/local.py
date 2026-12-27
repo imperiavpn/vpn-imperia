@@ -128,7 +128,9 @@ async def verify_pg():
                       "subscription_payments", "referral_entries", "subscription_access",
                       "subscription_devices", "simulated_device_clients",
                       "draw_awards", "draw_contacts", "draw_contact_events",
-                      "imperia_admins", "imperia_admin_sessions", "imperia_admin_events"):
+                      "imperia_admins", "imperia_admin_sessions", "imperia_admin_events",
+                      "imperia_launches", "imperia_support_payloads", "support_threads",
+                      "support_messages", "support_sessions"):
             if await conn.fetchval(f"SELECT EXISTS (SELECT FROM {table})"):
                 raise RuntimeError(f"Expected an empty table: {table}")
         if await conn.fetchval("SELECT EXISTS (SELECT FROM plans WHERE is_active)"):
