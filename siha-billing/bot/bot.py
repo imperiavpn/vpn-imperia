@@ -2845,7 +2845,8 @@ async def _create_topup_and_send(message: types.Message, user_id: int, amount: f
                              reply_markup=_topup_methods_kb(methods, amount))
         return
     try:
-        result = await payments.create_payment(user_id=user_id, amount=amount, method=method)
+        from stores.checkout import request_invoice
+        result = await request_invoice(payments.create_payment, user_id, amount, method)
     except payments.PaymentError as e:
         await message.answer(f"❌ {e}", reply_markup=_home_kb() if v2 else None)
         return

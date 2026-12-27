@@ -154,9 +154,16 @@ async def verify_redis():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["prepare", "init", "start", "stop", "redis",
+    parser.add_argument("command", choices=["simulate", "prepare", "init", "start", "stop", "redis",
                                            "migrate", "check-pg", "check-redis", "web", "admin", "worker"])
     cmd = parser.parse_args().command
+    if cmd == "simulate":
+        from core import offline
+        offline.install(isolated=True)
+        os.environ["IMPERIA_PROCESS"] = "simulate"
+        from core.simulation import exercise
+        asyncio.run(exercise())
+        return
     if cmd == "prepare":
         prepare()
         return

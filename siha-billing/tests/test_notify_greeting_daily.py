@@ -22,6 +22,8 @@ import pytest
 
 from stores import notifications
 
+pytestmark = pytest.mark.usefixtures("default_bot_messages")
+
 
 def _fake_config(monkeypatch):
     monkeypatch.setattr(notifications.config, "CABINET_BASE_URL",

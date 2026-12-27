@@ -256,7 +256,7 @@ def test_build_profile_happ():
     assert prof["log"]["loglevel"] == "none"
     assert prof["meta"]["serverDescription"]
     assert "stats" not in prof   # SUB_JSON_CLIENT_STATS off по умолчанию — клиента не грузим
-    assert prof["dns"]["servers"] == ["8.8.8.8"]
+    assert prof["dns"]["servers"] == ["127.0.0.1"]
     assert prof["inbounds"][0]["protocol"] == "mixed"
     tags = [o["tag"] for o in _proxies(prof)]
     assert tags[0] == "Нидерланды"
@@ -859,11 +859,11 @@ def test_sniffing_route_only_false():
     assert sniff["routeOnly"] is False
 
 
-def test_no_routing_json_keeps_legacy_output():
-    # Без routing.json — JSON-подписка идентична прежней (dns=8.8.8.8, единственное
+def test_no_routing_json_uses_local_dns():
+    # Без routing.json — локальный профиль (dns=127.0.0.1, единственное
     # правило tcp,udp→balancer, domainStrategy=AsIs, никаких fakedns/dns-out).
     prof = xray_json.build_profile("Рига", [_VLESS_WS, _HY2], "happ")
-    assert prof["dns"]["servers"] == ["8.8.8.8"]
+    assert prof["dns"]["servers"] == ["127.0.0.1"]
     assert prof["routing"]["domainStrategy"] == "AsIs"
     assert prof["routing"]["rules"] == [
         {"type": "field", "network": "tcp,udp", "balancerTag": "balancer"},
@@ -1218,7 +1218,7 @@ def test_balancer_setup_override_strategy():
 
 
 def test_ping_url_hot_reload(monkeypatch):
-    """SUB_JSON_PING_URL — hot-reload адрес зонда observatory; пусто → gstatic-дефолт."""
+    """SUB_JSON_PING_URL — hot-reload адрес зонда observatory; пусто → локальный /health."""
     from core import config
     monkeypatch.setattr(config, "SUB_JSON_PING_URL", "http://example.com/gen_204")
     assert xray_json._ping_url() == "http://example.com/gen_204"

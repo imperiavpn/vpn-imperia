@@ -17,7 +17,7 @@ FIXED = {
 FORBIDDEN = re.compile(
     r"(?i)sihavpn\.(?:site|ru)|siha\.(?:one|lat|site)\b|appaz\.xyz|hrump\.cfd"
     r"|siha(?:vpn|support)_?(?:news|bot)\b|t\.me/@?siha|github\.com/[^/\s]+/vpn-billing"
-    r"|193\.164\.155\.58|89\.124\.112\.97|31\.76\.24\.128"
+    r"|@sihasupport\b|193\.164\.155\.58|89\.124\.112\.97|31\.76\.24\.128"
     r"|vless://[a-f0-9-]{36}@(?!127\.0\.0\.1)|-----BEGIN (?:OPENSSH |RSA )?PRIVATE KEY-----"
 )
 
@@ -36,6 +36,9 @@ def package_paths():
 
 
 def check_text(name, text):
+    if name.endswith(".html") and re.search(
+            r"""(?i)\b(?:src|href|action)\s*=\s*["'](?:https?:)?//""", text):
+        raise ValueError(f"{name}: remote HTML destination")
     for line, value in enumerate(text.splitlines(), 1):
         if FORBIDDEN.search(value.replace("\\.", ".")):
             raise ValueError(f"{name}:{line}: legacy destination or credential")

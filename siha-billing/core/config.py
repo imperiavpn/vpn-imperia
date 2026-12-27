@@ -14,7 +14,7 @@ REPO_ROOT = BASE_DIR.parent
 PROFILE = imperia.PROFILE
 SERVICE_NAME = imperia.SERVICE
 PROCESS = os.environ.get("IMPERIA_PROCESS", "web")
-if PROCESS not in {"web", "worker", "admin", "migrate", "check-pg", "check-redis"}:
+if PROCESS not in {"web", "worker", "admin", "simulate", "migrate", "check-pg", "check-redis"}:
     raise ValueError("Unknown VPN Imperia process")
 _PROCESS_KEYS = {
     "web": {"DB_PASS", "SESSION_SECRET", "REDIS_PASSWORD"},
@@ -23,6 +23,7 @@ _PROCESS_KEYS = {
     "check-pg": {"DB_PASS"},
     "check-redis": {"REDIS_PASSWORD"},
     "migrate": set(),
+    "simulate": set(),
 }
 
 
@@ -1733,12 +1734,7 @@ _HOT_KEYS = {
     # HOT-reload. Только burstObservatory (leastLoad/random/roundRobin);
     # классический observatory (leastPing) поля timeout не имеет.
     "SUB_JSON_OBSERVATORY_TIMEOUT":       lambda: _bs.get_str("SUB_JSON_OBSERVATORY_TIMEOUT", _env("SUB_JSON_OBSERVATORY_TIMEOUT", "5s")),
-    # SUB_JSON_PING_URL — HTTP-адрес зонда observatory (generate_204), которым
-    # балансер leastLoad/observatory меряет RTT каждого outbound. HTTP (не https)
-    # намеренно — клиент показывает меньший пинг. Дефолт — gstatic (Google anycast,
-    # самый отказоустойчивый generate_204; реже отдаёт н/д, чем cp.cloudflare).
-    # HOT-reload через business_settings — меняется в админке без деплоя, применяется
-    # на следующем /sub. Пусто → фолбэк на дефолт в xray_json._ping_url.
+    # При пустом значении xray_json использует локальный /health.
     "SUB_JSON_PING_URL": lambda: imperia.ENDPOINTS["SUB_JSON_PING_URL"],
     # SUB_CDN_FINGERPRINT — uTLS-фингерпринт (tlsSettings.fingerprint) КЛИЕНТСКИХ
     # CDN-обход-outbound'ов (cdn-reserve/АВТО-резерв + cdn-svoboda/СВОБОДА). Значения

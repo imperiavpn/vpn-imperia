@@ -30,7 +30,7 @@ def _load() -> None:
     """
     global _settings, _loaded
     _loaded = True
-    if not PATH.is_file() or (offline.is_unit_test() and PATH == HOME / "business_settings.json"):
+    if not PATH.is_file() or (not offline.storage_allowed() and PATH == HOME / "business_settings.json"):
         if _settings:
             log.error(
                 "business_settings.json исчез (%s) — ОСТАВЛЯЮ предыдущие "

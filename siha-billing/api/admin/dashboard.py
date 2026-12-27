@@ -742,7 +742,7 @@ async def api_telemetry_export(request: Request, sub_id: str = ""):
             r.get("url") or "", r.get("raw_headers") or "",
         ])
     return Response(content=buf.getvalue(), media_type="text/csv; charset=utf-8",
-                    headers={"Content-Disposition": "attachment; filename=siha_telemetry.csv"})
+                    headers={"Content-Disposition": "attachment; filename=vpn_imperia_telemetry.csv"})
 
 @router.post("/api/telemetry/clear")
 async def api_telemetry_clear(request: Request):

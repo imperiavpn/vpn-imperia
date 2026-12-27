@@ -66,8 +66,9 @@ def test_startup_rejects_foreign_routing(tmp_path, monkeypatch):
         imperia.validate_local_files()
 
 
-def test_offline_process_boundary():
+def test_offline_process_boundary(expected_denials):
     assert offline.is_unit_test()
+    expected_denials.update({"socket.getaddrinfo": 1, "subprocess.Popen": 1})
     with pytest.raises(PermissionError):
         socket.getaddrinfo("outside.invalid", 443)
     with pytest.raises(PermissionError):

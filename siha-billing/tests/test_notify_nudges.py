@@ -15,6 +15,8 @@ import pytest
 from workers import notify_balance, notify_nudges
 from stores import notifications
 
+pytestmark = pytest.mark.usefixtures("default_bot_messages")
+
 
 # ═════════ Спам-фикс balance_stopped: ref_key из stopped_at ═════════
 

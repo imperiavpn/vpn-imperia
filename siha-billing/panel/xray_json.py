@@ -28,7 +28,7 @@ import urllib.parse
 from collections import Counter
 from pathlib import Path
 
-from core import config
+from core import config, imperia
 
 log = logging.getLogger(__name__)
 
@@ -72,12 +72,10 @@ _SERVER_SUBTITLE = "VPN Imperia Smart"
 #     идёт только в бейдж/SNI и наружу не ходит.
 _DECOY_PBK = "CwJU9favovi6RrjrIkojxYoWWANf-6FLyT-zgvajudo"
 _DECOY_ADDR = "127.0.0.1"
-_DECOY_SNI = "www.microsoft.com"
+_DECOY_SNI = "localhost"
 _DECOY_UUID = "00000000-0000-0000-0000-000000000000"
 
-# Ping через HTTP (не https) — намеренно: клиент показывает меньший пинг.
-# Адрес зонда — hot-reload флаг SUB_JSON_PING_URL (админка), дефолт ниже (gstatic).
-_PING_URL_DEFAULT = "http://www.gstatic.com/generate_204"
+_PING_URL_DEFAULT = imperia.SITE + "/health"
 # Статические поля pingConfig; destination/connectivity инжектятся из _ping_url()
 # на сборке (hot-reload). Раньше destination/connectivity были захардкожены cp.cloudflare.
 _OBS_PING = {
@@ -88,8 +86,7 @@ _OBS_PING = {
 
 
 def _ping_url() -> str:
-    """Адрес HTTP-зонда observatory (generate_204). Hot-reload из
-    config.SUB_JSON_PING_URL; пусто → отказоустойчивый дефолт (gstatic). Чистая."""
+    """В локальном профиле зонд направлен на проверку состояния стенда."""
     return (getattr(config, "SUB_JSON_PING_URL", "") or "").strip() or _PING_URL_DEFAULT
 # leastLoad + корзины 500/1000/4000 — как в рабочем шаблоне провайдера: балансер
 # группирует outbound'ы по RTT-корзинам и берёт наименее нагруженный из быстрых.
@@ -208,7 +205,8 @@ def inbounds_for(client_kind: str) -> list[dict]:
 
 # DNS: наличие dns.servers → INCY сам добавляет direct-правило против цикла
 # observatory↔DNS; UseIP + AsIs достаточно для остальных.
-_DNS = {"queryStrategy": "UseIP", "servers": ["8.8.8.8"]}
+# Offline profiles must never instruct a client to contact a public resolver.
+_DNS = {"queryStrategy": "UseIP", "servers": ["127.0.0.1"]}
 _POLICY = {
     # level "0" — применяется ко ВСЕМ соединениям (у нас нигде нет userLevel; policy на
     # level "8" раньше была МЁРТВОЙ — не применялась). bufferSize 16KB — легче по RAM на
@@ -1439,7 +1437,7 @@ def build_profile(shown_name: str, uris: list[str], client_kind: str,
     # ── routing/dns/fakedns из core/routing.json (fail-soft) ──
     # Если happ_routing не передан или пуст — берём встроенные дефолты (тот же
     # вывод, что и раньше): AsIs, единственное правило tcp,udp→balancer, DNS
-    # = 8.8.8.8, без fakedns. Так тесты и клиенты без routing.json не ломаются.
+    # = 127.0.0.1, без fakedns.
     hr = _routing_for_client(happ_routing, client_kind, user_agent, keep_geo)
     domain_strategy = (hr.get("DomainStrategy") or "").strip() or "AsIs"
     extra_rules = _happ_to_xray_rules(hr)

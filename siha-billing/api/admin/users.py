@@ -172,7 +172,7 @@ async def api_users_export(request: Request, search: str = "", status: str = "al
             u["created"],
         ])
     return Response(content=buf.getvalue(), media_type="text/csv; charset=utf-8",
-                    headers={"Content-Disposition": "attachment; filename=siha_users.csv"})
+                    headers={"Content-Disposition": "attachment; filename=vpn_imperia_users.csv"})
 
 @router.get("/api/user/{user_id}")
 async def api_user_detail(request: Request, user_id: int):

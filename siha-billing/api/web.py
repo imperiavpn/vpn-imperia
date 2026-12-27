@@ -176,7 +176,7 @@ app.middleware("http")(security_headers.security_headers_middleware)
 
 @app.middleware("http")
 async def local_preview(request, call_next):
-    """Only the read-only preview is exposed until the integration adapters exist."""
+    """The offline simulation has its own entry point. Keep the web preview read-only."""
     path = request.url.path
     if request.method not in {"GET", "HEAD"} or not (
         path in {"/", "/health", "/health/ready", "/metrics", "/favicon.ico"}
@@ -5409,8 +5409,8 @@ async def api_payment_create(data: PaymentCreate, request: Request):
                     if payments.method_picker_on(user_id, config.PAYMENT_METHOD_PICKER_USERS)
                     else [])
         _method = payments.method_by_id(_methods, data.method or "") if _methods else None
-        result = await payments.create_payment(user_id=user_id, amount=amount,
-                                               method=_method)
+        from stores.checkout import request_invoice
+        result = await request_invoice(payments.create_payment, user_id, amount, _method)
         async with app.state.db.acquire() as conn:
             await conn.execute(
                 """INSERT INTO payments (user_id, provider, provider_payment_id,
@@ -7149,8 +7149,6 @@ _DOC_PAGE_BASE = """<!DOCTYPE html>
     {logo_css}
     {anim_css}
     {head_extra}
-    <script src="https://cdn.tailwindcss.com"></script>
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
 </head>
 <body class="bg-gray-900 text-gray-100 min-h-screen flex flex-col">
     <!-- П.6-5: глобальный баннер публичной рекламы (kind='ad'). -->
@@ -7564,8 +7562,6 @@ _LANDING_SHELL = """<!DOCTYPE html>
     {logo_css}
     {landing_css}
     {seo_head}
-    <script src="https://cdn.tailwindcss.com"></script>
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
 </head>
 <body class="bg-gray-950 text-gray-100 antialiased">
     <div id="siha-ads-strip" class="hidden"></div>
@@ -9903,9 +9899,6 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
         <title>VPN Imperia | Личный Кабинет</title>
         {_FAVICON_LINKS}
         {_LOGO_STYLE}
-        <script src="https://cdn.tailwindcss.com"></script>
-        <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
-        <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
         <style>::-webkit-scrollbar {{ width: 0px; background: transparent; }} .modal-active {{ display: flex !important; }}
         /* Видимый скроллбар в прокручиваемых модалках (описание тарифа / список тарифов) */
         #plan-desc-body::-webkit-scrollbar, #change-plan-cards::-webkit-scrollbar,

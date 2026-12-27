@@ -4,9 +4,12 @@
 """
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 
 from api import web
+from stores import sub_cache
 
 DEV = "17f06500-f5e8-4143-8a70-2a4a62fc83e6"
 
@@ -39,12 +42,14 @@ class _FakePool:
 
 
 def _set_db(monkeypatch, row):
+    monkeypatch.setattr(sub_cache, "get_cached_applink", AsyncMock(return_value=None))
+    monkeypatch.setattr(sub_cache, "set_cached_applink", AsyncMock())
     monkeypatch.setattr(web.app.state, "db", _FakePool(row), raising=False)
 
 
 # ──────────── _applink_copy_page (чистая) ────────────
 def test_applink_copy_page_escapes_and_contains_url():
-    html = web._applink_copy_page("https://sihavpn.site/sub/<x>&y")
+    html = web._applink_copy_page("http://127.0.0.1:18010/sub/<x>&y")
     assert "Скопировать" in html
     assert "<x>" not in html          # экранировано
     assert "&lt;x&gt;" in html

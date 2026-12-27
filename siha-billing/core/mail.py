@@ -56,14 +56,17 @@ def _check_configured() -> None:
         raise MailError("Email-отправка не настроена — обратитесь в поддержку.")
 
 
-def _build_message(to_email: str, subject: str, body: str) -> EmailMessage:
+def build_message(to_email: str, subject: str, body: str, *, from_addr: str) -> EmailMessage:
     msg = EmailMessage()
-    from_addr = config.SMTP_FROM or config.SMTP_USER
     msg["From"] = f"{config.SMTP_FROM_NAME} <{from_addr}>"
     msg["To"] = to_email
     msg["Subject"] = subject
     msg.set_content(body)
     return msg
+
+
+def _build_message(to_email: str, subject: str, body: str) -> EmailMessage:
+    return build_message(to_email, subject, body, from_addr=config.SMTP_FROM or config.SMTP_USER)
 
 
 async def _send(msg: EmailMessage) -> None:

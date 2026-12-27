@@ -1,4 +1,5 @@
 """Process-wide guard for the local Python entry points, not an OS sandbox."""
+from collections import Counter
 import os
 import sys
 import shlex
@@ -9,10 +10,16 @@ from core import imperia
 _TARGETS = {(imperia.HOST, port) for port in (imperia.PG_PORT, imperia.REDIS_PORT)}
 _installed = False
 _unit_tests = False
+# Count attempts even if a best-effort caller suppresses PermissionError.
+denied = Counter()
 
 
 def is_unit_test():
     return _unit_tests
+
+
+def storage_allowed():
+    return bool(_TARGETS)
 
 
 def check_target(host, port):
@@ -21,6 +28,16 @@ def check_target(host, port):
 
 
 def _guard(event, args):
+    if not event.startswith(("socket.", "subprocess.", "os.")):
+        return
+    try:
+        _check_event(event, args)
+    except PermissionError:
+        denied[event] += 1
+        raise
+
+
+def _check_event(event, args):
     if event in ("socket.connect", "socket.sendto", "socket.sendmsg"):
         addr = args[1]
         if not isinstance(addr, tuple):
@@ -28,7 +45,7 @@ def _guard(event, args):
         # Windows builds socketpair() with a private loopback connection.
         if sys.platform == "win32" and event == "socket.connect" and addr[0] == "127.0.0.1":
             import socket
-            if sys._getframe(1).f_code is getattr(socket.socketpair, "__code__", None):
+            if sys._getframe(2).f_code is getattr(socket.socketpair, "__code__", None):
                 return
         check_target(*addr[:2])
     elif event == "socket.getaddrinfo":
@@ -51,10 +68,11 @@ def _guard(event, args):
         raise PermissionError("VPN Imperia: external command disabled")
 
 
-def install(*, unit_tests=False):
+def install(*, unit_tests=False, isolated=False):
     global _installed, _unit_tests
     if unit_tests:
         _unit_tests = True
+    if unit_tests or isolated:
         _TARGETS.clear()
     if _installed:
         return

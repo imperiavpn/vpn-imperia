@@ -1775,9 +1775,7 @@ async def notify_bonus_reminder(
     )
 
 
-async def notify_payment_received(user_id: int, amount: float,
-                                    new_balance: float,
-                                    payment_ref: str) -> dict:
+def payment_receipt(amount: float, new_balance: float) -> tuple[str, str, str]:
     """Чек о пополнении. payment_ref = provider_payment_id (уникален per-платёж)."""
     tg_text = (
         f"✅ <b>Платёж получен</b>\n\n"
@@ -1793,6 +1791,12 @@ async def notify_payment_received(user_id: int, amount: float,
         f"Личный кабинет: {config.CABINET_BASE_URL}\n\n"
         f"— VPN Imperia"
     )
+    return tg_text, email_subject, email_body
+
+
+async def notify_payment_received(user_id: int, amount: float,
+                                  new_balance: float, payment_ref: str) -> dict:
+    tg_text, email_subject, email_body = payment_receipt(amount, new_balance)
     return await notify_user(
         user_id, "payment_received", ref_key=payment_ref,
         tg_text=tg_text,

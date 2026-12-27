@@ -28,6 +28,11 @@ from panel import xray_api
 SRV = {"id": 5, "name": "nl", "host": "1.2.3.4"}
 
 
+@pytest.fixture(autouse=True)
+def no_database_templates(monkeypatch):
+    monkeypatch.setattr(config, "SUB_TEMPLATE_CLIENT_STREAM_ENABLED", False)
+
+
 def _inb_with_email(iid, remark, email, enable=True):
     return {"id": iid, "enable": enable, "remark": remark,
             "settings": _json.dumps({"clients": [{"email": email}]})}
