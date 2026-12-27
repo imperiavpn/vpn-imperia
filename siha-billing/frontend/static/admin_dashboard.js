@@ -8,7 +8,7 @@ let srvInboundsCache=null;                          // кэш /api/inbounds/all 
 // C.0: карта id-таба → человекочитаемый заголовок (для mobile header'а).
 const TAB_TITLES = {
   dashboard:'Главная', users:'Пользователи', trial:'Пробный доступ', plans:'Тарифы',
-  payments:'Платежи', events:'События', promo:'Промокоды',
+  payments:'Платежи', events:'События', promo:'Рефералы и промокоды',
   servers:'Серверы', pools:'Пулы серверов', domains:'Домены', cdnfronts:'CDN-фронты', edgedomains:'Домены доступа', nodetokens:'Токены нод', conntemplates:'Шаблоны подключений', inbounds:'Inbounds',
   xrayretry:'Xray Retry', files:'Файлы', bot:'Бот',
   'sub-settings':'Подписка', landing:'Лендинг', content:'Контент сайта', system:'Система',
@@ -36,7 +36,7 @@ function switchTab(t){
   if(t==='users') loadUsers();
   if(t==='trial') editTrial();
   if(t==='plans') loadPlans();
-  if(t==='payments'){ loadPayments(); loadPayMethods(); }
+  if(t==='payments') loadSubscriptionPayments();
   if(t==='events') loadEvents();
   if(t==='domains') loadDomains();
   if(t==='cdnfronts') loadCdnFronts();
@@ -53,7 +53,7 @@ function switchTab(t){
   if(t==='audit') loadAudit();
   if(t==='xrayretry') loadXrayRetry();
   if(t==='antifraud'){ loadBlacklist(); loadEmailDomainsStats(); }
-  if(t==='promo') loadPromoCodes();
+  if(t==='promo') loadBilling();
   if(t==='debugkeys') loadDebugKeys();
   if(t==='content') loadSiteContent();
   if(t==='landing') loadLanding();
@@ -386,116 +386,6 @@ async function uapRevoke(uid, planId){
   if(!await uiConfirm('Отозвать доступ к этому тарифу? Уже созданные устройства не удаляются.')) return;
   const j = await (await fetch('/admin/api/user/'+uid+'/allowed_plans/revoke', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan_id: planId})})).json();
   if(j.status === 'ok') loadUserAllowedPlans(uid);
-  else alert(j.msg || 'Ошибка');
-}
-
-// ───── П.13: Промокоды ─────
-let _pcMode = 'random';
-function pcSetMode(m){
-  _pcMode = m;
-  const active='flex-1 py-2 rounded-lg bg-purple-600 text-white font-semibold';
-  const idle='flex-1 py-2 rounded-lg text-gray-400';
-  const tabs={random:'pc-tab-random', manual:'pc-tab-manual', gift:'pc-tab-gift'};
-  for(const [mode,id] of Object.entries(tabs)){
-    const el=document.getElementById(id);
-    if(el) el.className = (mode===m)?active:idle;
-  }
-  const show=(id,on)=>{const e=document.getElementById(id); if(e) e.classList.toggle('hidden', !on);};
-  show('pc-count-wrap', m==='random');
-  show('pc-code-wrap', m==='manual' || m==='gift');   // gift — ручной код
-  show('pc-bonus-wrap', m!=='gift');                  // подарок не даёт деньги
-  show('pc-expires-wrap', m!=='gift');                // у подарка своя дата
-  show('pc-gift-wrap', m==='gift');
-  if(m==='gift') loadPromoGiftPlans();
-}
-async function loadPromoGiftPlans(){
-  const sel=document.getElementById('pc-grant-plan');
-  if(!sel || sel.dataset.loaded) return;
-  try{
-    const j=await(await fetch('/admin/api/plans')).json();
-    const plans=j.items||[];
-    sel.innerHTML=plans.map(p=>`<option value="${p.id}">${esc(p.name)} (#${p.id})${p.bonus_role?' 🎁':''}</option>`).join('');
-    const promoPlan=plans.find(p=>p.bonus_role==='promo');
-    if(promoPlan) sel.value=String(promoPlan.id);
-    sel.dataset.loaded='1';
-  }catch(e){ sel.innerHTML='<option value="">— ошибка загрузки —</option>'; }
-}
-async function loadPromoCodes(){
-  const j = await (await fetch('/admin/api/promo')).json();
-  const items = j.items || [];
-  const tbody = document.getElementById('pc-rows');
-  if(!items.length){ tbody.innerHTML='<tr><td colspan="6" class="text-gray-500 text-center py-6">Промокодов нет</td></tr>'; return; }
-  tbody.innerHTML = items.map(it=>{
-    const statusBadge = it.status==='live'
-      ? '<span class="text-green-400 text-xs">Активен</span>'
-      : (it.status==='expired'
-          ? '<span class="text-red-400 text-xs">Истёк</span>'
-          : '<span class="text-yellow-400 text-xs">Исчерпан</span>');
-    const uses = it.current_uses + (it.max_uses ? '/' + it.max_uses : ' / ∞');
-    const expires = it.expires_at ? it.expires_at.replace('T',' ').slice(0,16) : '—';
-    return `<tr class="border-t border-gray-700/50">
-      <td class="px-3 py-2"><code class="text-purple-300 font-mono">${esc(it.code)}</code></td>
-      <td class="px-3 py-2 text-right font-semibold text-green-400">${it.bonus_amount ? '+'+it.bonus_amount+'₽' : '🎁 подарок'}</td>
-      <td class="px-3 py-2 text-right">${uses}</td>
-      <td class="px-3 py-2 text-xs text-gray-500">${expires}</td>
-      <td class="px-3 py-2">${statusBadge}</td>
-      <td class="px-3 py-2 text-right whitespace-nowrap">
-        <button onclick="pcCopy('${esc(it.code)}')" class="text-xs bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded mr-1" title="Скопировать"><i class="fa-regular fa-copy"></i></button>
-        <button onclick="pcDelete('${esc(it.code)}')" class="text-xs bg-red-600/70 hover:bg-red-500 px-2 py-1 rounded" title="Удалить"><i class="fa-solid fa-trash"></i></button>
-      </td>
-    </tr>`;
-  }).join('');
-}
-async function pcCreate(){
-  const maxUsesRaw = document.getElementById('pc-max-uses').value.trim();
-  const maxUses = maxUsesRaw ? parseInt(maxUsesRaw, 10) : null;
-  let payload;
-  if(_pcMode === 'gift'){
-    const code = document.getElementById('pc-code').value.trim();
-    if(!code || code.length < 3){ alert('Код должен быть 3-20 символов'); return; }
-    const until = document.getElementById('pc-gift-until').value;
-    if(!until){ alert('Укажите дату окончания подарка'); return; }
-    const grant = parseInt(document.getElementById('pc-grant-plan').value, 10);
-    if(!grant){ alert('Выберите бонус-тариф'); return; }
-    // Конец выбранного дня (23:59:59) — устройство живёт весь этот календарный день.
-    payload = { mode:'gift', code, expires_at: until + 'T23:59:59', grant_plan_id: grant };
-    if(maxUses) payload.max_uses = maxUses;
-  } else {
-    const bonus = parseFloat(document.getElementById('pc-bonus').value);
-    if(!bonus || bonus <= 0){ alert('Бонус должен быть > 0'); return; }
-    const expires = document.getElementById('pc-expires').value;
-    payload = { mode: _pcMode, bonus_amount: bonus, expires_at: expires };
-    if(maxUses) payload.max_uses = maxUses;
-    if(_pcMode === 'random'){
-      const count = parseInt(document.getElementById('pc-count').value, 10);
-      if(!count || count <= 0){ alert('Количество должно быть > 0'); return; }
-      payload.count = count;
-    } else {
-      const code = document.getElementById('pc-code').value.trim();
-      if(!code || code.length < 3){ alert('Код должен быть 3-20 символов'); return; }
-      payload.code = code;
-    }
-  }
-  const j = await (await fetch('/admin/api/promo', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})).json();
-  const box = document.getElementById('pc-result');
-  if(j.status === 'ok'){
-    const codes = (j.codes || []).join(', ');
-    box.innerHTML = `<div class="text-green-400"><i class="fa-solid fa-check mr-1"></i> Создано: <b>${j.codes.length}</b> код(ов). <button onclick="pcCopyAll(${JSON.stringify(j.codes).replace(/"/g, '&quot;')})" class="ml-2 text-xs bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded"><i class="fa-regular fa-copy mr-1"></i>Скопировать все</button></div><div class="mt-2 text-xs font-mono text-gray-300 break-all">${esc(codes)}</div>`;
-    loadPromoCodes();
-  } else {
-    box.innerHTML = `<div class="text-red-400"><i class="fa-solid fa-triangle-exclamation mr-1"></i> ${esc(j.msg || 'Ошибка')}</div>`;
-  }
-}
-function pcCopy(code){
-  navigator.clipboard.writeText(code).catch(()=>{});
-}
-function pcCopyAll(codes){
-  navigator.clipboard.writeText(codes.join('\n')).catch(()=>{});
-}
-async function pcDelete(code){
-  if(!await uiConfirm('Удалить промокод ' + code + '?')) return;
-  const j = await (await fetch('/admin/api/promo/' + encodeURIComponent(code), {method:'DELETE'})).json();
-  if(j.status === 'ok') loadPromoCodes();
   else alert(j.msg || 'Ошибка');
 }
 
@@ -2763,463 +2653,6 @@ async function deletePlan(id){if(!await uiConfirm('Удалить тариф?'))
 async function togglePlan(id){
   const j=await(await fetch('/admin/api/plans/toggle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})})).json();
   if(j.status==='ok')loadPlans();else alert(j.msg||'Ошибка');}
-
-// ─── ПЛАТЕЖИ ───
-async function loadChargebackReviews(){
-  const box = document.getElementById('chargeback-reviews-list');
-  const badge = document.getElementById('cbrev-badge');
-  if(!box) return;
-  let j;
-  try{ j = await (await fetch('/admin/api/chargeback_reviews')).json(); }
-  catch(e){ box.innerHTML='<div class="text-red-400 text-sm py-2">Ошибка загрузки</div>'; return; }
-  if(j.status!=='ok'){ box.innerHTML=''; return; }
-  const items = j.items||[];
-  if(badge){ if(items.length){ badge.textContent=items.length; badge.classList.remove('hidden'); } else badge.classList.add('hidden'); }
-  if(!items.length){ box.innerHTML='<div class="text-gray-500 text-sm py-2">Заявок нет</div>'; return; }
-  box.innerHTML = items.map(it=>{
-    const name = esc(it.display_name || ('#'+it.user_id));
-    const susp = it.fraud_suspected
-      ? '<span class="text-red-400 text-xs">⚠️ похоже потрачено</span>'
-      : '<span class="text-gray-400 text-xs">деньги на месте</span>';
-    const banned = it.already_banned ? ' <span class="text-red-400 text-[10px]">(уже забанен)</span>' : '';
-    return `<div class="bg-red-900/15 border border-red-500/50 rounded-xl p-3 flex items-center justify-between gap-2 flex-wrap">
-      <div class="min-w-0">
-        <div class="text-sm font-semibold"><button onclick="openUserDetail(${it.user_id})" class="text-blue-400 hover:underline">${name}</button> <span class="text-gray-500 font-mono text-xs">#${it.user_id}</span>${banned}</div>
-        <div class="text-xs text-gray-400 mt-0.5">Отозвано <b class="text-red-300">${(it.amount||0).toFixed(2)}₽</b> · баланс после: ${(it.balance_after||0).toFixed(2)}₽ · ${susp}</div>
-        <div class="text-[10px] text-gray-600">${esc(it.created||'')}</div>
-      </div>
-      <div class="flex gap-1 flex-shrink-0">
-        <button onclick="decideChargeback(${it.id},'confirm')" class="text-xs bg-red-700/40 text-red-200 hover:bg-red-700/60 px-3 py-1.5 rounded-lg font-semibold"><i class="fa-solid fa-hand mr-1"></i>Подтвердить бан</button>
-        <button onclick="decideChargeback(${it.id},'dismiss')" class="text-xs bg-gray-700 text-gray-300 hover:bg-gray-600 px-3 py-1.5 rounded-lg font-semibold">Отмена</button>
-      </div></div>`;
-  }).join('');
-}
-
-async function decideChargeback(reviewId, action){
-  const msg = action==='confirm'
-    ? 'Подтвердить чарджбэк-бан?\n\nЮзер будет забанен, все его hwid — в ЧС.'
-    : 'Отклонить заявку без бана?';
-  if(!await uiConfirm(msg)) return;
-  const j = await(await fetch('/admin/api/chargeback_review/decide',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({review_id:reviewId, action:action})})).json();
-  if(j.status==='ok'){
-    if(action==='confirm') alert('Забанен. hwid в ЧС: '+(j.hwids_banned||0));
-    loadChargebackReviews();
-  } else alert(j.msg||'Ошибка');
-}
-
-async function loadPartnerWithdrawals(){
-  const box = document.getElementById('partner-wd-list');
-  const badge = document.getElementById('partner-wd-badge');
-  if(!box) return;
-  let j;
-  try{ j = await (await fetch('/admin/api/partner/withdrawals')).json(); }
-  catch(e){ box.innerHTML='<div class="text-red-400 text-sm py-2">Ошибка сети</div>'; return; }
-  if(j.status!=='ok'){ box.innerHTML='<div class="text-red-400 text-sm py-2">'+esc(j.msg||'Ошибка')+'</div>'; if(badge)badge.classList.add('hidden'); return; }
-  const items = j.withdrawals||[];
-  if(badge){ if(items.length){ badge.textContent=items.length; badge.classList.remove('hidden'); } else badge.classList.add('hidden'); }
-  if(!items.length){ box.innerHTML='<div class="text-gray-500 text-sm py-2">Заявок нет</div>'; return; }
-  box.innerHTML = items.map(it=>{
-    const name = esc(it.partner_name || ('#'+it.partner_id));
-    const memo = it.memo ? ` · memo: <span class="font-mono">${esc(it.memo)}</span>` : '';
-    return `<div class="bg-amber-900/15 border border-amber-500/50 rounded-xl p-3 flex items-center justify-between gap-2 flex-wrap">
-      <div class="min-w-0">
-        <div class="text-sm font-semibold"><button onclick="openUserDetail(${it.partner_id})" class="text-blue-400 hover:underline">${name}</button> <span class="text-gray-500 font-mono text-xs">#${it.partner_id}</span></div>
-        <div class="text-xs text-gray-300 mt-0.5">На руки <b class="text-green-400">${it.net_usdt} USDT</b> <span class="text-gray-500">(с сейфа ${it.gross_usdt}, комиссия ${it.commission_usdt})</span> · <b>${esc(it.network)}</b></div>
-        <div class="text-xs text-gray-400 mt-0.5 break-all">→ <span class="font-mono">${esc(it.address)}</span>${memo}</div>
-        <div class="text-[10px] text-gray-600">${esc(it.created_at||'')}</div>
-      </div>
-      <div class="flex gap-1 flex-shrink-0">
-        <button onclick="decidePartnerWithdrawal(${it.id},'paid')" class="text-xs bg-green-700/40 text-green-200 hover:bg-green-700/60 px-3 py-1.5 rounded-lg font-semibold"><i class="fa-solid fa-check mr-1"></i>Выплачено</button>
-        <button onclick="decidePartnerWithdrawal(${it.id},'reject')" class="text-xs bg-gray-700 text-gray-300 hover:bg-gray-600 px-3 py-1.5 rounded-lg font-semibold">Отклонить</button>
-      </div></div>`;
-  }).join('');
-}
-
-async function decidePartnerWithdrawal(id, action){
-  const msg = action==='paid'
-    ? 'Отметить заявку ВЫПЛАЧЕННОЙ?\n\nСредства уже списаны с сейфа. Убедись, что перевёл USDT по реквизитам.'
-    : 'Отклонить заявку? Средства вернутся в сейф партнёра (hold снят).';
-  if(!await uiConfirm(msg)) return;
-  let note = '';
-  if(action==='reject'){ note = await uiPrompt('Причина отклонения (опционально):','') || ''; }
-  const j = await(await fetch('/admin/api/partner/withdrawal_decision',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id, action:action, note:note})})).json();
-  if(j.status==='ok'){ loadPartnerWithdrawals(); } else alert(j.msg||'Ошибка');
-}
-
-async function loadPayments(){
-  loadPartnerWithdrawals();
-  loadChargebackReviews();
-  const status = document.getElementById('pay-status-filter').value;
-  // Поиск по ID транзакции/user_id — иначе список обрезан последними 100 и старый
-  // платёж выглядит «отсутствующим в админке».
-  const q = (document.getElementById('pay-search')||{}).value || '';
-  const j = await (await fetch('/admin/api/payments?status='+encodeURIComponent(status)
-                   + (q.trim() ? '&q='+encodeURIComponent(q.trim())+'&limit=200' : ''))).json();
-  if (j.status !== 'ok') return;
-  const commission = j.refund_commission_percent || 25;
-
-  // Запросы на возврат
-  const reqBox = document.getElementById('refund-requests-list');
-  if (!(j.refund_requests||[]).length) {
-    reqBox.innerHTML = '<div class="text-gray-500 text-sm py-2">Открытых запросов нет</div>';
-  } else {
-    reqBox.innerHTML = j.refund_requests.map(r => {
-      const gross = parseFloat((r.amount||'').replace('₽','').replace(',','.')) || 0;
-      const com = (gross * commission / 100).toFixed(2);
-      const net = (gross - com).toFixed(2);
-      const name = esc(r.display_name || (r.username ? '@'+r.username : '#'+r.user_id));
-      const lowBal = r.balance_main < gross;
-      // П.9: risk-цвет с бэкенда. Fallback на lowBal если сервер старый.
-      const risk = r.risk_color || (lowBal ? 'red' : 'yellow');
-      const riskReason = esc(r.risk_reason || '');
-      const borderCls = risk==='green'?'border-green-500/50'
-                      : risk==='red'?'border-red-500/60'
-                      : 'border-yellow-500/40';
-      const bgCls     = risk==='green'?'bg-green-900/10'
-                      : risk==='red'?'bg-red-900/15'
-                      : 'bg-gray-800';
-      const amountCls = risk==='green'?'text-green-400'
-                      : risk==='red'?'text-red-400'
-                      : 'text-yellow-400';
-      const badgeCls  = risk==='green'?'bg-green-500/20 text-green-300'
-                      : risk==='red'?'bg-red-500/20 text-red-300'
-                      : 'bg-yellow-500/20 text-yellow-300';
-      const badgeIcon = risk==='green'?'fa-shield-halved'
-                      : risk==='red'?'fa-triangle-exclamation'
-                      : 'fa-circle-question';
-      const badgeText = risk==='green'?'нормально'
-                      : risk==='red'?'высокий риск'
-                      : 'внимание';
-      return `<div class="rounded-2xl p-3 border ${borderCls} ${bgCls}">
-        <div class="flex justify-between items-start gap-3 flex-wrap">
-          <div class="min-w-0">
-            <div class="flex items-center gap-2 flex-wrap">
-              <div class="font-bold">${name} <span class="text-gray-400 text-xs font-mono">ID ${r.user_id}</span></div>
-              <span class="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded ${badgeCls}" title="${riskReason}"><i class="fa-solid ${badgeIcon} mr-1"></i>${badgeText}</span>
-            </div>
-            <div class="text-xs text-gray-500">Подал: ${esc(r.created)}</div>
-            <div class="text-sm text-gray-300 mt-1">${esc(r.reason||'—')}</div>
-            <div class="text-xs text-gray-400 mt-1">Основной баланс: ${r.balance_main.toFixed(2)}₽ · <span class="text-gray-500">${riskReason}</span></div>
-            <button onclick="toggleRefundDetails(${r.id})" class="text-xs text-blue-400 hover:text-blue-300 mt-2"><i class="fa-solid fa-clock-rotate-left mr-1"></i>Показать историю</button>
-          </div>
-          <div class="text-right flex-shrink-0">
-            <div class="text-xl font-bold ${amountCls}">${gross.toFixed(2)}₽</div>
-            <div class="text-xs text-gray-500">→ ${net}₽ (комиссия ${com}₽)</div>
-            <div class="mt-2 flex gap-1 justify-end">
-              <button onclick="refundDecision(${r.id}, 'approve')" class="text-xs bg-green-600/20 text-green-400 hover:bg-green-600/30 px-3 py-1 rounded-lg font-semibold" ${lowBal?'disabled style="opacity:.5"':''}>Одобрить</button>
-              <button onclick="refundDecision(${r.id}, 'reject')" class="text-xs bg-red-600/20 text-red-400 hover:bg-red-600/30 px-3 py-1 rounded-lg font-semibold">Отклонить</button>
-            </div>
-          </div>
-        </div>
-        <div id="refund-details-${r.id}" class="hidden mt-3 pt-3 border-t border-gray-700/50">
-          <div class="text-xs text-gray-500 text-center py-2">Загрузка...</div>
-        </div>
-      </div>`;
-    }).join('');
-  }
-
-  // Список платежей
-  const box = document.getElementById('payments-list');
-  if (!(j.items||[]).length) {
-    box.innerHTML = '<div class="text-gray-500 text-sm py-2">Платежей нет</div>';
-  } else {
-    box.innerHTML = j.items.map(p => {
-      const color = p.status==='confirmed'?'text-green-400':p.status==='canceled'||p.status==='chargebacked'?'text-red-400':'text-yellow-400';
-      const name = p.username ? '@'+esc(p.username) : '—';
-      const checkBtn = p.status==='pending'
-        ? `<button onclick="checkPaymentStatus(${p.id})" class="text-xs bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 px-2 py-1 rounded-lg mt-1"><i class="fa-solid fa-rotate mr-1"></i>Проверить</button>`
-        : '';
-      return `<div class="bg-gray-800 rounded-xl p-3 border border-gray-700 flex justify-between items-center gap-3 flex-wrap">
-        <div class="min-w-0">
-          <div class="font-semibold text-sm">${name} <span class="text-gray-500 text-xs font-mono">${p.user_id}</span></div>
-          <div class="text-xs text-gray-500 font-mono">${esc(p.provider_payment_id||'')}</div>
-          <div class="text-xs text-gray-500">${esc(p.created)}${p.completed?' → '+esc(p.completed):''}</div>
-        </div>
-        <div class="text-right">
-          <div class="text-lg font-bold">${p.amount.toFixed(2)} <span class="text-xs text-gray-400">${p.currency}</span></div>
-          <div class="text-xs ${color} uppercase font-semibold">${p.status}</div>
-          ${checkBtn}
-        </div>
-      </div>`;
-    }).join('');
-  }
-}
-
-// ─────────── Способы оплаты (реестр метод×провайдер) ───────────
-// Источник — core/payment_methods.json (тот же файл правится в Файлы →
-// payment_methods.json). Строка = способ: эмодзи, название, провайдер, код
-// способа У ПРОВАЙДЕРА, вкл/выкл, порядок (= порядок кнопок у клиента).
-let PM_PROVIDERS = ['platega','lava'];
-let PM_CODES = {};
-
-async function loadPayMethods(){
-  const box = document.getElementById('paymethods-rows');
-  if (!box) return;
-  try {
-    const j = await (await fetch('/admin/api/payment-methods')).json();
-    if (j.status !== 'ok') { box.innerHTML = '<div class="text-red-400 text-sm py-2">'+esc(j.msg||'Ошибка загрузки')+'</div>'; return; }
-    PM_PROVIDERS = j.providers || PM_PROVIDERS;
-    PM_CODES = j.codes || {};
-    const pick = document.getElementById('pm-picker');
-    if (pick) pick.value = j.picker_users || '';
-    renderPayMethods(j.methods || []);
-  } catch(e) {
-    box.innerHTML = '<div class="text-red-400 text-sm py-2">Ошибка загрузки: '+esc(e)+'</div>';
-  }
-}
-
-function renderPayMethods(rows){
-  const box = document.getElementById('paymethods-rows');
-  if (!box) return;
-  if (!rows.length) {
-    box.innerHTML = '<div class="text-gray-500 text-sm py-2">Способов нет — клиент не выбирает способ, его предложит форма провайдера. Нажмите «Добавить способ».</div>';
-    return;
-  }
-  box.innerHTML = rows.map((r,i) => payMethodRowHtml(r,i)).join('');
-}
-
-function payMethodRowHtml(r, i){
-  const prov = String(r.provider||'platega');
-  const codes = PM_CODES[prov] || [];
-  const codeHint = codes.map(c => esc(c.code)+'='+esc(c.title)).join(' · ');
-  const provOpts = PM_PROVIDERS.map(p => '<option value="'+esc(p)+'"'+(p===prov?' selected':'')+'>'+esc(p)+'</option>').join('');
-  const dl = codes.map(c => '<option value="'+esc(c.code)+'">'+esc(c.title)+'</option>').join('');
-  return '<div class="pm-row bg-gray-900/60 rounded-xl p-2 border border-gray-700" data-i="'+i+'">'
-    + '<div class="flex items-center gap-2 flex-wrap">'
-    + '<label class="flex items-center gap-1 text-xs text-gray-400" title="Снять — способ скрыт от клиентов, настройка сохранена"><input type="checkbox" class="pm-enabled accent-emerald-500"'+(r.enabled===false?'':' checked')+'> вкл</label>'
-    + '<input class="pm-emoji bg-gray-800 border border-gray-700 rounded-lg px-2 py-1.5 text-sm w-14 text-center" value="'+esc(r.emoji||'')+'" placeholder="⚡" title="Эмодзи на кнопке">'
-    + '<input type="hidden" class="pm-icon" value="'+esc(r.icon||'')+'">'
-    + (r.icon ? '<img src="'+esc(r.icon)+'" alt="" class="h-7 w-auto max-w-[64px] object-contain rounded bg-gray-800 px-1">' : '')
-    + '<label class="cursor-pointer text-xs bg-gray-800 border border-gray-700 hover:border-gray-500 rounded-lg px-2 py-1.5" title="Картинка на кнопке (png/gif/webp/svg, до 512 КБ). Задана — показывается вместо эмодзи.">'
-    + '<i class="fa-solid fa-image mr-1"></i>' + (r.icon ? 'заменить' : 'картинка')
-    + '<input type="file" accept="image/*" class="hidden" onchange="pmUploadIcon(this)"></label>'
-    + (r.icon ? '<button onclick="pmClearIcon(this)" class="text-gray-400 hover:text-red-300 px-1 text-xs" title="Убрать картинку — вернётся эмодзи">×</button>' : '')
-    + '<input class="pm-title bg-gray-800 border border-gray-700 rounded-lg px-2 py-1.5 text-sm w-44" value="'+esc(r.title||'')+'" placeholder="Название для клиента">'
-    + '<input class="pm-id bg-gray-800 border border-gray-700 rounded-lg px-2 py-1.5 text-sm w-28" value="'+esc(r.id||'')+'" placeholder="id (sbp)" title="Внутренний ключ: a-z, 0-9, _ -. Менять не нужно.">'
-    + '<select class="pm-provider bg-gray-800 border border-gray-700 rounded-lg px-2 py-1.5 text-sm" onchange="onPayMethodProvider(this)" title="Кто принимает платёж">'+provOpts+'</select>'
-    + '<input class="pm-code bg-gray-800 border border-gray-700 rounded-lg px-2 py-1.5 text-sm w-28" value="'+esc(r.code==null?'':r.code)+'" placeholder="код" list="pm-codes-'+i+'" title="Код способа у провайдера">'
-    + '<datalist id="pm-codes-'+i+'">'+dl+'</datalist>'
-    + '<button onclick="movePayMethod(this,-1)" class="text-gray-400 hover:text-white px-2" title="Выше"><i class="fa-solid fa-arrow-up"></i></button>'
-    + '<button onclick="movePayMethod(this,1)" class="text-gray-400 hover:text-white px-2" title="Ниже"><i class="fa-solid fa-arrow-down"></i></button>'
-    + '<button onclick="this.closest(\'.pm-row\').remove()" class="text-red-400 hover:text-red-300 px-2" title="Удалить способ"><i class="fa-solid fa-trash"></i></button>'
-    + '</div>'
-    + (codeHint ? '<div class="pm-hint text-[11px] text-gray-500 mt-1 ml-1">коды '+esc(prov)+': '+codeHint+'</div>' : '')
-    + '</div>';
-}
-
-function onPayMethodProvider(sel){
-  // Сменил провайдера → подставляем его код для ТОГО ЖЕ способа (по id/названию),
-  // иначе остался бы код прежнего провайдера (у Platega числа, у LAVA слова).
-  const row = sel.closest('.pm-row');
-  const prov = sel.value;
-  const codes = PM_CODES[prov] || [];
-  const mid = (row.querySelector('.pm-id').value||'').trim().toLowerCase();
-  const title = (row.querySelector('.pm-title').value||'').trim().toLowerCase();
-  const hit = codes.find(c => String(c.code).toLowerCase() === mid)
-           || codes.find(c => String(c.title).toLowerCase() === title)
-           || codes.find(c => mid && String(c.code).toLowerCase().includes(mid));
-  if (hit) row.querySelector('.pm-code').value = hit.code;
-  const hint = row.querySelector('.pm-hint');
-  const text = codes.length ? ('коды '+prov+': '+codes.map(c=>c.code+'='+c.title).join(' · ')) : '';
-  if (hint) hint.textContent = text;
-  // datalist подсказок тоже под нового провайдера
-  const dl = row.querySelector('datalist');
-  if (dl) dl.innerHTML = codes.map(c => '<option value="'+esc(c.code)+'">'+esc(c.title)+'</option>').join('');
-}
-
-function addPayMethodRow(){
-  const box = document.getElementById('paymethods-rows');
-  if (!box) return;
-  if (!box.querySelector('.pm-row')) box.innerHTML = '';
-  const i = box.querySelectorAll('.pm-row').length;
-  box.insertAdjacentHTML('beforeend', payMethodRowHtml({provider: PM_PROVIDERS[0]||'platega', enabled: true}, i));
-}
-
-function movePayMethod(btn, dir){
-  const row = btn.closest('.pm-row');
-  const sib = dir < 0 ? row.previousElementSibling : row.nextElementSibling;
-  if (!sib || !sib.classList.contains('pm-row')) return;
-  if (dir < 0) sib.before(row); else sib.after(row);
-}
-
-function pmUploadIcon(input){
-  const file = input.files && input.files[0]; if (!file) return;
-  if (file.size > 512*1024) { toast('Файл больше 512 КБ', 'error'); return; }
-  const row = input.closest('.pm-row');
-  const reader = new FileReader();
-  reader.onload = async function(){
-    try{
-      // Тот же загрузчик, что у картинок лендинга: base64 → /media/<раздел>/<файл>.
-      const j = await (await fetch('/admin/api/landing/upload', {method:'POST',
-        headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({mime: file.type, data_base64: reader.result, kind: 'pay'})})).json();
-      if (j.status === 'ok' && j.url) {
-        const rows = collectPayMethods();
-        const i = Number(row.dataset.i);
-        if (rows[i]) { rows[i].icon = j.url; renderPayMethods(rows); }
-      } else toast(j.msg || 'Ошибка загрузки', 'error');
-    } catch(e){ toast('Сбой сети при загрузке', 'error'); }
-  };
-  reader.readAsDataURL(file);
-}
-
-function pmClearIcon(btn){
-  const row = btn.closest('.pm-row');
-  const rows = collectPayMethods();
-  const i = Number(row.dataset.i);
-  if (rows[i]) { rows[i].icon = ''; renderPayMethods(rows); }
-}
-
-function collectPayMethods(){
-  return Array.from(document.querySelectorAll('#paymethods-rows .pm-row')).map(row => ({
-    id: (row.querySelector('.pm-id').value||'').trim().toLowerCase(),
-    title: (row.querySelector('.pm-title').value||'').trim(),
-    emoji: (row.querySelector('.pm-emoji').value||'').trim(),
-    icon: (row.querySelector('.pm-icon').value||'').trim(),
-    provider: row.querySelector('.pm-provider').value,
-    code: (row.querySelector('.pm-code').value||'').trim(),
-    enabled: row.querySelector('.pm-enabled').checked,
-  }));
-}
-
-async function savePayMethods(){
-  const methods = collectPayMethods();
-  const bad = methods.filter(m => !m.id || !m.title || !m.code);
-  if (bad.length) { toast('Заполните id, название и код у всех способов', 'error'); return; }
-  const j = await (await fetch('/admin/api/payment-methods', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({methods: methods}),
-  })).json();
-  if (j.status !== 'ok') { toast(j.msg || 'Ошибка сохранения', 'error'); return; }
-  renderPayMethods(j.methods || []);
-  toast('Способы оплаты сохранены'+(j.dropped ? ' (не прошли проверку: '+j.dropped+')' : ''),
-        j.dropped ? 'error' : 'success');
-}
-
-async function savePayPicker(){
-  const users = (document.getElementById('pm-picker')||{}).value || '';
-  const j = await (await fetch('/admin/api/payment-methods/picker', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({users: users}),
-  })).json();
-  if (j.status !== 'ok') { toast(j.msg || 'Ошибка', 'error'); return; }
-  toast(j.picker_users ? ('Выбор способа показывается: '+j.picker_users) : 'Выбор способа скрыт у всех');
-}
-
-
-async function checkPaymentStatus(id){
-  const j = await (await fetch('/admin/api/payments/check_status', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({id: id}),
-  })).json();
-  alert(j.msg || (j.status==='ok'?'OK':'Ошибка'));
-  if (j.status==='ok') loadPayments();
-}
-
-async function syncAllPendingPayments(){
-  if (!await uiConfirm('Опросить Platega по всем pending платежам? Подтверждённые получат начисление.')) return;
-  const j = await (await fetch('/admin/api/payments/sync_all_pending', {
-    method:'POST', headers:{'Content-Type':'application/json'}, body: '{}',
-  })).json();
-  alert(j.msg || (j.status==='ok'?'OK':'Ошибка'));
-  if (j.status==='ok') loadPayments();
-}
-
-async function refundDecision(reqId, decision){
-  if (decision === 'approve' && !await uiConfirm('Одобрить возврат? Деньги спишутся с основного баланса юзера.')) return;
-  if (decision === 'reject' && !await uiConfirm('Отклонить запрос?')) return;
-  const j = await (await fetch('/admin/api/payments/refund_decision', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({request_id: reqId, decision: decision}),
-  })).json();
-  alert(j.msg || (j.status==='ok' ? 'OK' : 'Ошибка'));
-  if (j.status === 'ok') loadPayments();
-}
-
-// П.9: expandable-детали refund-запроса — user card + история транзакций +
-// последние confirmed платежи для наглядной проверки соответствия суммы.
-async function toggleRefundDetails(reqId){
-  const box = document.getElementById('refund-details-'+reqId);
-  if (!box) return;
-  if (!box.classList.contains('hidden')){
-    box.classList.add('hidden');
-    return;
-  }
-  box.classList.remove('hidden');
-  box.innerHTML = '<div class="text-xs text-gray-500 text-center py-2">Загрузка...</div>';
-  let j;
-  try{ j = await (await fetch('/admin/api/refund/'+reqId+'/details')).json(); }
-  catch(e){ box.innerHTML = '<div class="text-xs text-red-400 py-2">Ошибка сети</div>'; return; }
-  if (j.status !== 'ok'){ box.innerHTML = '<div class="text-xs text-red-400 py-2">'+esc(j.msg||'Ошибка')+'</div>'; return; }
-  const u = j.user || {};
-  const hist = j.history || [];
-  const pays = j.confirmed_payments || [];
-  const refund_amt = (j.refund && j.refund.amount_num) || 0;
-
-  // Тип транзакции → цвет + подпись.
-  const typeLabel = t => ({
-    income: ['Пополнение', 'text-green-400'],
-    charge: ['Списание', 'text-yellow-400'],
-    refund_request: ['Запрос возврата', 'text-yellow-300'],
-    refund_approved: ['Возврат одобрен', 'text-green-400'],
-    refund_rejected: ['Возврат отклонён', 'text-red-400'],
-    action: ['Действие', 'text-gray-400'],
-    bonus: ['Бонус', 'text-purple-400'],
-  })[t] || [t, 'text-gray-400'];
-
-  const histHtml = hist.length
-    ? '<div class="space-y-1">' + hist.map(h => {
-        const [lbl, cls] = typeLabel(h.type);
-        return '<div class="flex items-center justify-between gap-2 text-xs py-1 border-b border-gray-700/30 last:border-0">'
-             +   '<div class="min-w-0 flex-1">'
-             +     '<div class="'+cls+' font-semibold">'+esc(lbl)+' · <span class="text-gray-400 font-normal">'+esc(h.title||'')+'</span></div>'
-             +     '<div class="text-gray-500 truncate" title="'+esc(h.description||'')+'">'+esc(h.description||'')+'</div>'
-             +   '</div>'
-             +   '<div class="text-right whitespace-nowrap">'
-             +     '<div class="font-mono">'+esc(h.amount||'')+'</div>'
-             +     '<div class="text-gray-500 text-[10px]">'+esc(h.created)+'</div>'
-             +   '</div>'
-             + '</div>';
-      }).join('') + '</div>'
-    : '<div class="text-gray-500 text-xs py-2 text-center">Нет транзакций</div>';
-
-  const paysHtml = pays.length
-    ? '<div class="space-y-1">' + pays.map(p => {
-        const matches = Math.abs(p.amount - refund_amt) < 0.01;
-        return '<div class="flex items-center justify-between gap-2 text-xs py-1 border-b border-gray-700/30 last:border-0'
-             +   (matches ? ' bg-green-900/20 rounded px-1' : '') + '">'
-             +   '<div class="min-w-0 flex-1">'
-             +     '<div class="text-green-400 font-semibold">Пополнение через '+esc(p.provider||'')+' '
-             +     (matches?'<span class="text-[10px] bg-green-500/30 text-green-200 px-1 rounded ml-1">= сумма возврата</span>':'')
-             +     '</div>'
-             +     '<div class="text-gray-500 font-mono truncate">'+esc(p.provider_payment_id||'')+'</div>'
-             +   '</div>'
-             +   '<div class="text-right whitespace-nowrap">'
-             +     '<div class="font-mono text-green-400">+'+p.amount.toFixed(2)+' ₽</div>'
-             +     '<div class="text-gray-500 text-[10px]">'+esc(p.completed||'—')+'</div>'
-             +   '</div>'
-             + '</div>';
-      }).join('') + '</div>'
-    : '<div class="text-gray-500 text-xs py-2 text-center">Нет подтверждённых пополнений</div>';
-
-  box.innerHTML =
-      '<div class="grid grid-cols-1 md:grid-cols-3 gap-3">'
-    +   '<div>'
-    +     '<div class="text-xs font-semibold text-gray-400 mb-2"><i class="fa-solid fa-user mr-1"></i> Юзер</div>'
-    +     '<div class="text-sm"><span class="text-gray-500">Имя:</span> '+esc(u.display_name||'—')+'</div>'
-    +     '<div class="text-sm"><span class="text-gray-500">Балансы:</span> '+ (u.balance_main||0).toFixed(2) +' ₽ · <span class="text-purple-400">'+ (u.balance_bonus||0).toFixed(2) +' ₽</span></div>'
-    +     '<div class="text-sm"><span class="text-gray-500">Регистрация:</span> '+esc(u.reg_date||'—')+'</div>'
-    +   '</div>'
-    +   '<div>'
-    +     '<div class="text-xs font-semibold text-gray-400 mb-2"><i class="fa-solid fa-arrow-trend-up mr-1"></i> Последние пополнения (10)</div>'
-    +     paysHtml
-    +   '</div>'
-    +   '<div>'
-    +     '<div class="text-xs font-semibold text-gray-400 mb-2"><i class="fa-solid fa-clock-rotate-left mr-1"></i> История транзакций (20)</div>'
-    +     histHtml
-    +   '</div>'
-    + '</div>';
-}
 
 // ─── ТРАФИК ───
 async function loadTraffic(){
@@ -6108,3 +5541,132 @@ document.getElementById('trial-form').addEventListener('submit', event => {
   event.preventDefault();
   editTrial(true);
 });
+
+// Subscription billing. Keep decimal input exact down to kopecks / basis points.
+function billingUnits(value) {
+  const match = /^([0-9]+)(?:[.,]([0-9]{1,2}))?$/.exec(value.trim());
+  const units = match && Number(match[1] + (match[2] || '').padEnd(2, '0'));
+  if (!Number.isSafeInteger(units)) throw new Error('Введите число с точностью до сотых.');
+  return units;
+}
+function billingDecimal(value) {
+  return String(value).padStart(3, '0').replace(/(..)$/, ',$1');
+}
+async function billingRequest(path, body) {
+  const options = {cache:'no-store'};
+  if (body) Object.assign(options, {method:'POST', headers:{'Content-Type':'application/json'},
+                                    body:JSON.stringify(body)});
+  const res = await fetch('/admin/api/config/' + path, options);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.msg || 'Не удалось выполнить запрос.');
+  return data;
+}
+function billingItem(container, title, detail) {
+  const item = document.createElement('article');
+  const small = document.createElement('small');
+  small.textContent = detail;
+  item.append(title, small);
+  container.append(item);
+  return item;
+}
+async function loadSubscriptionPayments() {
+  const box = document.getElementById('subscription-payments');
+  box.textContent = 'Загрузка…';
+  const labels = {settled:'Зачислен', failed:'Отклонён', review:'Нужна сверка'};
+  const operations = {purchase:'Покупка', trial:'Пробный доступ', renew:'Продление', upgrade:'Повышение тира'};
+  try {
+    const {items} = await billingRequest('payments');
+    box.textContent = items.length ? '' : 'Событий пока нет.';
+    for (const p of items) {
+      billingItem(box, `${labels[p.result]} · ${operations[p.operation]} · ${billingDecimal(p.amount_kopecks)} ₽`,
+        [new Date(p.received_at).toLocaleString('ru-RU'), 'Аккаунт ' + p.user_id,
+         'Заказ ' + p.order_id, 'Платёж ' + p.payment_id].join(' · '));
+    }
+  } catch (e) { box.textContent = e.message; }
+}
+const referralForm = document.getElementById('referral-form');
+const discountForm = document.getElementById('discount-form');
+const drawInput = referralForm.elements.draw;
+let drawPolicies = new Map();
+function selectDraw() {
+  const code = drawInput.value.trim().toUpperCase();
+  referralForm.elements.allow.disabled = !code;
+  referralForm.elements.allow.checked = drawPolicies.get(code) || false;
+}
+drawInput.addEventListener('input', selectDraw);
+
+function renderDiscounts(promos) {
+  const box = document.getElementById('discount-list');
+  box.textContent = promos.length ? '' : 'Промокодов пока нет.';
+  for (const p of promos) {
+    const expiry = new Date(p.expires_at);
+    const value = billingDecimal(p.value) + (p.kind === 'fixed' ? ' ₽' : '%');
+    const status = !p.enabled ? 'Отключён' : expiry <= new Date() ? 'Истёк' :
+      p.redeemed >= p.max_uses ? 'Исчерпан' : 'До ' + expiry.toLocaleString('ru-RU');
+    const row = billingItem(box, p.code + ' · ' + value,
+      status + ' · Использовано ' + p.redeemed + ' из ' + p.max_uses);
+    if (!p.enabled || expiry <= new Date() || p.redeemed >= p.max_uses) continue;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Отключить';
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        await billingRequest('promos', {disable:p.code});
+        renderDiscounts((await billingRequest('billing')).promos);
+      } catch (e) {
+        discountForm.querySelector('output').textContent = e.message;
+        button.disabled = false;
+      }
+    };
+    row.append(button);
+  }
+}
+async function loadBilling() {
+  const output = referralForm.querySelector('output');
+  output.textContent = 'Загрузка…';
+  for (const form of [referralForm, discountForm]) form.querySelector('fieldset').disabled = true;
+  try {
+    const {rules, draws, promos} = await billingRequest('billing');
+    const f = referralForm.elements;
+    f.threshold.value = billingDecimal(rules.threshold_kopecks);
+    f.bonus.value = billingDecimal(rules.bonus_kopecks);
+    f.rate.value = billingDecimal(rules.rate_bps);
+    f.draw.value = rules.active_draw || '';
+    drawPolicies = new Map(draws.map(d => [d.code, d.allow_referral]));
+    document.getElementById('billing-draws').replaceChildren(...draws.map(d => new Option(d.code, d.code)));
+    selectDraw();
+    renderDiscounts(promos);
+    output.textContent = '';
+    for (const form of [referralForm, discountForm]) form.querySelector('fieldset').disabled = false;
+  } catch (e) { output.textContent = e.message; }
+}
+for (const form of [referralForm, discountForm]) {
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const f = form.elements;
+    const output = form.querySelector('output');
+    const group = form.querySelector('fieldset');
+    group.disabled = true;
+    output.textContent = 'Сохраняем…';
+    try {
+      if (form === referralForm) {
+        const {rules} = await billingRequest('billing', {
+          threshold_kopecks:billingUnits(f.threshold.value), bonus_kopecks:billingUnits(f.bonus.value),
+          rate_bps:billingUnits(f.rate.value), active_draw:f.draw.value.trim() || null,
+          allow_referral:f.allow.checked
+        });
+        if (rules.active_draw) drawPolicies.set(rules.active_draw, rules.allow_referral);
+        output.textContent = 'Настройки сохранены.';
+      } else {
+        await billingRequest('promos', {code:f.code.value, kind:f.kind.value,
+          value:billingUnits(f.amount.value), max_uses:f.uses.valueAsNumber,
+          expires_at:new Date(f.expiry.value).toISOString()});
+        form.reset();
+        output.textContent = 'Промокод создан.';
+        renderDiscounts((await billingRequest('billing')).promos);
+      }
+    } catch (e) { output.textContent = e.message; }
+    finally { group.disabled = false; }
+  });
+}

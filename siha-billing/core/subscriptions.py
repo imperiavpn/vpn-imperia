@@ -116,6 +116,14 @@ QUOTE_TTL = timedelta(minutes=15)
 
 
 @dataclass(frozen=True)
+class Invoice:
+    order_id: UUID
+    amount_kopecks: int
+    expires_at: datetime
+    currency: str = "RUB"
+
+
+@dataclass(frozen=True)
 class Order:
     order_id: UUID
     user_id: int
@@ -132,6 +140,14 @@ class Order:
     previous_end: datetime | None = None
     cancelled_at: datetime | None = None
     confirmed_at: datetime | None = None
+    promo_code: str | None = None
+    discount_kopecks: int = 0
+    referral_kopecks: int = 0
+    draw_code: str | None = None
+
+    @property
+    def cash_kopecks(self) -> int:
+        return self.due_kopecks - self.discount_kopecks - self.referral_kopecks
 
     def status(self, at: datetime) -> str:
         if self.confirmed_at is not None:
@@ -140,8 +156,13 @@ class Order:
             return "cancelled"
         return "expired" if _utc(at) >= self.expires_at else "pending"
 
+    def invoice_at(self, at: datetime) -> Invoice:
+        if self.cash_kopecks <= 0 or _utc(at) < self.created_at or self.status(at) != "pending":
+            raise ValueError("No outstanding invoice")
+        return Invoice(self.order_id, self.cash_kopecks, self.expires_at)
+
     def check_confirmation(self, paid_kopecks: int, at: datetime) -> bool:
-        if type(paid_kopecks) is not int or paid_kopecks != self.due_kopecks:
+        if type(paid_kopecks) is not int or paid_kopecks != self.cash_kopecks:
             raise ValueError("Payment amount does not match the order")
         if self.confirmed_at is not None:
             return False

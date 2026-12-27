@@ -124,7 +124,8 @@ async def verify_pg():
             raise RuntimeError("Wrong application role or permissions")
         for table in ("users", "devices", "servers", "master_ips", "domain_pool",
                       "edge_domains", "cdn_fronts", "node_tokens", "payments",
-                      "subscriptions", "subscription_periods", "subscription_orders", "subscription_checkouts"):
+                      "subscriptions", "subscription_periods", "subscription_orders", "subscription_checkouts",
+                      "subscription_payments", "referral_entries"):
             if await conn.fetchval(f"SELECT EXISTS (SELECT FROM {table})"):
                 raise RuntimeError(f"Expected an empty table: {table}")
         if await conn.fetchval("SELECT EXISTS (SELECT FROM plans WHERE is_active)"):

@@ -13,7 +13,10 @@ offline.install()
 
 log = logging.getLogger("migrate")
 BASELINE = Path(__file__).with_name("001_imperia.sql")
-MIGRATIONS = (BASELINE, BASELINE.with_name("002_subscriptions.sql"), BASELINE.with_name("003_checkout.sql"))
+MIGRATIONS = (
+    BASELINE, BASELINE.with_name("002_subscriptions.sql"),
+    BASELINE.with_name("003_checkout.sql"), BASELINE.with_name("004_billing.sql"),
+)
 
 
 def migration_scripts():

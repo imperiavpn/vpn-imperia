@@ -3,6 +3,8 @@ from datetime import datetime
 from uuid import UUID
 
 from core import db
+from core.billing import Payment, integer, normalize_code
+from stores import subscription_billing as billing
 from core.subscriptions import Order, Tariff, Tier, TrialSettings, quote, term
 
 
@@ -107,16 +109,20 @@ async def _tail(conn, user_id: int):
 
 
 async def create_order(conn, *, order_id: UUID, user_id: int, operation: str,
-                       tariff_id: int, devices: int, at: datetime) -> Order:
-    """Trusted service clock and account. Only a free trial activates at checkout."""
+                       tariff_id: int, devices: int, at: datetime,
+                       promo_code: str | None = None, referral_kopecks: int = 0) -> Order:
+    """Final checkout after user consent. No invoice for a fully covered order."""
+    promo_code = normalize_code(promo_code) if promo_code is not None else None
+    integer(referral_kopecks, 0, 2**63 - 1)
     if type(devices) is not int or type(tariff_id) is not int:
         raise ValueError("Invalid selection")
     async with conn.transaction():
         await db.lock_user(conn, user_id)
         existing = await get_order(conn, user_id, order_id)
         if existing:
-            if (existing.operation, existing.tariff_id, existing.device_limit) != (
-                    operation, tariff_id, devices):
+            if (existing.operation, existing.tariff_id, existing.device_limit,
+                    existing.promo_code, existing.referral_kopecks) != (
+                    operation, tariff_id, devices, promo_code, referral_kopecks):
                 raise ValueError("Order ID already used with different parameters")
             return existing
         if await conn.fetchval(
@@ -135,18 +141,22 @@ async def create_order(conn, *, order_id: UUID, user_id: int, operation: str,
             tariff=tariff, devices=devices, at=at, is_trial=is_trial,
             tail=tail, current=current,
         )
+        order = await billing.price_order(conn, order, promo_code, referral_kopecks)
         await conn.execute(
             """INSERT INTO subscription_checkouts
                (order_id, user_id, operation, tariff_id, duration_days, device_limit,
                 total_kopecks, due_kopecks, created_at, expires_at,
-                upgrade_period_id, previous_limit, previous_end)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)""",
+                upgrade_period_id, previous_limit, previous_end,
+                promo_code, discount_kopecks, referral_kopecks, draw_code)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)""",
             order_id, user_id, operation, tariff_id, tariff.duration_days, devices,
             order.total_kopecks, order.due_kopecks, order.created_at, order.expires_at,
             order.upgrade_period_id, order.previous_limit, order.previous_end,
+            promo_code, order.discount_kopecks, referral_kopecks, order.draw_code,
         )
-        if not order.due_kopecks:
+        if not order.cash_kopecks:
             await _activate(conn, order, at)
+            await billing.settle(conn, order, await billing.rules(conn))
             return await get_order(conn, user_id, order_id)
         return order
 
@@ -163,18 +173,63 @@ async def cancel_order(conn, *, order_id: UUID, user_id: int, at: datetime) -> b
         return True
 
 
-async def confirm_order(conn, *, order_id: UUID, user_id: int, paid_kopecks: int,
-                        at: datetime) -> bool:
-    """Internal settlement only. Matching replays are harmless even after expiry."""
+async def record_payment(conn, *, order_id: UUID, payment: Payment, at: datetime) -> str:
+    """Process a verified provider result once. The payer is derived from the invoice."""
+    if at.utcoffset() is None:
+        raise ValueError("An explicit time zone is required")
     async with conn.transaction():
+        user_id = await conn.fetchval(
+            "SELECT user_id FROM subscription_checkouts WHERE order_id=$1", order_id,
+        )
+        if user_id is None:
+            raise ValueError("Unknown invoice")
         await db.lock_user(conn, user_id)
+        await conn.execute("SELECT pg_advisory_xact_lock(604184, hashtext($1))", payment.payment_id)
+        previous = await conn.fetch(
+            """SELECT order_id, amount_kopecks, successful FROM subscription_payments
+               WHERE payment_id=$1""", payment.payment_id,
+        )
+        for event in previous:
+            if (event["order_id"], event["amount_kopecks"]) != (order_id, payment.amount_kopecks):
+                raise ValueError("Payment ID conflict")
+            if event["successful"] == payment.successful:
+                return "duplicate"
+
         order = await get_order(conn, user_id, order_id)
-        if not order:
-            raise ValueError("Unknown order")
-        if not order.check_confirmation(paid_kopecks, at):
-            return False
-        await _activate(conn, order, at)
-        return True
+        if not order.cash_kopecks or at < order.created_at:
+            raise ValueError("Invalid invoice")
+        if not payment.successful:
+            if payment.amount_kopecks != order.cash_kopecks:
+                raise ValueError("Invalid invoice amount")
+            await cancel_order(conn, order_id=order_id, user_id=user_id, at=at)
+            result = "failed"
+        else:
+            result = await _accept_payment(conn, order, payment.amount_kopecks, at)
+        await conn.execute(
+            """INSERT INTO subscription_payments
+               (payment_id, order_id, amount_kopecks, successful, result, received_at)
+               VALUES ($1,$2,$3,$4,$5,$6)""",
+            payment.payment_id, order_id, payment.amount_kopecks, payment.successful, result, at,
+        )
+        return result
+
+
+async def _accept_payment(conn, order: Order, amount: int, at: datetime) -> str:
+    # Preserve unallocated money for reconciliation. Never reactivate an expired reservation.
+    try:
+        if not order.check_confirmation(amount, at):
+            return "review"
+    except ValueError:
+        return "review"
+    settings = await billing.rules(conn, lock=True)
+    try:
+        await billing.check_reservation(conn, order, settings, at)
+    except ValueError:
+        await cancel_order(conn, order_id=order.order_id, user_id=order.user_id, at=at)
+        return "review"
+    await _activate(conn, order, at)
+    await billing.settle(conn, order, settings)
+    return "settled"
 
 
 async def _activate(conn, order: Order, at: datetime):
@@ -210,8 +265,9 @@ async def _activate(conn, order: Order, at: datetime):
     await conn.execute(
         """INSERT INTO subscription_orders
            (order_id, subscription_id, period_id, tariff_id, operation,
-            device_limit, total_kopecks, paid_kopecks, confirmed_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)""",
+            device_limit, total_kopecks, paid_kopecks, confirmed_at, discount_kopecks, referral_kopecks)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)""",
         order.order_id, sub_id, period_id, order.tariff_id, order.operation,
-        order.device_limit, order.total_kopecks, order.due_kopecks, at,
+        order.device_limit, order.total_kopecks, order.cash_kopecks, at,
+        order.discount_kopecks, order.referral_kopecks,
     )

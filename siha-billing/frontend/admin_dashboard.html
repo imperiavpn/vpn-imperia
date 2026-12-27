@@ -28,7 +28,7 @@
       <button id="tab-plans"    onclick="switchTab('plans')"    class="navbtn"><i class="fa-solid fa-tags"></i> <span>Тарифы</span></button>
       <button id="tab-payments" onclick="switchTab('payments')" class="navbtn"><i class="fa-solid fa-credit-card"></i> <span>Платежи</span></button>
       <button id="tab-events"   onclick="switchTab('events')"   class="navbtn"><i class="fa-solid fa-calendar-days"></i> <span>События</span></button>
-      <button id="tab-promo"    onclick="switchTab('promo')"    class="navbtn"><i class="fa-solid fa-ticket"></i> <span>Промокоды</span></button>
+      <button id="tab-promo"    onclick="switchTab('promo')"    class="navbtn"><i class="fa-solid fa-ticket"></i> <span>Рефералы и промокоды</span></button>
 
       <!-- Инфраструктура -->
       <div class="navsection">Инфраструктура</div>
@@ -341,57 +341,12 @@
     </div>
   </div>
 
-  <!-- ПЛАТЕЖИ -->
-  <div id="view-payments" class="hidden">
-    <div class="flex items-center justify-between mb-3 gap-2 flex-wrap">
-      <h2 class="text-lg font-bold">Платежи</h2>
-      <div class="flex gap-2">
-        <button onclick="syncAllPendingPayments()" class="text-sm bg-yellow-500/20 text-yellow-400 hover:bg-yellow-500/30 px-3 py-1.5 rounded-lg font-semibold" title="Опросить Platega по всем pending и применить статусы"><i class="fa-solid fa-arrows-rotate mr-1"></i> Синхронизировать pending</button>
-        <input id="pay-search" onkeydown="if(event.key==='Enter')loadPayments()" placeholder="ID транзакции или user_id"
-               class="bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm w-64"
-               title="Поиск по всем платежам, не только последним 100">
-        <button onclick="loadPayments()" class="text-sm bg-gray-700 hover:bg-gray-600 px-3 py-1.5 rounded-lg"><i class="fa-solid fa-magnifying-glass"></i></button>
-        <select id="pay-status-filter" onchange="loadPayments()" class="bg-gray-800 border border-gray-700 rounded-lg px-2 py-2 text-sm">
-          <option value="all">Все статусы</option>
-          <option value="pending">Ожидают</option>
-          <option value="confirmed">Оплачены</option>
-          <option value="canceled">Отменены</option>
-          <option value="chargebacked">Возвраты (chargeback)</option>
-        </select>
-      </div>
-    </div>
-
-    <!-- СПОСОБЫ ОПЛАТЫ: реестр метод×провайдер (core/payment_methods.json) -->
-    <div class="bg-gray-800 rounded-2xl p-4 border border-gray-700 mb-6">
-      <div class="flex items-center justify-between gap-2 flex-wrap mb-1">
-        <div class="font-bold"><i class="fa-solid fa-sliders mr-2 text-emerald-400"></i> Способы оплаты</div>
-        <div class="flex gap-2">
-          <button onclick="addPayMethodRow()" class="text-sm bg-gray-700 hover:bg-gray-600 px-3 py-1.5 rounded-lg font-semibold"><i class="fa-solid fa-plus mr-1"></i> Добавить способ</button>
-          <button onclick="savePayMethods()" class="text-sm bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 px-3 py-1.5 rounded-lg font-semibold"><i class="fa-solid fa-floppy-disk mr-1"></i> Сохранить</button>
-        </div>
-      </div>
-      <p class="text-xs text-gray-500 mb-3">Что клиент видит при пополнении в боте и ЛК и <b class="text-gray-300">какой провайдер</b> принимает платёж. Перевести способ на другого провайдера = сменить селект и сохранить (без деплоя). <b class="text-gray-300">Код</b> — код способа у провайдера (подставляется из подсказки при смене провайдера). Галочка снята → способ скрыт от клиентов, но настройка сохранена. Порядок строк = порядок кнопок. Пустой список → выбора нет, способ выбирается на форме провайдера (как было). Тот же реестр правится как файл в <b class="text-gray-300">Файлы → payment_methods.json</b>.</p>
-      <div id="paymethods-rows" class="space-y-2"><div class="text-gray-500 text-sm py-2">Загрузка…</div></div>
-      <div class="mt-3 pt-3 border-t border-gray-700 flex items-center gap-2 flex-wrap text-sm">
-        <span class="text-gray-400"><i class="fa-solid fa-user-check mr-1"></i> Показывать выбор:</span>
-        <input id="pm-picker" placeholder="пусто | all | 301,302" class="bg-gray-900 border border-gray-700 rounded-lg px-3 py-1.5 text-sm w-56" title="Пусто — никому (способ выбирается на форме провайдера). all — всем. Иначе список user_id через запятую (обкатка на себе).">
-        <button onclick="savePayPicker()" class="text-sm bg-gray-700 hover:bg-gray-600 px-3 py-1.5 rounded-lg font-semibold">Применить</button>
-        <span class="text-xs text-gray-500">пусто = никому · <b class="text-gray-400">all</b> = всем · <b class="text-gray-400">301</b> = только этому user_id</span>
-      </div>
-    </div>
-
-    <h3 class="text-sm font-bold text-amber-400 uppercase tracking-wider mb-2"><i class="fa-solid fa-handshake mr-1"></i> Партнёры — заявки на вывод USDT <span id="partner-wd-badge" class="hidden ml-1 text-[10px] bg-amber-500 text-white px-1.5 rounded-full"></span></h3>
-    <div id="partner-wd-list" class="space-y-2 mb-6"></div>
-
-    <h3 class="text-sm font-bold text-red-400 uppercase tracking-wider mb-2"><i class="fa-solid fa-hand mr-1"></i> Чарджбэки — заявки на бан <span id="cbrev-badge" class="hidden ml-1 text-[10px] bg-red-500 text-white px-1.5 rounded-full"></span></h3>
-    <div id="chargeback-reviews-list" class="space-y-2 mb-6"></div>
-
-    <h3 class="text-sm font-bold text-yellow-400 uppercase tracking-wider mb-2"><i class="fa-solid fa-rotate-left mr-1"></i> Запросы на возврат</h3>
-    <div id="refund-requests-list" class="space-y-2 mb-6"></div>
-
-    <h3 class="text-sm font-bold text-gray-400 uppercase tracking-wider mb-2"><i class="fa-solid fa-credit-card mr-1"></i> Транзакции</h3>
-    <div id="payments-list" class="space-y-2"></div>
-  </div>
+  <section id="view-payments" class="hidden billing-panel">
+    <h2>Платежи</h2>
+    <p>Последние 100 событий · RUB</p>
+    <button type="button" onclick="loadSubscriptionPayments()">Обновить</button>
+    <div id="subscription-payments" aria-live="polite"></div>
+  </section>
 
   <!-- ДОМЕНЫ (пул для override'ов) -->
   <div id="view-domains" class="hidden">
@@ -986,89 +941,48 @@
     </div>
   </div>
 
-  <!-- П.13: Промокоды -->
-  <div id="view-promo" class="hidden">
-    <h2 class="text-lg font-bold mb-2"><i class="fa-solid fa-ticket mr-1"></i> Промокоды</h2>
-    <p class="text-xs text-gray-500 mb-4">Бонусы на <b>balance_bonus</b>. Cooldown юзера — 6 часов между активациями (config.PROMO_COOLDOWN_SECONDS). Cron <code>cleanup_promocodes</code> раз в сутки физически удаляет исчерпанные/просроченные коды.</p>
-
-    <!-- Форма создания -->
-    <div class="bg-gray-800 rounded-2xl border border-gray-700 p-4 mb-6">
-      <h3 class="text-base font-semibold mb-3"><i class="fa-solid fa-plus text-green-400 mr-1"></i> Создать промокод(ы)</h3>
-      <div class="flex gap-2 mb-4 bg-black/40 rounded-xl p-1 text-sm">
-        <button id="pc-tab-random" onclick="pcSetMode('random')" class="flex-1 py-2 rounded-lg bg-purple-600 text-white font-semibold">Авто-генерация N штук</button>
-        <button id="pc-tab-manual" onclick="pcSetMode('manual')" class="flex-1 py-2 rounded-lg text-gray-400">Ручной код</button>
-        <button id="pc-tab-gift" onclick="pcSetMode('gift')" class="flex-1 py-2 rounded-lg text-gray-400">🎁 Подарочный</button>
-      </div>
-      <div class="grid md:grid-cols-3 gap-3 mb-3">
-        <label class="text-sm" id="pc-count-wrap">
-          <span class="text-gray-400 text-xs uppercase tracking-wider">Количество</span>
-          <input id="pc-count" type="number" min="1" max="10000" value="10" class="w-full mt-1 bg-black/60 border border-gray-700 rounded-lg px-3 py-2 text-sm">
+  <section id="view-promo" class="hidden billing-panel">
+    <h2>Реферальные начисления</h2>
+    <p>Учитывается только денежная часть оплаты, включая платный пробный доступ.</p>
+    <form id="referral-form">
+      <fieldset disabled>
+        <label>Первый платёж строго больше, ₽
+          <input name="threshold" inputmode="decimal" required>
         </label>
-        <label class="text-sm hidden" id="pc-code-wrap">
-          <span class="text-gray-400 text-xs uppercase tracking-wider">Код (3-20 A-Z / 0-9)</span>
-          <input id="pc-code" type="text" maxlength="20" placeholder="SUMMER26"
-                 oninput="this.value=this.value.toUpperCase().replace(/[^A-Z0-9]/g,'')"
-                 class="w-full mt-1 bg-black/60 border border-gray-700 rounded-lg px-3 py-2 text-sm font-mono tracking-widest">
+        <label>Первый бонус, ₽
+          <input name="bonus" inputmode="decimal" required>
         </label>
-        <label class="text-sm" id="pc-bonus-wrap">
-          <span class="text-gray-400 text-xs uppercase tracking-wider">Бонус (₽)</span>
-          <input id="pc-bonus" type="number" min="1" step="1" value="50" class="w-full mt-1 bg-black/60 border border-gray-700 rounded-lg px-3 py-2 text-sm">
+        <label>Со следующих платежей, %
+          <input name="rate" inputmode="decimal" required>
         </label>
-        <label class="text-sm">
-          <span class="text-gray-400 text-xs uppercase tracking-wider">Max активаций</span>
-          <input id="pc-max-uses" type="number" min="1" placeholder="∞ (пусто)" class="w-full mt-1 bg-black/60 border border-gray-700 rounded-lg px-3 py-2 text-sm">
+        <label>Код активного розыгрыша
+          <input name="draw" list="billing-draws" maxlength="48" placeholder="Без розыгрыша">
         </label>
-      </div>
-      <div class="mb-3" id="pc-expires-wrap">
-        <label class="text-sm block">
-          <span class="text-gray-400 text-xs uppercase tracking-wider">Срок действия</span>
-          <select id="pc-expires" class="w-full mt-1 bg-black/60 border border-gray-700 rounded-lg px-3 py-2 text-sm">
-            <option value="never">Бессрочно</option>
-            <option value="1h">1 час</option>
-            <option value="6h">6 часов</option>
-            <option value="1d">1 день</option>
-            <option value="7d" selected>7 дней</option>
-            <option value="30d">30 дней</option>
-          </select>
+        <datalist id="billing-draws"></datalist>
+        <label><input name="allow" type="checkbox"> Разрешить оплату с реферального баланса во время розыгрыша</label>
+        <small>Оставьте код пустым, чтобы завершить розыгрыш. Без розыгрыша списания разрешены.</small>
+        <button type="submit">Сохранить настройки</button>
+      </fieldset>
+      <output role="status"></output>
+    </form>
+    <h2>Промокоды</h2>
+    <p>Одна скидка на заказ · один раз на аккаунт</p>
+    <form id="discount-form">
+      <fieldset disabled>
+        <label>Код <input name="code" maxlength="48" placeholder="IMPERIA" required></label>
+        <small>Латинские буквы, цифры, дефис или подчёркивание</small>
+        <label>Тип скидки
+          <select name="kind"><option value="percent">Проценты</option><option value="fixed">Рубли</option></select>
         </label>
-      </div>
-      <!-- 🎁 Подарочный код: фикс. дата окончания + бонус-тариф (Feature E) -->
-      <div class="mb-3 hidden" id="pc-gift-wrap">
-        <div class="grid md:grid-cols-2 gap-3">
-          <label class="text-sm block">
-            <span class="text-gray-400 text-xs uppercase tracking-wider">Действует до (дата окончания устройства)</span>
-            <input id="pc-gift-until" type="date" class="w-full mt-1 bg-black/60 border border-gray-700 rounded-lg px-3 py-2 text-sm">
-          </label>
-          <label class="text-sm block">
-            <span class="text-gray-400 text-xs uppercase tracking-wider">Бонус-тариф (что выдаётся)</span>
-            <select id="pc-grant-plan" class="w-full mt-1 bg-black/60 border border-gray-700 rounded-lg px-3 py-2 text-sm"><option value="">— загрузка… —</option></select>
-          </label>
-        </div>
-        <p class="text-[11px] text-gray-500 mt-1">Кто активирует — получит бонус-устройство, которое закончится в эту дату (Рамадан/Курбан-байрам). Приёмник после окончания — из карточки выбранного тарифа.</p>
-      </div>
-      <button onclick="pcCreate()" class="bg-green-600 hover:bg-green-500 px-4 py-2 rounded-lg text-sm font-semibold"><i class="fa-solid fa-paper-plane mr-1"></i> Создать</button>
-      <div id="pc-result" class="mt-3 text-sm"></div>
-    </div>
-
-    <!-- Список существующих -->
-    <div class="bg-gray-800 rounded-2xl border border-gray-700 p-4">
-      <div class="flex flex-wrap items-center justify-between mb-3 gap-2">
-        <h3 class="text-base font-semibold"><i class="fa-solid fa-list text-blue-400 mr-1"></i> Все коды</h3>
-        <button onclick="loadPromoCodes()" class="bg-gray-900 hover:bg-gray-700 border border-gray-700 px-3 py-1.5 rounded-lg text-sm"><i class="fa-solid fa-rotate"></i></button>
-      </div>
-      <div class="overflow-x-auto"><table class="w-full text-sm">
-        <thead class="text-gray-400 text-xs uppercase tracking-wider bg-gray-900/50"><tr>
-          <th class="text-left px-3 py-2">Код</th>
-          <th class="text-right px-3 py-2">Бонус</th>
-          <th class="text-right px-3 py-2">Активаций</th>
-          <th class="text-left px-3 py-2">Истекает</th>
-          <th class="text-left px-3 py-2">Статус</th>
-          <th class="text-right px-3 py-2 w-20"></th>
-        </tr></thead>
-        <tbody id="pc-rows"><tr><td colspan="6" class="text-gray-500 text-center py-6">Загрузка...</td></tr></tbody>
-      </table></div>
-    </div>
-  </div>
+        <label>Размер скидки <input name="amount" inputmode="decimal" required></label>
+        <label>Лимит использований <input name="uses" type="number" min="1" max="2147483647" required></label>
+        <label>Действует до (местное время) <input name="expiry" type="datetime-local" required></label>
+        <button type="submit">Создать промокод</button>
+      </fieldset>
+      <output role="status"></output>
+    </form>
+    <div id="discount-list"></div>
+  </section>
 
   <!-- П.4: Контент сайта (i18n-ready) -->
   <div id="view-landing" class="hidden">

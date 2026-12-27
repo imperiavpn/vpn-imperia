@@ -10,6 +10,8 @@ async function check(browser, { url, html, csp }) {
   const ctx = await browser.newContext({ offline: true, serviceWorkers: "block" });
   const denied = [];
   let requests = 0;
+  const billing = {rules:{threshold_kopecks:10000, bonus_kopecks:5000, rate_bps:1000,
+                          active_draw:null, allow_referral:false}, draws:[], promos:[]};
   let trial = {enabled:false, duration_days:3, price_kopecks:0};
   await ctx.routeWebSocket("**/*", socket => {
     denied.push("WebSocket");
@@ -34,6 +36,21 @@ async function check(browser, { url, html, csp }) {
     if (target.pathname === "/admin/api/config/trial") {
       if (req.method() === "POST") trial = req.postDataJSON();
       return route.fulfill({ json: {status:"ok", trial} });
+    }
+    if (target.pathname === "/admin/api/config/billing") {
+      if (req.method() === "POST") billing.rules = req.postDataJSON();
+      return route.fulfill({ json:billing });
+    }
+    if (target.pathname === "/admin/api/config/promos") {
+      const body = req.postDataJSON();
+      if (body.disable) billing.promos[0].enabled = false;
+      else billing.promos.push({...body, enabled:true, redeemed:0});
+      return route.fulfill({json:{status:"ok"}});
+    }
+    if (target.pathname === "/admin/api/config/payments") {
+      return route.fulfill({json:{items:[{payment_id:"test:001", result:"review",
+        operation:"trial", amount_kopecks:"10001", received_at:"2030-01-01T00:00:00Z",
+        user_id:"1", order_id:"sample"}]}});
     }
     // Local calls which require a session or live storage remain unavailable.
     return route.fulfill({ status: 403, json: { status: "disabled" } });
@@ -67,6 +84,29 @@ async function check(browser, { url, html, csp }) {
     await form.getByRole("button").click();
     await form.getByText("Настройки сохранены.").waitFor();
     assert.deepEqual(trial, {enabled:false, duration_days:7, price_kopecks:0});
+    await page.locator("#tab-promo").click();
+    const settings = page.locator("#referral-form");
+    await settings.locator("[name=draw]").fill("WINTER");
+    assert.equal(await settings.getByRole("checkbox").isChecked(), false);
+    await settings.getByRole("checkbox").check();
+    await settings.locator("[name=rate]").fill("12,50");
+    await settings.getByRole("button").click();
+    await settings.getByText("Настройки сохранены.").waitFor();
+    assert.deepEqual(billing.rules, {threshold_kopecks:10000, bonus_kopecks:5000,
+      rate_bps:1250, active_draw:"WINTER", allow_referral:true});
+    const promo = page.locator("#discount-form");
+    await promo.locator("[name=code]").fill("SPRING");
+    await promo.locator("[name=kind]").selectOption("fixed");
+    await promo.locator("[name=amount]").fill("25.10");
+    await promo.locator("[name=uses]").fill("5");
+    await promo.locator("[name=expiry]").fill("2099-12-31T12:00");
+    await promo.getByRole("button").click();
+    await page.locator("#discount-list").getByText("SPRING · 25,10 ₽").waitFor();
+    assert.equal(billing.promos[0].value, 2510);
+    await page.locator("#discount-list button").click();
+    await page.locator("#discount-list").getByText(/Отключён/).waitFor();
+    await page.locator("#tab-payments").click();
+    await page.locator("#subscription-payments").getByText(/Нужна сверка.*100,01 ₽/).waitFor();
   }
   await page.waitForLoadState("networkidle", { timeout: 10000 });
   const foreign = await page.evaluate(() => {
