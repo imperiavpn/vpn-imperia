@@ -23,6 +23,7 @@ from core.billing import Payment, Promo, Rules
 from core.device_access import BLOCKED, FULL, REMOVED, UNSUPPORTED, Policy
 from panel.imperia_local import LocalNodes
 from stores import subscription_devices as slots
+from tests.check_node_deploy import check_postgres
 from core.subscriptions import Tariff, Tier, TrialSettings
 from stores import subscription_billing as billing, subscriptions as store
 
@@ -437,10 +438,58 @@ async def exercise_devices(pool, user, start):
             "SELECT count(*) FROM subscription_devices WHERE subscription_id=$1", sid,
         )
         first = await client.get(path, headers={"X-HWID": "owner-device"})
-        assert first.status_code == 200 and len(first.json()) == 2
-        async with pool.acquire() as conn:
-            link = await slots.subscription_link(conn, user, renew=True)
+        assert first.status_code == 200 and len(first.json()) == 3
+        auto, alpha, beta = first.json()
+        assert auto["remarks"] == "Автовыбор"
+        assert auto["outbounds"] == alpha["outbounds"] + beta["outbounds"]
+        assert auto["routing"]["balancers"][0]["strategy"]["type"] == "leastPing"
+        assert all(p["protocol"] == "vless" for p in auto["outbounds"])
+        # Exercise the entire HTTP route through a temporary node outage. Pause
+        # the last response while the owner revokes the link on another connection.
+        calls = {"alpha": 0, "beta": 0}
+        waiting, release = asyncio.Event(), asyncio.Event()
+
+        class Intermittent(LocalNodes):
+            def transport(self, sources):
+                panel = super().transport(sources)
+
+                async def reply(request):
+                    name = request.url.host.split(".")[0]
+                    calls[name] += 1
+                    if calls[name] == 1 and name == "beta":
+                        return httpx.Response(503)
+                    if calls[name] == 3:
+                        return httpx.Response(200, text="vless://invalid")
+                    if calls[name] == 4 and name == "beta":
+                        waiting.set()
+                        await release.wait()
+                    return await panel.handle_async_request(request)
+
+                return httpx.MockTransport(reply)
+
+        web.app.state.subscription_nodes = Intermittent()
+        headers = {"X-HWID": "owner-device"}
+        try:
+            partial_response = await client.get(path, headers=headers)
+            assert partial_response.status_code == 200 and len(partial_response.json()) == 2
+            assert partial_response.json()[0]["outbounds"] == alpha["outbounds"]
+            assert (await client.get(path, headers=headers)).json() == first.json()
+            unavailable = await client.get(path, headers=headers)
+            assert unavailable.status_code == 503 and unavailable.json() == []
+            task = asyncio.create_task(client.get(path, headers=headers))
+            try:
+                await asyncio.wait_for(waiting.wait(), timeout=3)
+                async with pool.acquire() as conn:
+                    link = await asyncio.wait_for(slots.subscription_link(conn, user, renew=True), 2)
+            finally:
+                release.set()
+                stale = await task
+            assert stale.status_code == 404 and stale.json() == []
+            assert calls == {"alpha": 4, "beta": 4}
+        finally:
+            del web.app.state.subscription_nodes
         assert link != initial and (await client.get(path)).status_code == 404
+        print("3x-ui: auto/manual profiles, per-GET retry, JSON-only and concurrent URL revocation passed")
         token = link.rsplit("/", 1)[1]
         refreshed = await client.get("/sub/" + token, headers={"X-HWID": "owner-device"})
         assert refreshed.json() == first.json()
@@ -496,7 +545,7 @@ async def exercise_devices(pool, user, start):
         "SELECT generation FROM subscription_devices WHERE subscription_id=$1 AND device_num=2", sid,
     ) == 2
     partial = LocalNodes(frozenset({"beta"}))
-    assert len(await get("three", now + hour * (ttl + 1), partial)) == 1
+    assert len(await get("three", now + hour * (ttl + 1), partial)) == 2
     degraded = await clients()
     assert degraded[3, "beta"] == keys[3, "beta"] and degraded[3, "alpha"] != keys[3, "alpha"]
     offline_nodes = LocalNodes(frozenset({"alpha", "beta"}))
@@ -529,13 +578,13 @@ async def exercise_devices(pool, user, start):
     assert (await get("two", end))[0]["remarks"] == FULL
     await change("remove", 3, end)
     assert (await get("three", end))[0]["remarks"] == REMOVED
-    assert len(await get("three", end + hour)) == 2
+    assert len(await get("three", end + hour)) == 3
     await change("block", 4, end + hour)
     await change("reset", None, end + hour)
     assert not await clients()
     assert (await get("four", end + 2 * hour))[0]["remarks"] == BLOCKED
     await change("unblock", 4, end + 2 * hour)
-    assert len(await get("four", end + 2 * hour)) == 2
+    assert len(await get("four", end + 2 * hour)) == 3
     async with pool.acquire() as conn:
         listed = await slots.devices(conn, user, at=end + 2 * hour)
         assert len(listed) == 5 and all("hwid_hash" not in row for row in listed)
@@ -552,6 +601,7 @@ async def run(with_redis):
     try:
         assert await owner.fetchval("SELECT current_setting('imperia.profile',true)") == "test"
         assert await owner.fetchval("SELECT max(version) FROM imperia_meta.migrations") == 5
+        await check_postgres(owner)
         if with_redis:
             await check_redis()
         async with await db.create_pool(min_size=1, max_size=5) as pool:

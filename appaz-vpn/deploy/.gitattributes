@@ -1,0 +1,2 @@
+deploy.sh text eol=lf
+deploy.sh.sha256 text eol=lf

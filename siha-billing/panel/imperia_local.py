@@ -1,5 +1,10 @@
 """Transactional local node simulator shared by the web and rotation worker."""
 from dataclasses import dataclass
+from hashlib import sha256
+
+import httpx
+
+from panel.subscription_json import Source
 
 from core.device_access import client_spec
 
@@ -8,9 +13,9 @@ from core.device_access import client_spec
 class LocalNodes:
     unavailable: frozenset[str] = frozenset()
 
-    async def sync(self, conn, access, device) -> tuple[list[dict], bool]:
+    async def sync(self, conn, access, device) -> tuple[list[Source], bool]:
         """Replace the old UUID per node, or revoke. Retry missed nodes without rekeying peers."""
-        profiles = []
+        sources = []
         complete = True
         sid, number = access["subscription_id"], device["device_num"]
         client = client_spec(access, number)
@@ -40,12 +45,32 @@ class LocalNodes:
             )
             if key is None:
                 raise RuntimeError("Unexpected client generation")
-            # Deliberately non-routable JSON for local clients. No subscriptions fetched remotely.
-            profiles.append({
-                "remarks": f"VPN Imperia · {node}",
-                "outbounds": [{"tag": "proxy", "protocol": "vless", "settings": {"vnext": [{
-                    "address": f"{node}.invalid", "port": 443,
-                    "users": [{"id": str(key), "encryption": "none"}],
-                }]}}],
-            })
-        return profiles, complete
+            # Synthetic panel subId, separate from the shared URL and device UUID.
+            sub_id = sha256(key.bytes).hexdigest()[:24]
+            sources.append(Source(node, f"VPN Imperia · {node}", f"https://{node}.invalid",
+                                  sub_id, key))
+        return sources, complete
+
+    def transport(self, sources: list[Source]) -> httpx.MockTransport:
+        """Full 3x-ui-style responses; these hosts never reach DNS or a network socket."""
+        routes = {source.url: source for source in sources}
+
+        def reply(request):
+            source = routes.get(str(request.url))
+            if request.method != "GET" or not source:
+                return httpx.Response(404)
+            return httpx.Response(200, json=[{
+                "remarks": "Simulated panel",
+                "inbounds": [{"tag": "panel-only", "protocol": "http"}],
+                "routing": {"domainStrategy": "AsIs"},
+                "outbounds": [
+                    {"tag": "proxy", "protocol": "vless", "settings": {
+                        "address": f"{source.node}.invalid", "port": 443,
+                        "id": str(source.client_uuid), "encryption": "none",
+                    }, "streamSettings": {"network": "tcp"}},
+                    {"tag": "direct", "protocol": "freedom"},
+                    {"tag": "block", "protocol": "blackhole"},
+                ],
+            }])
+
+        return httpx.MockTransport(reply)

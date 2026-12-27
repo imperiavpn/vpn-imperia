@@ -11,6 +11,7 @@ from core.device_access import (
     Policy, hwid_hash, placeholder, sign_link,
 )
 from panel.imperia_local import LocalNodes
+from panel.subscription_json import aggregate
 from stores.subscriptions import current_period
 
 log = logging.getLogger(__name__)
@@ -94,7 +95,7 @@ async def _schedule(conn, sid, period, at):
 
 
 async def _sync(conn, access, device, at, nodes):
-    profiles, complete = await nodes.sync(conn, access, device)
+    sources, complete = await nodes.sync(conn, access, device)
     # First successful installation anchors the clock. Retrying one missing node
     # never extends the lifetime of the keys that were already issued.
     await conn.execute(
@@ -102,9 +103,9 @@ async def _sync(conn, access, device, at, nodes):
            rotated_at=coalesce(rotated_at,$4)
            WHERE subscription_id=$1 AND device_num=$2""",
         access["subscription_id"], device["device_num"], not complete,
-        at if profiles else None,
+        at if sources else None,
     )
-    return profiles
+    return sources
 
 
 async def _disable(conn, access, number, state, at, nodes):
@@ -139,19 +140,19 @@ async def _rotate(conn, row):
     )
 
 
-async def _deliver(conn, access, fingerprint, free, settings, at, nodes):
+async def _prepare(conn, access, fingerprint, free, settings, at, nodes):
     sid = access["subscription_id"]
     row = await conn.fetchrow(
         "SELECT * FROM subscription_devices WHERE subscription_id=$1 AND hwid_hash=$2",
         sid, fingerprint,
     )
     if row and row["state"] == "blocked":
-        return placeholder(BLOCKED)
+        return BLOCKED
     if row and row["blocked_until"] and at < row["blocked_until"]:
-        return placeholder(REMOVED)
+        return REMOVED
     if not row or row["state"] != "active":
         if not free:
-            return placeholder(FULL)
+            return FULL
         if not row:
             number = await conn.fetchval(
                 """UPDATE subscription_access SET next_device=next_device+1
@@ -171,17 +172,30 @@ async def _deliver(conn, access, fingerprint, free, settings, at, nodes):
             )
     elif row["rotated_at"] and settings.due(row["rotated_at"], at, requested=True):
         row = await _rotate(conn, row)
-    profiles = await _sync(conn, access, row, at, nodes)
-    if profiles:
-        await conn.execute(
-            """UPDATE subscription_devices SET last_seen_at=greatest(last_seen_at,$3)
-               WHERE subscription_id=$1 AND device_num=$2""", sid, row["device_num"], at,
-        )
-    return profiles
+    sources = await _sync(conn, access, row, at, nodes)
+    return row["device_num"], row["generation"], sources
+
+
+async def _still_current(conn, user_id, token, number, generation, at, nodes):
+    # A reset, smaller tier, rotation or link replacement may have raced a slow fetch.
+    access = await _access(conn, user_id)
+    if not access or not hmac.compare_digest(token, _token(access)):
+        return False
+    period = await current_period(conn, user_id, at)
+    await _enforce(conn, access, period, at, nodes)
+    sid = access["subscription_id"]
+    await _schedule(conn, sid, period, at)
+    if not period:
+        return False
+    return await conn.fetchval(
+        """UPDATE subscription_devices SET last_seen_at=greatest(last_seen_at,$3)
+           WHERE subscription_id=$1 AND device_num=$2 AND state='active' AND generation=$4
+           RETURNING true""", sid, number, at, generation,
+    )
 
 
 async def fetch_subscription(conn, token: str, hwid: str | None, *, at=None, nodes=NODES):
-    """Return (JSON profiles, update hours). Invalid or expired links reveal nothing."""
+    """Prepare under lock, fetch without the account lock, verify again before delivery."""
     if not TOKEN.fullmatch(token):
         return None
     async with conn.transaction():
@@ -195,18 +209,27 @@ async def fetch_subscription(conn, token: str, hwid: str | None, *, at=None, nod
         access = await _access(conn, user_id)
         if not access or not hmac.compare_digest(token, _token(access)):
             return None
-        at = _utc(at)
-        period = await current_period(conn, user_id, at)
-        free = await _enforce(conn, access, period, at, nodes)
-        result = None
-        if period:
-            settings = await policy(conn)
-            fingerprint = hwid_hash(public_id, hwid)
-            profiles = (await _deliver(conn, access, fingerprint, free, settings, at, nodes)
-                        if fingerprint else placeholder(UNSUPPORTED))
-            result = profiles, settings.update_hours
-        await _schedule(conn, access["subscription_id"], period, at)
-        return result
+        started = _utc(at)
+        period = await current_period(conn, user_id, started)
+        free = await _enforce(conn, access, period, started, nodes)
+        if not period:
+            await _schedule(conn, access["subscription_id"], period, started)
+            return None
+        settings = await policy(conn)
+        fingerprint = hwid_hash(public_id, hwid)
+        plan = (await _prepare(conn, access, fingerprint, free, settings, started, nodes)
+                if fingerprint else UNSUPPORTED)
+        await _schedule(conn, access["subscription_id"], period, started)
+        if isinstance(plan, str):
+            return placeholder(plan), settings.update_hours
+
+    number, generation, sources = plan
+    profiles = await aggregate(sources, transport=nodes.transport(sources))
+    if profiles:
+        async with conn.transaction():
+            if not await _still_current(conn, user_id, token, number, generation, _utc(at), nodes):
+                return None
+    return profiles, settings.update_hours
 
 
 async def devices(conn, user_id: int, *, at=None, nodes=NODES):

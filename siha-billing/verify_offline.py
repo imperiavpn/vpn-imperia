@@ -21,6 +21,7 @@ def main():
     for args in [
         [*python, "-m", "ruff", "check", ".", "--no-cache"],
         [*python, "check_package.py"],
+        [*python, "tests/check_node_deploy.py"],
         [*python, "local.py", "simulate"],
         [*python, "-m", "pytest", "-p", "pytest_asyncio.plugin", "tests", "-q", "--tb=short", "-ra"],
     ]:
