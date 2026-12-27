@@ -1,0 +1,55 @@
+# Алерты на состояние systemd-юнитов (node_exporter --collector.systemd).
+# Покрывают ВСЕ сервисы, а не только те, что отдают /metrics: долгоживущий
+# sihasupport и one-shot таймеры (notify/cleanup/bypass/bonus/autodelete/
+# partner-convert/geo-update), плюс инфра (nginx, postgresql, redis, grafana,
+# VM-стек). Скоуп задаётся include-регекспом коллектора в node_exporter —
+# здесь метрика эмитится только для включённых юнитов.
+
+groups:
+  - name: systemd-units
+    interval: 30s
+    rules:
+      # Любой юнит в состоянии failed — упал (crash/StartLimit/ошибка one-shot
+      # таймера). Это поймало бы падение бота поддержки и провал ночной задачи.
+      - alert: SystemdUnitFailed
+        expr: node_systemd_unit_state{state="failed"} == 1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'systemd-юнит упал: {{ $labels.name }}'
+          description: >-
+            {{ $labels.name }} в состоянии failed.
+            systemctl status {{ $labels.name }};
+            journalctl -u {{ $labels.name }} --since "30 min ago" --no-pager
+
+      # Долгоживущий бот поддержки должен быть ВСЕГДА active (своего /metrics у
+      # него нет, поэтому up-алерта как у web/bot для него не существует).
+      - alert: SihaSupportNotActive
+        expr: node_systemd_unit_state{name="sihasupport.service",state="active"} == 0
+        for: 5m
+        labels:
+          severity: critical
+          service: sihasupport
+        annotations:
+          summary: 'Бот поддержки sihasupport не активен'
+          description: >-
+            sihasupport.service не в состоянии active ≥5м — клиенты не могут
+            писать в поддержку. systemctl status sihasupport
+
+      # Таймер давно не срабатывал (>26ч): ночная задача встала. Порог 26ч ловит
+      # суточные таймеры, пропустившие запуск, и почасовой sihabonus, мёртвый
+      # сутки+. Условие >0 отсекает «ни разу не запускался с загрузки».
+      - alert: SihaTimerNotFiring
+        expr: >-
+          (node_systemd_timer_last_trigger_seconds > 0)
+          and (time() - node_systemd_timer_last_trigger_seconds > 93600)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Таймер давно не срабатывал: {{ $labels.name }}'
+          description: >-
+            {{ $labels.name }} не запускался > 26ч — плановая задача
+            (биллинг/очистка/уведомления) могла встать.
+            systemctl list-timers --all | grep {{ $labels.name }}

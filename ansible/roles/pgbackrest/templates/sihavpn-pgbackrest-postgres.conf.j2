@@ -1,0 +1,30 @@
+# SihaVPN — Postgres config для pgBackRest (Sprint 1.E.2).
+# Генерируется Ansible. Drop-in в conf.d/, читается postgres после
+# include_dir = 'conf.d' (стандарт Debian/Ubuntu).
+#
+# Изменение archive_mode требует RESTART postgresql (не reload). Это ~5 сек
+# downtime БД при первом применении этого файла.
+
+# Continuous WAL archiving через pgbackrest.
+# %p подставляется Postgres'ом — путь к завершённому WAL-сегменту.
+# archive-push копирует его в S3 (или ловит ошибку и ретраит).
+archive_mode = on
+archive_command = 'pgbackrest --stanza={{ pgbackrest_stanza }} archive-push %p'
+
+# Принудительно переключать WAL каждые N сек если нет активности.
+# Определяет наш RPO: при идле БД worst-case потеря — последние {{ pgbackrest_archive_timeout }} сек.
+archive_timeout = {{ pgbackrest_archive_timeout }}
+
+# Уровень WAL: replica — минимум для физических backup'ов (включает все
+# нужные записи для point-in-time recovery). logical — для logical replication
+# (нам не нужно сейчас).
+wal_level = replica
+
+# max_wal_senders — для будущего streaming replication к standby (Sprint 4).
+# Сейчас 3 — запас. archive-push не использует sender'ов.
+max_wal_senders = 3
+
+# max_wal_size — не даём WAL'у безудержно расти при отстающем archive.
+# По умолчанию 1GB; для нашей нагрузки достаточно. Если archive_command
+# падает, Postgres переполнит pg_wal и встанет на запись.
+max_wal_size = 2GB

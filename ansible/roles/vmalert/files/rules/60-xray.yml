@@ -1,0 +1,30 @@
+# Алерты на xray-ноды (3x-ui панели на VPN-серверах).
+
+groups:
+  - name: xray
+    interval: 30s
+    rules:
+      - alert: XrayNodeHighFailureRate
+        # На конкретной ноде > 10% запросов падают — что-то с ней.
+        expr: |
+          sum by (server) (rate(sihavpn_xray_request_failures_total[5m]))
+            / sum by (server) (rate(sihavpn_xray_request_duration_seconds_count[5m])) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+          service: xray
+        annotations:
+          summary: 'Xray нода {{ $labels.server }}: 10%+ запросов фейлятся'
+          description: 'Возможно панель упала, или TLS-серт истёк, или сеть.'
+
+      - alert: XrayNodeSlowResponses
+        # Нода тормозит — p95 > 5 секунд.
+        expr: |
+          histogram_quantile(0.95, sum by (server, le) (rate(sihavpn_xray_request_duration_seconds_bucket[5m]))) > 5
+        for: 10m
+        labels:
+          severity: warning
+          service: xray
+        annotations:
+          summary: 'Xray нода {{ $labels.server }} медленно отвечает'
+          description: 'p95 = {{ $value | printf "%.1f" }}s. Если у юзеров отваливаются ссылки — это здесь.'

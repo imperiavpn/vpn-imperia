@@ -1,0 +1,41 @@
+# sihanotify-topup-idle.service — «пополнил, но устройство не подключается».
+# One-shot, запускается таймером в 11:20 (после sihanotify-nudges 11:15).
+#
+# Установка:
+#   sudo cp /opt/vpn_billing/backend/siha-billing/scripts/systemd/sihanotify-topup-idle.service /etc/systemd/system/
+#   sudo cp /opt/vpn_billing/backend/siha-billing/scripts/systemd/sihanotify-topup-idle.timer   /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now sihanotify-topup-idle.timer
+#
+# Дефолт NOTIFY_TOPUP_IDLE_ENABLED=false → DRY-RUN (только лог, без отправки).
+# Включить отправку — задать NOTIFY_TOPUP_IDLE_ENABLED=true (env/.env) и
+# рестартнуть не нужно (one-shot читает при запуске).
+#
+# Ручной запуск (для теста / вне расписания):
+#   sudo systemctl start sihanotify-topup-idle.service
+#   journalctl -u sihanotify-topup-idle --since "1 min ago" --no-pager
+#
+# Разовый прогон по ВСЕМ пополнявшим (окно игнорируется, отправка форсится):
+#   sudo systemctl start sihabackfill@notify_topup_idle_once   (нужен шаблон sihabackfill@)
+
+[Unit]
+Description=SihaVPN topup-idle notifications (daily 11:20)
+After=network.target postgresql.service sihanotify-nudges.service
+Wants=postgresql.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/vpn_billing/backend/siha-billing
+ExecStart=/opt/vpn_billing/backend/venv/bin/python -m workers.notify_topup_idle
+LoadCredentialEncrypted=BOT_TOKEN:/etc/credstore.encrypted/BOT_TOKEN
+LoadCredentialEncrypted=DB_PASS:/etc/credstore.encrypted/DB_PASS
+LoadCredentialEncrypted=ADMIN_PASSWORD_HASH:/etc/credstore.encrypted/ADMIN_PASSWORD_HASH
+LoadCredentialEncrypted=ADMIN_SECRET:/etc/credstore.encrypted/ADMIN_SECRET
+LoadCredentialEncrypted=SESSION_SECRET:/etc/credstore.encrypted/SESSION_SECRET
+LoadCredentialEncrypted=SERVERS_FERNET_KEY:/etc/credstore.encrypted/SERVERS_FERNET_KEY
+LoadCredentialEncrypted=PLATEGA_MERCHANT_ID:/etc/credstore.encrypted/PLATEGA_MERCHANT_ID
+LoadCredentialEncrypted=PLATEGA_API_KEY:/etc/credstore.encrypted/PLATEGA_API_KEY
+LoadCredentialEncrypted=RESEND_API_KEY:/etc/credstore.encrypted/RESEND_API_KEY
+LoadCredentialEncrypted=TURNSTILE_SECRET_KEY:/etc/credstore.encrypted/TURNSTILE_SECRET_KEY
+StandardOutput=journal
+StandardError=journal

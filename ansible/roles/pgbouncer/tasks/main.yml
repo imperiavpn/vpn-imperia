@@ -1,0 +1,119 @@
+---
+# Роль pgbouncer: PgBouncer transaction mode, перед PostgreSQL.
+#
+# Авторизация:
+#  - PgBouncer слушает только loopback (127.0.0.1:6432)
+#  - auth_type = scram-sha-256 (SCRAM pass-through, без открытого пароля на диске)
+#  - userlist.txt берёт SCRAM-SHA-256 верификатор напрямую из PostgreSQL (pg_authid)
+#  - verify-таск читает DB_PASS из systemd credstore (/etc/credstore.encrypted/DB_PASS)
+#    с фолбэком на .env для dev/свежих установок
+
+- name: Установить pgbouncer (apt)
+  ansible.builtin.apt:
+    name: pgbouncer
+    state: present
+  notify: restart pgbouncer
+  tags: [pgbouncer, install]
+
+- name: Прочитать SCRAM-SHA-256 хеш роли {{ db_user }} из PostgreSQL
+  ansible.builtin.command:
+    argv:
+      - sudo
+      - -u
+      - postgres
+      - psql
+      - -X
+      - -At
+      - -d
+      - "{{ db_name }}"
+      - -v
+      - ON_ERROR_STOP=1
+      - -v
+      - "db_user={{ db_user }}"
+    stdin: "SELECT rolpassword FROM pg_authid WHERE rolname = :'db_user';\n"
+  register: pg_authid_hash
+  changed_when: false
+  check_mode: false   # read-only запрос к pg_authid, безопасен в --check
+  no_log: true
+  tags: [pgbouncer, auth]
+
+- name: Проверить что у роли {{ db_user }} задан SCRAM-SHA-256 хеш в PostgreSQL
+  ansible.builtin.assert:
+    that:
+      - (pg_authid_hash.stdout | trim) | length > 0
+      - (pg_authid_hash.stdout | trim).startswith('SCRAM-SHA-256$')
+    fail_msg: |
+      В pg_authid для роли {{ db_user }} не найден SCRAM-SHA-256 верификатор
+      (роль отсутствует или всё ещё использует md5).
+      Убедитесь, что password_encryption = scram-sha-256, и переустановите пароль роли.
+    quiet: true
+  no_log: true
+  tags: [pgbouncer, auth]
+
+- name: Записать /etc/pgbouncer/userlist.txt
+  ansible.builtin.copy:
+    dest: /etc/pgbouncer/userlist.txt
+    content: |
+      "{{ db_user }}" "{{ pg_authid_hash.stdout | trim }}"
+    owner: postgres
+    group: postgres
+    mode: '0640'
+  notify: restart pgbouncer
+  no_log: true
+  tags: [pgbouncer, auth]
+
+- name: Сконфигурировать /etc/pgbouncer/pgbouncer.ini
+  ansible.builtin.template:
+    src: pgbouncer.ini.j2
+    dest: /etc/pgbouncer/pgbouncer.ini
+    owner: postgres
+    group: postgres
+    mode: '0640'
+  notify: restart pgbouncer
+  tags: [pgbouncer, config]
+
+- name: Включить и запустить pgbouncer
+  ansible.builtin.systemd:
+    name: pgbouncer
+    enabled: true
+    state: started
+  ignore_errors: "{{ ansible_check_mode }}"   # в --check пакет ещё не поставлен
+  tags: [pgbouncer, service]
+
+# КРИТИЧНО: flush_handlers применяет накопленные notify (restart pgbouncer)
+# ДО verify-таска, чтобы проверка шла уже со свежим конфигом и userlist.txt.
+- name: Применить все накопленные изменения конфига (flush handlers до verify)
+  ansible.builtin.meta: flush_handlers
+  tags: [pgbouncer, service]
+
+- name: Проверить что pgbouncer слушает порт
+  ansible.builtin.wait_for:
+    host: "{{ pgbouncer_listen_addr }}"
+    port: "{{ pgbouncer_listen_port }}"
+    timeout: 5
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [pgbouncer, verify]
+
+- name: Проверить подключение через pgbouncer к {{ db_name }}
+  ansible.builtin.shell: |
+    set -euo pipefail
+    if [ -r /etc/credstore.encrypted/DB_PASS ]; then
+      PGPASSWORD="$(systemd-creds decrypt /etc/credstore.encrypted/DB_PASS - | tr -d '\r\n')"
+    elif [ -n "{{ env_file_path | default('') }}" ] && grep -qE '^[[:space:]]*DB_PASS=' "{{ env_file_path }}"; then
+      PGPASSWORD="$(grep -E '^[[:space:]]*DB_PASS=' "{{ env_file_path }}" | head -1 | sed -E 's/^[[:space:]]*DB_PASS=[[:space:]]*//' | sed -E 's/^"(.*)"$/\1/; s/^'\''(.*)'\''$/\1/')"
+    else
+      echo "DB_PASS не найден ни в /etc/credstore.encrypted/DB_PASS, ни в .env" >&2
+      exit 1
+    fi
+    export PGPASSWORD
+    psql -X -h {{ pgbouncer_listen_addr }} -p {{ pgbouncer_listen_port }} \
+      -U {{ db_user }} -d {{ db_name }} -tA -c 'SELECT 1' 2>&1
+  args:
+    executable: /bin/bash
+  register: pgb_test
+  changed_when: false
+  check_mode: false
+  failed_when: pgb_test.rc != 0 or '1' not in pgb_test.stdout
+  ignore_errors: "{{ ansible_check_mode }}"
+  no_log: true
+  tags: [pgbouncer, verify]

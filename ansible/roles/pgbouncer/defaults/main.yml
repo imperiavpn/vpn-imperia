@@ -1,0 +1,2 @@
+# Дефолты для роли pgbouncer.
+# Большинство параметров берётся из group_vars/all.yml (pgbouncer_*).

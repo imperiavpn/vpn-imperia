@@ -1,0 +1,61 @@
+; SihaVPN PgBouncer config.
+; Генерируется Ansible-ролью pgbouncer, не редактировать вручную.
+; Авторизация: SCRAM-SHA-256 pass-through через userlist.txt (без паролей в этом файле).
+
+[databases]
+; Имя базы, к которому подключается приложение (DB_NAME в .env), мапим на
+; реальный Postgres на 127.0.0.1:5432.
+; Без явного user/password — PgBouncer проксирует SCRAM-аутентификацию клиента
+; с помощью верификатора из auth_file.
+{{ db_name }} = host=127.0.0.1 port=5432 dbname={{ db_name }}
+
+[pgbouncer]
+; ─────────── Network ───────────
+listen_addr = {{ pgbouncer_listen_addr }}
+listen_port = {{ pgbouncer_listen_port }}
+unix_socket_dir = /var/run/postgresql
+
+; ─────────── Auth ───────────
+auth_type = scram-sha-256
+auth_file = /etc/pgbouncer/userlist.txt
+admin_users = {{ pgbouncer_admin_users }}
+stats_users = {{ pgbouncer_admin_users }}
+
+; ─────────── Pool ───────────
+; transaction-mode: один Postgres-коннект отдаётся клиенту на время
+; одной транзакции. После COMMIT/ROLLBACK коннект возвращается в пул.
+; Это позволяет 300+ логических app-коннектов мультиплексировать в 30 реальных.
+;
+; ВНИМАНИЕ: с transaction-mode НЕ работают:
+;   - prepared statements (asyncpg statement_cache_size=0 в Sprint 1.A.3)
+;   - session-level SET (используем SET LOCAL внутри транзакции)
+;   - LISTEN/NOTIFY (нам не нужно)
+;   - advisory locks через сессионный pg_advisory_lock (только xact_lock —
+;     его и используем для race-condition защиты)
+pool_mode = transaction
+default_pool_size = {{ pgbouncer_default_pool_size }}
+max_client_conn = {{ pgbouncer_max_client_conn }}
+reserve_pool_size = 5
+reserve_pool_timeout = 3
+
+; ─────────── Timeouts ───────────
+server_lifetime = 3600
+server_idle_timeout = 600
+client_idle_timeout = 0
+query_timeout = 0
+query_wait_timeout = 120
+client_login_timeout = 60
+idle_transaction_timeout = 60
+
+; ─────────── Логи ───────────
+logfile = /var/log/postgresql/pgbouncer.log
+pidfile = /var/run/postgresql/pgbouncer.pid
+syslog = 1
+syslog_facility = daemon
+syslog_ident = pgbouncer
+log_connections = 0
+log_disconnections = 0
+log_pooler_errors = 1
+
+; ─────────── Безопасность ───────────
+ignore_startup_parameters = extra_float_digits,application_name,search_path

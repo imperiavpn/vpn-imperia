@@ -1,0 +1,41 @@
+aiogram==3.31.0
+asyncpg==0.30.0
+fastapi==0.115.6
+uvicorn[standard]==0.32.1
+httpx==0.27.2
+python-dotenv==1.0.1
+# pydantic 2.10+ строит schema-валидаторы ЛЕНИВО (deferred build) — у 2.9.2 все
+# ~1000 моделей aiogram собирались на import и держались в RAM (import aiogram ≈ 408 МБ
+# → процесс sihabot ≈ 460 МБ). 2.13.5: import aiogram ≈ 149 МБ, web ≈ 64 МБ (вдвое меньше).
+# aiogram допускает pydantic<2.14; fastapi 0.115.6 совместим (вся тест-сюита зелёная).
+# pydantic_core подтягивается pip'ом под эту версию (2.46.x) — отдельно не пиним.
+pydantic==2.13.5
+qrcode[pil]==7.4.2
+aiosmtplib==3.0.2
+bcrypt==4.2.1
+itsdangerous==2.2.0
+# Sprint 1.A.4: arq для фоновых задач (retry xray, sub cache invalidation,
+# drain IP queue, refund payout, etc.). Тянет совместимый redis-py клиент.
+arq==0.26.1
+# Sprint 1.D.1: метрики приложения для VictoriaMetrics. prometheus-client
+# даёт Counter/Gauge/Histogram + multiprocess mode (для multi-worker uvicorn).
+# prometheus-fastapi-instrumentator — авто-instrumentation HTTP-роутов
+# (latency, status codes, request count) без ручного кода.
+prometheus-client==0.21.1
+prometheus-fastapi-instrumentator==7.0.2
+# Sprint 1.B: Fernet-шифрование servers.password / api_token в Postgres.
+# Используется crypto.py — модуль работает в pass-through если ключ не задан.
+cryptography==43.0.3
+# REG-049: антифрод регистрации по email — встроенный список временных
+# email-провайдеров (mailinator, tempmail, …). Используется domain_blacklist.py
+# вторым уровнем после пользовательской таблицы blacklisted_domains.
+disposable-email-domains==0.0.110
+# П.10 (roadmap): системные метрики хоста через psutil для Dashboard →
+# admin_panel:/api/system/metrics (CPU/RAM/disk/net delta). Poll с фронта
+# каждые 5 сек, чтобы админ видел здоровье VDS без SSH.
+psutil==6.1.0
+# M4: SSH-оркестрация нод (core/node_ssh.py) — бэкенд ходит на ноды по SSH через
+# forced-command обёртку node-agent.sh (NAT/сокеты/инбаунды, что 3x-ui API не может).
+# asyncssh под async-стек (asyncio); тянет cryptography (уже есть).
+asyncssh==2.18.0
+

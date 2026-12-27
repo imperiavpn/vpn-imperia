@@ -1,0 +1,142 @@
+---
+# Роль victoriametrics: single-node TSDB для метрик SihaVPN.
+#
+# Sprint 1.D.3: ставит VictoriaMetrics (один бинарник, без зависимостей)
+# из официального GitHub-релиза. Слушает на 127.0.0.1:8428 — не наружу,
+# только внутренний scrape. Retention 90 дней (см. vm_retention_period).
+#
+# Зачем VictoriaMetrics а не Prometheus:
+#   • Один бинарник, минимум памяти (~50 MB baseline) — наш VDS 2/4
+#   • Promql-совместимая выборка (Grafana работает out-of-the-box)
+#   • Прямая запись через /api/v1/write (Prometheus remote_write protocol)
+#   • Disk footprint в ~10x меньше Prometheus
+#
+# Backup данных VM в Sprint 1.E пока НЕ настроен — restore-стратегия:
+# проще пересобрать историю из логов чем восстанавливать TSDB.
+
+- name: Создать системного юзера victoriametrics
+  ansible.builtin.user:
+    name: "{{ vm_user }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: "{{ vm_data_dir }}"
+    create_home: false
+  tags: [victoriametrics, install]
+
+- name: Создать data-директорию VictoriaMetrics
+  ansible.builtin.file:
+    path: "{{ vm_data_dir }}"
+    state: directory
+    owner: "{{ vm_user }}"
+    group: "{{ vm_user }}"
+    mode: '0750'
+  tags: [victoriametrics, install]
+
+- name: Проверить установленную версию VictoriaMetrics
+  ansible.builtin.shell: |
+    if [ -x /usr/local/bin/victoria-metrics-prod ]; then
+      /usr/local/bin/victoria-metrics-prod -version 2>&1 | head -1
+    else
+      echo "not_installed"
+    fi
+  args:
+    executable: /bin/bash
+  register: vm_installed_version
+  changed_when: false
+  check_mode: false
+  tags: [victoriametrics, install]
+
+- name: Скачать tarball VictoriaMetrics {{ vm_version }}
+  ansible.builtin.get_url:
+    url: "https://github.com/VictoriaMetrics/VictoriaMetrics/releases/download/{{ vm_version }}/victoria-metrics-linux-amd64-{{ vm_version }}.tar.gz"
+    dest: "/tmp/victoria-metrics-{{ vm_version }}.tar.gz"
+    mode: '0644'
+    timeout: 60
+  when: vm_version not in vm_installed_version.stdout
+  tags: [victoriametrics, install]
+
+- name: Распаковать VictoriaMetrics в /usr/local/bin
+  ansible.builtin.unarchive:
+    src: "/tmp/victoria-metrics-{{ vm_version }}.tar.gz"
+    dest: /usr/local/bin/
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0755'
+    creates: "/usr/local/bin/victoria-metrics-prod"
+  when: vm_version not in vm_installed_version.stdout
+  notify: restart victoriametrics
+  tags: [victoriametrics, install]
+
+# Tarball распаковывается в `victoria-metrics-prod` — symlink для удобства
+- name: Symlink /usr/local/bin/victoria-metrics
+  ansible.builtin.file:
+    src: /usr/local/bin/victoria-metrics-prod
+    dest: /usr/local/bin/victoria-metrics
+    state: link
+    force: true
+  tags: [victoriametrics, install]
+
+- name: Удалить tarball после установки
+  ansible.builtin.file:
+    path: "/tmp/victoria-metrics-{{ vm_version }}.tar.gz"
+    state: absent
+  tags: [victoriametrics, install, cleanup]
+
+- name: Сконфигурировать systemd unit victoria-metrics.service
+  ansible.builtin.template:
+    src: victoria-metrics.service.j2
+    dest: /etc/systemd/system/victoria-metrics.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify: restart victoriametrics
+  tags: [victoriametrics, config]
+
+- name: Применить накопленные изменения (flush handlers до verify)
+  ansible.builtin.meta: flush_handlers
+  tags: [victoriametrics, service]
+
+- name: Включить и запустить victoria-metrics
+  ansible.builtin.systemd:
+    name: victoria-metrics
+    enabled: true
+    state: started
+    daemon_reload: true
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [victoriametrics, service]
+
+- name: Проверить что victoria-metrics слушает порт
+  ansible.builtin.wait_for:
+    host: "{{ vm_bind }}"
+    port: "{{ vm_port }}"
+    timeout: 15
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [victoriametrics, verify]
+
+- name: Проверить что /health отвечает OK
+  ansible.builtin.uri:
+    url: "http://{{ vm_bind }}:{{ vm_port }}/health"
+    method: GET
+    status_code: [200]
+    return_content: true
+  changed_when: false
+  check_mode: false
+  register: vm_health
+  failed_when:
+    - not ansible_check_mode
+    - "'OK' not in (vm_health.content | default(''))"
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [victoriametrics, verify]
+
+- name: Проверить что /api/v1/write принимает данные
+  ansible.builtin.uri:
+    # пустой POST — VM ответит 204 No Content (валидное состояние "ничего не записал")
+    url: "http://{{ vm_bind }}:{{ vm_port }}/api/v1/write"
+    method: POST
+    body: ""
+    status_code: [204, 400]   # 400 если совсем пусто, 204 если accept-encoding верный
+  changed_when: false
+  check_mode: false
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [victoriametrics, verify]

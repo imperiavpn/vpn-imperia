@@ -1,0 +1,37 @@
+[Unit]
+Description=VictoriaMetrics single-node (TSDB для метрик SihaVPN)
+After=network.target
+# Не падаем в infinite-restart loop при кривом конфиге
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User={{ vm_user }}
+Group={{ vm_user }}
+# -prod бинарник — это production-build с оптимизациями (расширенные ассерты выключены)
+ExecStart=/usr/local/bin/victoria-metrics-prod \
+  -storageDataPath={{ vm_data_dir }} \
+  -retentionPeriod={{ vm_retention_period }} \
+  -httpListenAddr={{ vm_bind }}:{{ vm_port }} \
+  -search.maxQueryDuration=30s \
+  -search.maxConcurrentRequests={{ vm_max_concurrent_requests }} \
+  -memory.allowedPercent={{ vm_memory_allowed_percent }} \
+  -loggerFormat=json \
+  -loggerLevel=INFO
+
+# graceful shutdown — VM сама сбрасывает буфера, дадим время
+TimeoutStopSec=30
+Restart=always
+RestartSec=5
+
+# systemd hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths={{ vm_data_dir }}
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

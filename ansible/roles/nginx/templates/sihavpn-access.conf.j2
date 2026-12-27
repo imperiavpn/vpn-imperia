@@ -1,0 +1,27 @@
+# Geo-блок для access-tier'а админки/grafana. Заводится в http-контексте.
+# Из админ-приложения tier читается через заголовок X-Admin-Tier (см. snippet).
+#
+# Tier:
+#   0 = deny (no admin access at all → nginx return 444)
+#   1 = subnet — IP в подсети провайдера, нужен email-2FA в admin login
+#   2 = full trust — статичные IP (домашний/VPN-сервер), без 2FA
+#
+# IPs/subnet берутся из .env: ADMIN_WHITELIST_IPS (comma-separated),
+# ADMIN_WHITELIST_SUBNET (одна CIDR). Меняются перезапуском роли nginx.
+
+geo $sihavpn_access_tier {
+    default 0;
+
+{% for ip in env_admin_whitelist_ips %}
+    {{ ip }}/32 2;
+{% endfor %}
+
+{% if env_admin_whitelist_subnet %}
+    {{ env_admin_whitelist_subnet }} 1;
+{% endif %}
+
+    # Динамические разблокировки (Telegram /unlock) — бэкенд пишет этот файл
+    # (stores/admin_unlock). Пустой = нет разблокировок. Файл создаётся ролью ДО
+    # этого шага (иначе nginx -t падает). Access-control тут НЕ дублируется.
+    include {{ admin_unlock_inc_path | default('/etc/nginx/conf.d/admin-dynamic-allow.inc') }};
+}

@@ -1,0 +1,35 @@
+# Redis алерты.
+
+groups:
+  - name: redis
+    interval: 30s
+    rules:
+      - alert: RedisDown
+        expr: redis_up == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: redis
+        annotations:
+          summary: 'Redis не отвечает'
+          description: 'arq workers стоят, rate-limit отключён, /sub cache холодный. systemctl status redis-server'
+
+      - alert: RedisHighEviction
+        expr: rate(redis_evicted_keys_total[5m]) > 1
+        for: 10m
+        labels:
+          severity: warning
+          service: redis
+        annotations:
+          summary: 'Redis eviction rate > 1/s'
+          description: 'Не помещается в maxmemory — поднимите лимит или почистите ключи. Текущее: {{ $value | printf "%.2f" }} key/s.'
+
+      - alert: RedisMemoryHigh
+        expr: redis_memory_used_bytes / redis_memory_max_bytes > 0.85
+        for: 10m
+        labels:
+          severity: warning
+          service: redis
+        annotations:
+          summary: 'Redis занял > 85% от maxmemory'
+          description: 'Используется: {{ $value | printf "%.0f" }}%. После 95% начнёт evict под allkeys-lru.'

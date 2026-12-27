@@ -1,0 +1,29 @@
+[Unit]
+Description=SihaVPN Admin Panel (FastAPI)
+After=network.target redis-server.service pgbouncer.service postgresql.service
+Wants=pgbouncer.service
+# Не падаем в infinite restart loop если конфиг битый.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory={{ project_dir }}
+ExecStart={{ project_venv }}/bin/uvicorn admin_app:app \
+  --host 127.0.0.1 \
+  --port {{ sihaadmin_port }} \
+  --log-level info
+Restart=always
+RestartSec=5
+User={{ project_user }}
+Environment=PYTHONUNBUFFERED=1
+
+# systemd hardening
+NoNewPrivileges=true
+PrivateTmp=true
+
+# При остановке даём 15 сек на graceful shutdown активных запросов.
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

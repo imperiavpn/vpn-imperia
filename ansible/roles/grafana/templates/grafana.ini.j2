@@ -1,0 +1,64 @@
+# Grafana конфиг — управляется Ansible-ролью grafana.
+# Слушает на 127.0.0.1:3000. Снаружи доступна только через nginx /grafana/
+# с whitelist'ом (см. роль nginx).
+
+[server]
+http_addr = {{ grafana_bind }}
+http_port = {{ grafana_port }}
+# Behind reverse proxy: nginx роутит /grafana/ → 127.0.0.1:3000/.
+domain = {{ env_main_domain }}
+root_url = %(protocol)s://%(domain)s/grafana/
+serve_from_sub_path = true
+
+[security]
+# admin/admin при первом старте — Ansible переопределяет через ENV
+# (grafana-server.service.d/override.conf, см. tasks/main.yml).
+# Здесь принудительно отключаем embed в iframe и регистрацию.
+disable_initial_admin_creation = false
+cookie_secure = true
+cookie_samesite = lax
+strict_transport_security = true
+strict_transport_security_max_age_seconds = 31536000
+content_security_policy = true
+allow_embedding = false
+
+[users]
+allow_sign_up = false
+allow_org_create = false
+# Не показывать viewer-уровню админ-меню/настройки
+viewers_can_edit = false
+# UI на русском. Юзер может переопределить в Profile → Preferences.
+default_language = ru-RU
+
+[auth]
+disable_signout_menu = false
+# Отключаем дефолтный анонимный доступ (даже Viewer):
+# /grafana/ закрыт за nginx whitelist'ом, но дополнительный слой пароля
+# нужен на случай если IP-фильтр nginx случайно сломаем.
+disable_login_form = false
+
+[auth.anonymous]
+enabled = false
+
+[snapshots]
+external_enabled = false
+
+[analytics]
+# Не слать телеметрию в Grafana Labs
+reporting_enabled = false
+check_for_updates = false
+check_for_plugin_updates = false
+
+[log]
+mode = console file
+level = info
+
+[paths]
+data = /var/lib/grafana
+logs = /var/log/grafana
+plugins = /var/lib/grafana/plugins
+provisioning = /etc/grafana/provisioning
+
+[unified_alerting]
+# Sprint 1.D.5 включит. Пока выключено — алерты обрабатывает Alertmanager.
+enabled = false

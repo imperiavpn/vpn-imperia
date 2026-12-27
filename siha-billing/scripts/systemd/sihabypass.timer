@@ -1,0 +1,15 @@
+# sihabypass.timer — раз в день в 05:00 локального (после sihacleanup 04:00).
+# Месячный биллинг БС/обход-тарифов: списание/продление/hard-stop по expires_at.
+# Persistent=true отработает пропущенный запуск после ребута. Jitter 300с.
+
+[Unit]
+Description=Daily SihaVPN monthly bypass billing (05:00 local)
+Requires=sihabypass.service
+
+[Timer]
+OnCalendar=*-*-* 05:00:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

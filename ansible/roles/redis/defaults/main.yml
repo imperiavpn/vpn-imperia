@@ -1,0 +1,3 @@
+# Дефолты для роли redis. Все значения перекрываемы в group_vars/all.yml.
+
+# (используются значения redis_* из group_vars/all.yml)

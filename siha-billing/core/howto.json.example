@@ -1,0 +1,50 @@
+{
+  "_комментарий": [
+    "Мастер «📖 Инструкция» в боте. Правится формой: Админка → Бот → «Инструкция».",
+    "",
+    "devices — кнопки ПЕРВОГО экрана (выбор устройства). title — подпись с вашим",
+    "эмодзи; os — чьи приложения и кнопки «Скачать» показывать (ключ из apps.json);",
+    "key — имя набора карточек. Две кнопки могут делить одну ОС (iOS), но иметь",
+    "РАЗНЫЕ шаги — для этого у них разные key. devices нет → кнопки по apps.json.",
+    "stores — какие ссылки «Скачать» показать на шаге установки и в каком порядке",
+    "(«App Store», «dmg», «Google Play», «APK», «Windows» или свой ключ apps.json);",
+    "пусто → все ссылки платформы, как раньше. Так у iPhone остаётся App Store,",
+    "а у Mac — App Store и dmg.",
+    "",
+    "sets — карточки ПОСЛЕ выбора приложения. Ключ набора: «*» (всем) |",
+    "«<key кнопки>» | «<app>» | «<key>/<app>». Частное важнее общего:",
+    "macos/happ → macos → iOS/happ → happ → iOS → *. Набора нет → три шага по умолчанию.",
+    "",
+    "Карточка: text — свой текст (HTML, {app} = название приложения) либо text_key —",
+    "ключ из «Сообщения бота»; media — своя картинка/видео (или «off»; пусто → общее",
+    "правило из BOT_SCREEN_MEDIA); blocks — готовые ряды кнопок: stores (скачать),",
+    "subs_copy (подписки, копирование ссылки), subs (копирование + «Добавить»),",
+    "support; buttons — свои ссылки (посты канала, видео)."
+  ],
+  "devices": [
+    {"key": "Android", "title": "📱 Андроид", "os": "Android"},
+    {"key": "iOS",     "title": "🍎 iOS",     "os": "iOS",  "stores": ["App Store"]},
+    {"key": "macOS",   "title": "💻 macOS",   "os": "iOS",  "stores": ["App Store", "dmg"]},
+    {"key": "Windows", "title": "🖥 Windows", "os": "Windows"}
+  ],
+  "sets": {
+    "*": [
+      {"id": "step1", "text_key": "instruction_step1", "blocks": ["stores"]},
+      {"id": "step2", "text_key": "instruction_step2", "blocks": ["subs_copy"]},
+      {"id": "step3", "text_key": "instruction_step3", "blocks": ["support"]}
+    ],
+    "iOS": [
+      {
+        "id": "install",
+        "text": "<b>Шаг 1. Установите {app}</b>\nОткройте App Store и установите приложение.\nНет в вашем регионе — смените регион по инструкции ниже.",
+        "blocks": ["stores"],
+        "buttons": [
+          {"text": "🌍 Как сменить регион (пост)", "url": "https://t.me/SihaVPN_news/1"},
+          {"text": "🎬 Видео: смена региона", "url": "https://t.me/SihaVPN_news/2"}
+        ]
+      },
+      {"id": "step2", "text_key": "instruction_step2", "blocks": ["subs_copy"]},
+      {"id": "step3", "text_key": "instruction_step3", "blocks": ["support"]}
+    ]
+  }
+}

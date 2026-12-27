@@ -1,0 +1,20 @@
+# ========================================================================
+# Подписка через CDN (Часть 2): CDN → origin → мастер.
+# Вставить ВНУТРЬ основного `server { listen 443 ssl ... }` в appaz.conf
+# (или include из него). Заменить:
+#   Ab3xK9m2     → ваш SUB_PATH (business_settings, РОВНО 8 букв/цифр)
+#   sihavpn.site → домен (или IP) мастера с валидным TLS
+# Применять ТОЛЬКО когда маршрут /Ab3xK9m2/ уже поднят на мастере.
+# Подробности и порядок выката — docs/runbooks/sub-cdn-host.md.
+# ========================================================================
+location /Ab3xK9m2/ {
+    proxy_pass https://sihavpn.site;
+    proxy_ssl_server_name on;
+    proxy_set_header Host              sihavpn.site;   # совпасть с TLS/cert мастера
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_pass_request_headers on;                     # x-hwid / user-agent / x-* как есть
+    proxy_buffering off;
+    # БЕЗ limit_req/limit_conn (как VPN-каналы) — CDN уже перед нодой.
+}

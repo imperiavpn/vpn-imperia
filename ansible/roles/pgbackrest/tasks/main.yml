@@ -1,0 +1,114 @@
+---
+# Роль pgbackrest: continuous WAL archiving + ежедневный base backup
+# в Selectel Object Storage (S3-совместимое).
+#
+# Sprint 1.E.2: устанавливает pgbackrest, конфигурирует Postgres archive_mode,
+# создаёт конфиги. После прогона роли юзер ОДИН РАЗ вручную:
+#   1. вписывает pgbackrest_s3_secret в /etc/pgbackrest/pgbackrest.conf
+#   2. инициализирует stanza:  sudo -u postgres pgbackrest --stanza=sihavpn stanza-create
+#   3. запускает первый base backup:  sudo -u postgres pgbackrest --stanza=sihavpn backup
+#
+# Дальше cron (1.E.3) делает daily-backup'ы автоматически.
+
+- name: Установить pgbackrest (apt)
+  ansible.builtin.apt:
+    name: pgbackrest
+    state: present
+  tags: [pgbackrest, install]
+
+- name: Определить версию PostgreSQL
+  ansible.builtin.shell: |
+    set -o pipefail
+    ls /etc/postgresql/ | sort -V | tail -1
+  args:
+    executable: /bin/bash
+  register: pg_version_raw
+  changed_when: false
+  check_mode: false
+  tags: [pgbackrest, postgres]
+
+- name: Зафиксировать pg_version
+  ansible.builtin.set_fact:
+    pg_version: "{{ pg_version_raw.stdout | trim }}"
+  tags: [pgbackrest, postgres]
+
+- name: Создать /etc/pgbackrest директорию
+  ansible.builtin.file:
+    path: /etc/pgbackrest
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: '0700'
+  tags: [pgbackrest, config]
+
+- name: Создать локальные директории для метаданных и логов pgbackrest
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: '0750'
+  loop:
+    - /var/log/pgbackrest
+    - /var/lib/pgbackrest
+    - /var/spool/pgbackrest
+  tags: [pgbackrest, config]
+
+- name: FAIL если S3_* не заданы в .env
+  ansible.builtin.fail:
+    msg: |
+      В {{ project_dir }}/.env должны быть заданы S3_ENDPOINT, S3_BUCKET, S3_REGION,
+      S3_ACCESS_KEY, S3_SECRET_KEY. Без них pgbackrest не сможет писать backup'ы.
+  when: >-
+    (env_s3_endpoint | default('')) | length == 0 or
+    (env_s3_bucket | default('')) | length == 0 or
+    (env_s3_region | default('')) | length == 0 or
+    (env_s3_access_key | default('')) | length == 0 or
+    (env_s3_secret_key | default('')) | length == 0
+  tags: [pgbackrest, config]
+
+- name: Записать /etc/pgbackrest/pgbackrest.conf (полностью из .env)
+  # force: true теперь безопасен — секрет приходит из .env, не из ручной
+  # правки. Регенерация при каждом запуске роли обеспечивает синхронность
+  # с .env (например, после rotation S3-ключа).
+  ansible.builtin.template:
+    src: pgbackrest.conf.j2
+    dest: /etc/pgbackrest/pgbackrest.conf
+    owner: postgres
+    group: postgres
+    mode: '0600'
+    force: true
+  no_log: true
+  tags: [pgbackrest, config]
+
+- name: Записать Postgres conf.d/sihavpn-pgbackrest.conf (archive_mode etc)
+  ansible.builtin.template:
+    src: sihavpn-pgbackrest-postgres.conf.j2
+    dest: "/etc/postgresql/{{ pg_version }}/main/conf.d/sihavpn-pgbackrest.conf"
+    owner: postgres
+    group: postgres
+    mode: '0644'
+  notify: restart postgresql
+  tags: [pgbackrest, postgres]
+
+- name: Применить накопленные изменения (flush handlers до verify)
+  ansible.builtin.meta: flush_handlers
+  tags: [pgbackrest, postgres]
+
+- name: Проверить что pgbackrest установлен и отвечает
+  ansible.builtin.command: pgbackrest version
+  register: pgb_ver
+  changed_when: false
+  check_mode: false
+  failed_when: pgb_ver.rc != 0
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [pgbackrest, verify]
+
+- name: Проверить что Postgres перечитал archive_mode (требует restart)
+  ansible.builtin.command: sudo -u postgres psql -tA -c "SHOW archive_mode"
+  register: pg_archive_mode
+  changed_when: false
+  check_mode: false
+  failed_when: pg_archive_mode.stdout | trim != 'on'
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [pgbackrest, verify]

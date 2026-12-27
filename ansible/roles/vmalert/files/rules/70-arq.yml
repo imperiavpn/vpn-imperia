@@ -1,0 +1,28 @@
+# Алерты на arq-queue: backlog, failure rate.
+
+groups:
+  - name: arq
+    interval: 30s
+    rules:
+      - alert: ArqJobsFailureRate
+        expr: |
+          sum by (job_name) (rate(sihavpn_arq_jobs_total{result="failed"}[10m]))
+            / sum by (job_name) (rate(sihavpn_arq_jobs_total[10m])) > 0.2
+        for: 15m
+        labels:
+          severity: warning
+          service: sihaworker
+        annotations:
+          summary: 'arq job {{ $labels.job_name }}: failure rate > 20%'
+          description: 'Что-то с этим job-ом. Логи worker-а: journalctl -u sihaworker@*'
+
+      - alert: ArqJobSlow
+        expr: |
+          histogram_quantile(0.95, sum by (job_name, le) (rate(sihavpn_arq_job_duration_seconds_bucket[10m]))) > 60
+        for: 15m
+        labels:
+          severity: warning
+          service: sihaworker
+        annotations:
+          summary: 'arq job {{ $labels.job_name }}: p95 > 60s'
+          description: 'p95 = {{ $value | printf "%.0f" }}s. Тяжёлая нагрузка или ждёт IO.'

@@ -1,0 +1,18 @@
+# sihanotify-topup-idle.timer — раз в день в 11:20 (локальное время сервера).
+# Сдвиг +5 мин от sihanotify-nudges (11:15), чтобы не пересекаться по DB pool.
+#
+# Суточный запуск + окно «пополнение [24ч,48ч) назад» = ровно одно уведомление
+# на одно пополнение (пополнил в 11:01 → назавтра ещё <24ч, послезавтра в окне).
+# Дедуп страхует notification_log(user_id,'topup_idle',ref_key от пополнения).
+
+[Unit]
+Description=Daily SihaVPN topup-idle notifications (11:20 local)
+Requires=sihanotify-topup-idle.service
+
+[Timer]
+OnCalendar=*-*-* 11:20:00
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

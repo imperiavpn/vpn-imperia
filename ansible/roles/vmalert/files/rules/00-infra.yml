@@ -1,0 +1,50 @@
+# Инфраструктурные алерты — VictoriaMetrics, vmagent, Alertmanager сами.
+# Если эти лежат — алерты приложений могут просто не дойти, поэтому им
+# самая большая приоритетность.
+
+groups:
+  - name: infra
+    interval: 30s
+    rules:
+      - alert: VictoriaMetricsDown
+        expr: up{service="victoria-metrics"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: victoria-metrics
+        annotations:
+          summary: 'VictoriaMetrics не отвечает'
+          description: 'TSDB лежит — все метрики и алерты могут не работать. Проверьте: systemctl status victoria-metrics'
+
+      - alert: VmagentDown
+        expr: up{service="vmagent"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: vmagent
+        annotations:
+          summary: 'vmagent не отвечает'
+          description: 'Скрейп прекратился — метрики не собираются. systemctl status vmagent'
+
+      - alert: VmagentRemoteWriteFailing
+        expr: rate(vmagent_remotewrite_packets_dropped_total[5m]) > 0
+        for: 10m
+        labels:
+          severity: warning
+          service: vmagent
+        annotations:
+          summary: 'vmagent теряет данные при отправке в VM'
+          description: 'Packets dropped rate: {{ $value | printf "%.2f" }} pkt/s'
+
+      - alert: AlertmanagerDown
+        # Самоалерт: если Alertmanager не отвечает, vmalert не сможет отправить
+        # это сообщение в Telegram. Страховка от тихого фейла — попытка
+        # будет залогирована в vmalert и видна в логе.
+        expr: up{service="alertmanager"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: alertmanager
+        annotations:
+          summary: 'Alertmanager не отвечает'
+          description: 'Если видите это — значит Alertmanager уже починился (иначе сообщение бы не дошло).'

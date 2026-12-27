@@ -1,0 +1,15 @@
+- name: restart grafana
+  ansible.builtin.systemd:
+    name: grafana-server
+    state: restarted
+
+- name: reload grafana
+  # Grafana systemd-юнит НЕ поддерживает `reload` action. Provisioning
+  # (datasources, dashboards-provider) подхватывается только при рестарте,
+  # дашборд-JSON'ы — автоматически каждые updateIntervalSeconds (см.
+  # dashboard-provider.yml: 30s). Поэтому handler = no-op debug + restart
+  # для безопасности.
+  ansible.builtin.debug:
+    msg: >-
+      Grafana provisioning: dashboards подхватятся через pollInterval (30s),
+      datasource/provider — после следующего рестарта.

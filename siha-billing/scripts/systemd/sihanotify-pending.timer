@@ -1,0 +1,19 @@
+# sihanotify-pending.timer — КАЖДЫЙ ЧАС в :25 (дек-2026).
+# Часовая дорожка напоминаний бота v2 (2/12/24 ч) требует почасового прогона;
+# ДНЕВНЫЕ напоминания (всем остальным) и удаление воркер делает только в час
+# `PENDING_ACTIVATION_DAILY_HOUR` (=11) — т.е. в прежние 11:25, поведение для
+# обычных юзеров байт-в-байт прежнее. Последний в цепочке утренних уведомлений
+# (balance 11:00 → bonus 11:05 → nudges 11:15 → topup-idle 11:20 → pending
+# 11:25): не пересекается по DB pool, у напоминания свой kind и свой ref_key.
+
+[Unit]
+Description=SihaVPN pending-subscription reminders (hourly at :25 local)
+Requires=sihanotify-pending.service
+
+[Timer]
+OnCalendar=*-*-* *:25:00
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

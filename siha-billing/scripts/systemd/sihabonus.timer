@@ -1,0 +1,16 @@
+# sihabonus.timer — раз в час (в начале часа). Почасовой жизненный цикл бонус-устройства:
+# конверсия в приёмник + списание/пауза в час истечения (точность ±1ч) + ранние
+# напоминания за ~12/4/1ч при недоборе баланса.
+# Persistent=true отработает пропущенный запуск после ребута. Jitter 120с.
+
+[Unit]
+Description=Hourly SihaVPN bonus device lifecycle
+Requires=sihabonus.service
+
+[Timer]
+OnCalendar=*-*-* *:00:00
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

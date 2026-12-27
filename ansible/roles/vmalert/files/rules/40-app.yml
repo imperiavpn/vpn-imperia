@@ -1,0 +1,68 @@
+# Алерты на app-стек: sihaweb, sihaadmin, sihabot, sihaworker.
+
+groups:
+  - name: app
+    interval: 15s
+    rules:
+      - alert: SihawebDown
+        expr: up{service="sihaweb"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: sihaweb
+        annotations:
+          summary: 'sihaweb не отвечает'
+          description: 'Кабинет и /sub лежат — клиенты не могут зайти и подписки сломаны. systemctl status sihaweb'
+
+      - alert: SihaadminDown
+        expr: up{service="sihaadmin"} == 0
+        for: 5m
+        labels:
+          severity: warning
+          service: sihaadmin
+        annotations:
+          summary: 'sihaadmin не отвечает'
+          description: '/admin лежит. Клиентов не блокирует, но контроль потерян. systemctl status sihaadmin'
+
+      - alert: SihabotDown
+        expr: up{service="sihabot"} == 0
+        for: 3m
+        labels:
+          severity: critical
+          service: sihabot
+        annotations:
+          summary: 'sihabot не отвечает'
+          description: 'Бот не обрабатывает Telegram updates — юзеры не могут зайти через бота. systemctl status sihabot'
+
+      - alert: SihaworkerDown
+        expr: up{service="sihaworker"} == 0
+        for: 5m
+        labels:
+          severity: warning
+          service: sihaworker
+        annotations:
+          summary: 'sihaworker {{ $labels.worker_id }} не отвечает'
+          description: 'Фоновые задачи (retry xray, broadcast, billing) встали. У нас 2 worker-а — если оба упадут, очередь будет расти.'
+
+      - alert: SihaHttp5xxSpike
+        expr: |
+          sum by (service) (rate(http_requests_total{service=~"sihaweb|sihaadmin",status="5xx"}[5m]))
+            / sum by (service) (rate(http_requests_total{service=~"sihaweb|sihaadmin"}[5m])) > 0.02
+        for: 5m
+        labels:
+          severity: warning
+          service: app
+        annotations:
+          summary: '{{ $labels.service }}: 5xx rate > 2%'
+          description: 'Что-то ломается. Текущее: {{ $value | printf "%.1f" }}% от всех запросов.'
+
+      - alert: SihaHttpLatencyP95High
+        expr: |
+          histogram_quantile(0.95, sum by (service, le) (rate(http_request_duration_seconds_bucket{service="sihaweb"}[5m]))) > 2
+        for: 10m
+        labels:
+          severity: warning
+          service: sihaweb
+        annotations:
+          summary: 'sihaweb latency p95 > 2s'
+          description: 'Текущее: {{ $value | printf "%.2f" }}s. Кабинет тормозит.'

@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feature/**", "refactor/**", "fix/**"]
+  pull_request:
+    branches: [main]
+
+# Отменяем предыдущие runs если в ту же ветку прилетает новый push —
+# экономит минуты Actions и даёт быструю обратную связь.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-test:
+    name: ruff + pytest (siha-billing)
+    runs-on: ubuntu-24.04
+
+    # После перехода на monorepo весь Python-код живёт в siha-billing/.
+    # working-directory применяется ко всем shell-командам job'а.
+    defaults:
+      run:
+        working-directory: siha-billing
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          # Пути cache-dependency-path резолвятся от корня репо, а не
+          # от defaults.run.working-directory — поэтому явно siha-billing/.
+          cache-dependency-path: |
+            siha-billing/requirements.txt
+            siha-billing/requirements-dev.txt
+
+      - name: Install prod dependencies
+        run: pip install -r requirements.txt
+
+      - name: Install dev dependencies
+        run: pip install -r requirements-dev.txt
+
+      # Быстрый gate: если синтаксис где-то поехал, дальше не идём.
+      - name: Compile all packages
+        run: |
+          python -m compileall -q \
+            core stores panel bot api workers scripts tests
+
+      - name: Ruff lint
+        run: ruff check .
+
+      - name: Pytest
+        run: pytest tests/ -v --tb=short
+        env:
+          # Placeholder'ы для config.py при импорте (тесты не должны
+          # трогать прод-креды; conftest.py повторяет то же самое, но
+          # env-переменная нужна ещё раньше, до conftest'а).
+          BOT_TOKEN: "test_bot_token_placeholder_00000000"
+          DB_PASS: "test_db_pass"
+          ADMIN_SECRET: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          SESSION_SECRET: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          ADMIN_PASSWORD: "xxxxxxxxxxxxxxxx"

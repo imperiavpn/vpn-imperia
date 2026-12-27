@@ -1,0 +1,17 @@
+# Grafana dashboard provider — управляется Ansible.
+# Grafana опрашивает /var/lib/grafana/dashboards/*.json каждые 30 сек
+# и автоматически подхватывает изменения.
+
+apiVersion: 1
+
+providers:
+  - name: SihaVPN dashboards
+    orgId: 1
+    folder: SihaVPN
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

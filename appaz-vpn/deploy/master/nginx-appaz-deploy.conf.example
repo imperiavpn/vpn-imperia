@@ -1,0 +1,43 @@
+# ============================================================================
+# nginx: раздача appaz-vpn деплой-файлов НОДАМ с мастера (по HTTPS).
+#
+# Вставь этот location в server{}-блок с ВАЛИДНЫМ TLS (напр. server для
+# sihavpn.site — тогда ноды тянут по https без -k). Файлы туда кладёт
+# publish.sh (PUBLISH_DIR).
+#
+# «Токен» = неугадываемый сегмент пути (просто имя подкаталога внутри
+# /var/www/appaz-deploy/). Пример:
+#   PUBLISH_DIR = /var/www/appaz-deploy/8f3c1a9e0b2d4f...
+#   URL для нод = https://sihavpn.site/appaz-deploy/8f3c1a9e0b2d4f...
+# autoindex off => сам каталог/токен не листается, отдаются только точные файлы.
+# ============================================================================
+
+location /appaz-deploy/ {
+    alias /var/www/appaz-deploy/;      # без завершающего токена — токен в URL
+    autoindex off;                     # не листать каталог (перебор пути = 404/403)
+
+    limit_except GET HEAD { deny all; }        # только чтение
+
+    # --- (опционально, defense-in-depth) allowlist IP нод ---
+    # allow 203.0.113.10;
+    # allow 198.51.100.0/24;
+    # deny all;
+
+    default_type application/octet-stream;
+    add_header Cache-Control "no-store";
+    add_header X-Content-Type-Options "nosniff";
+
+    access_log /var/log/nginx/appaz-deploy.log;
+}
+
+# После правки:  nginx -t && systemctl reload nginx
+#
+# Заметки по безопасности:
+# - Токен-путь скрывает эндпоинт от случайного перебора, но не заменяет
+#   настоящий контроль доступа. Для параноидального варианта раскомментируй
+#   allowlist IP нод выше (или закрой firewall'ом), а токен ротируй сменой
+#   имени подкаталога (и перегенерируй bootstrap.sh через publish.sh).
+# - Отдаётся ТОЛЬКО appaz-vpn/ (тарбол), бэкенд биллинга nginx тут не видит.
+# - Используй домен с валидным сертификатом. По голому IP валидного TLS нет —
+#   тогда первый хоп `curl | bash` не аутентифицирован (риск MITM); годится
+#   только в доверенной сети. См. docs/08-master-serve.md.

@@ -1,0 +1,40 @@
+# sihatest-notify@.service — диагностика доставки TG-уведомления.
+# %i = user_id (BIGINT).
+#
+# Установка:
+#   sudo cp /opt/vpn_billing/backend/siha-billing/scripts/systemd/sihatest-notify@.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#
+# Использование:
+#   sudo systemctl start sihatest-notify@63.service
+#   journalctl -u sihatest-notify@63 --since '1 min ago' --no-pager | tail -20
+#
+# Exit code:
+#   0 — TG-сообщение доставлено (channel=tg, status=ok)
+#   1 — не доставлено (см. лог: skipped/failed + причина)
+#   2 — неверные аргументы
+#
+# Скрипт: scripts/test_notify.py
+
+[Unit]
+Description=SihaVPN test notify to user %i (TG delivery diagnostic)
+After=network.target postgresql.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/vpn_billing/backend/siha-billing
+ExecStart=/opt/vpn_billing/backend/venv/bin/python -m scripts.test_notify %i
+# Тот же полный набор credentials что у notify-юнитов (нужен BOT_TOKEN
+# для TG API и DB_PASS для чтения users).
+LoadCredentialEncrypted=BOT_TOKEN:/etc/credstore.encrypted/BOT_TOKEN
+LoadCredentialEncrypted=DB_PASS:/etc/credstore.encrypted/DB_PASS
+LoadCredentialEncrypted=ADMIN_PASSWORD_HASH:/etc/credstore.encrypted/ADMIN_PASSWORD_HASH
+LoadCredentialEncrypted=ADMIN_SECRET:/etc/credstore.encrypted/ADMIN_SECRET
+LoadCredentialEncrypted=SESSION_SECRET:/etc/credstore.encrypted/SESSION_SECRET
+LoadCredentialEncrypted=SERVERS_FERNET_KEY:/etc/credstore.encrypted/SERVERS_FERNET_KEY
+LoadCredentialEncrypted=PLATEGA_MERCHANT_ID:/etc/credstore.encrypted/PLATEGA_MERCHANT_ID
+LoadCredentialEncrypted=PLATEGA_API_KEY:/etc/credstore.encrypted/PLATEGA_API_KEY
+LoadCredentialEncrypted=RESEND_API_KEY:/etc/credstore.encrypted/RESEND_API_KEY
+LoadCredentialEncrypted=TURNSTILE_SECRET_KEY:/etc/credstore.encrypted/TURNSTILE_SECRET_KEY
+StandardOutput=journal
+StandardError=journal

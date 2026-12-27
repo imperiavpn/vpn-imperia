@@ -1,0 +1,67 @@
+# vmagent scrape config — управляется Ansible-ролью vmagent.
+# Reload без рестарта: systemctl reload vmagent (kill -HUP).
+#
+# Все таргеты — loopback (127.0.0.1). Внешний скрейп не нужен пока:
+# VPN-ноды поедут в Sprint 4.D через push-режим vmagent на VPN-узлах.
+#
+# Label-конвенция:
+#   service= — имя нашего сервиса (sihaweb, sihaadmin, sihabot, ...)
+#   instance= — host:port (Vmagent добавляет автоматически)
+#   job= — категория (app | exporter)
+
+global:
+  scrape_interval: {{ vmagent_scrape_interval }}
+  scrape_timeout: {{ vmagent_scrape_timeout }}
+  external_labels:
+    cluster: sihavpn-prod
+    replica: master
+
+scrape_configs:
+  # ─────── Бизнес-метрики приложений ───────
+  - job_name: app
+    static_configs:
+      - targets: ['127.0.0.1:8000']
+        labels: { service: sihaweb }
+      - targets: ['127.0.0.1:{{ sihaadmin_port }}']
+        labels: { service: sihaadmin }
+      - targets: ['127.0.0.1:{{ metrics_port_bot }}']
+        labels: { service: sihabot }
+{% for i in range(1, arq_worker_instances + 1) %}
+      - targets: ['127.0.0.1:910{{ i }}']
+        labels: { service: sihaworker, worker_id: "{{ i }}" }
+{% endfor %}
+
+  # ─────── Системные exporter'ы ───────
+  - job_name: node
+    static_configs:
+      - targets: ['{{ node_exporter_bind }}:{{ node_exporter_port }}']
+        labels: { service: node, exporter: node_exporter }
+
+  - job_name: redis
+    static_configs:
+      - targets: ['{{ redis_exporter_bind }}:{{ redis_exporter_port }}']
+        labels: { service: redis, exporter: redis_exporter }
+
+  - job_name: postgres
+    static_configs:
+      - targets: ['{{ postgres_exporter_bind }}:{{ postgres_exporter_port }}']
+        labels: { service: postgres, exporter: postgres_exporter }
+
+  # ─────── Self-monitoring observability-стека ───────
+  # Каждый компонент сам репортит свои метрики.
+  - job_name: vmagent
+    static_configs:
+      - targets: ['{{ vmagent_bind }}:{{ vmagent_port }}']
+        labels: { service: vmagent }
+  - job_name: victoria-metrics
+    static_configs:
+      - targets: ['{{ vm_bind }}:{{ vm_port }}']
+        labels: { service: victoria-metrics }
+  - job_name: alertmanager
+    static_configs:
+      - targets: ['{{ alertmanager_bind }}:{{ alertmanager_port }}']
+        labels: { service: alertmanager }
+  - job_name: vmalert
+    static_configs:
+      - targets: ['{{ vmalert_bind }}:{{ vmalert_port }}']
+        labels: { service: vmalert }

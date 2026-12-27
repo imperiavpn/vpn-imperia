@@ -1,0 +1,59 @@
+# Системные алерты (node_exporter).
+
+groups:
+  - name: hardware
+    interval: 30s
+    rules:
+      - alert: NodeDown
+        expr: up{job="node"} == 0
+        for: 3m
+        labels:
+          severity: critical
+          service: node
+        annotations:
+          summary: 'VDS не отвечает'
+          description: 'node_exporter не доступен 3 минуты — VDS или процесс node_exporter мёртв.'
+
+      - alert: HighCPU
+        expr: 100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 85
+        for: 10m
+        labels:
+          severity: warning
+          service: node
+        annotations:
+          summary: 'CPU > 85% уже 10 минут'
+          description: 'Текущее: {{ $value | printf "%.1f" }}%. Возможны брутфорсы или /sub под нагрузкой.'
+
+      - alert: HighRAM
+        expr: 100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) > 85
+        for: 10m
+        labels:
+          severity: warning
+          service: node
+        annotations:
+          summary: 'RAM > 85% уже 10 минут'
+          description: 'Текущее: {{ $value | printf "%.1f" }}%. Если > 95% — VDS начнёт свопить и тормозить, или OOM.'
+
+      - alert: DiskAlmostFull
+        expr: |
+          100 - (node_filesystem_avail_bytes{mountpoint="/",fstype!="tmpfs"}
+                 / node_filesystem_size_bytes{mountpoint="/",fstype!="tmpfs"} * 100) > 85
+        for: 5m
+        labels:
+          severity: warning
+          service: node
+        annotations:
+          summary: 'Диск / занят > 85%'
+          description: 'Текущее: {{ $value | printf "%.1f" }}%. Чистите /var/log, старые партиции /var/lib/victoria-metrics.'
+
+      - alert: DiskCritical
+        expr: |
+          100 - (node_filesystem_avail_bytes{mountpoint="/",fstype!="tmpfs"}
+                 / node_filesystem_size_bytes{mountpoint="/",fstype!="tmpfs"} * 100) > 92
+        for: 1m
+        labels:
+          severity: critical
+          service: node
+        annotations:
+          summary: 'ДИСК ПОЧТИ ЗАБИТ — {{ $value | printf "%.1f" }}%'
+          description: 'Postgres перестанет писать WAL когда останется ~5%. СРОЧНО чистите!'

@@ -1,0 +1,34 @@
+# sihanotify-bonus.service — 3-этапное напоминание TG-юзерам без бонуса.
+# One-shot, запускается таймером в 11:05 (после sihanotify-balance 11:00,
+# перед sihanotify-nudges 11:15).
+#
+# Установка:
+#   sudo cp /opt/vpn_billing/backend/siha-billing/scripts/systemd/sihanotify-bonus.service /etc/systemd/system/
+#   sudo cp /opt/vpn_billing/backend/siha-billing/scripts/systemd/sihanotify-bonus.timer   /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now sihanotify-bonus.timer
+#
+# Флаг в .env:
+#   NOTIFY_BONUS_REMINDER_ENABLED=false  (dry-run: только считает кандидатов)
+
+[Unit]
+Description=SihaVPN bonus reminder for TG users w/o welcome bonus (daily 11:05)
+After=network.target postgresql.service sihanotify-balance.service
+Wants=postgresql.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/vpn_billing/backend/siha-billing
+ExecStart=/opt/vpn_billing/backend/venv/bin/python -m workers.notify_bonus_reminder
+LoadCredentialEncrypted=BOT_TOKEN:/etc/credstore.encrypted/BOT_TOKEN
+LoadCredentialEncrypted=DB_PASS:/etc/credstore.encrypted/DB_PASS
+LoadCredentialEncrypted=ADMIN_PASSWORD_HASH:/etc/credstore.encrypted/ADMIN_PASSWORD_HASH
+LoadCredentialEncrypted=ADMIN_SECRET:/etc/credstore.encrypted/ADMIN_SECRET
+LoadCredentialEncrypted=SESSION_SECRET:/etc/credstore.encrypted/SESSION_SECRET
+LoadCredentialEncrypted=SERVERS_FERNET_KEY:/etc/credstore.encrypted/SERVERS_FERNET_KEY
+LoadCredentialEncrypted=PLATEGA_MERCHANT_ID:/etc/credstore.encrypted/PLATEGA_MERCHANT_ID
+LoadCredentialEncrypted=PLATEGA_API_KEY:/etc/credstore.encrypted/PLATEGA_API_KEY
+LoadCredentialEncrypted=RESEND_API_KEY:/etc/credstore.encrypted/RESEND_API_KEY
+LoadCredentialEncrypted=TURNSTILE_SECRET_KEY:/etc/credstore.encrypted/TURNSTILE_SECRET_KEY
+StandardOutput=journal
+StandardError=journal

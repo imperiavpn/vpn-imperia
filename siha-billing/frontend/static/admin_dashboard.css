@@ -1,0 +1,36 @@
+::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-thumb{background:#374151;border-radius:8px}
+.modal-active{display:flex!important}
+.inp{width:100%;background:#111827;border:1px solid #374151;border-radius:.75rem;padding:.6rem .8rem;margin-top:.25rem;font-size:.875rem;outline:none}
+.inp:focus{border-color:#22c55e}
+.tabbtn{padding:.5rem .75rem;border-radius:.5rem;transition:all .15s;white-space:nowrap}
+/* C.0: sidebar. Кнопка в меню = navbtn. Активная — bg-gray-700 + text-white
+   + left border-accent. Section-title = приглушённая uppercase-подпись. */
+.navbtn{display:flex;align-items:center;gap:.65rem;padding:.55rem .85rem;border-radius:.55rem;
+        color:#9ca3af;font-size:.85rem;transition:background .12s,color .12s;
+        border-left:3px solid transparent;text-align:left;width:100%}
+.navbtn:hover{background:#1f2937;color:#e5e7eb}
+.navbtn.active{background:rgba(34,197,94,.08);color:#fff;border-left-color:#22c55e;font-weight:600}
+.navbtn i{width:1.15rem;text-align:center;color:#6b7280}
+.navbtn.active i{color:#22c55e}
+.navsection{padding:.9rem .95rem .3rem;font-size:.68rem;letter-spacing:.09em;
+             text-transform:uppercase;color:#4b5563;font-weight:600}
+/* Mobile: sidebar скрыт по умолчанию, hamburger открывает. */
+@media (max-width: 767px) {
+  #sidebar{position:fixed;left:-16rem;top:0;bottom:0;transition:left .2s;z-index:60}
+  #sidebar.open{left:0}
+  #sidebar-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:50;display:none}
+  #sidebar-backdrop.open{display:block}
+  #main-col{margin-left:0!important}
+}
+/* CodeMirror — высокий редактор с темой material-darker */
+.CodeMirror{height:60vh;border:1px solid #374151;border-radius:.75rem;font-size:13px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.CodeMirror-focused{border-color:#22c55e}
+.cm-s-material-darker.CodeMirror{background:#0a0f1c}
+.cm-s-material-darker .CodeMirror-gutters{background:#0a0f1c;border-right:1px solid #1f2937}
+/* fold: маркеры сворачивания {…}-блоков (cdn_templates.json и др.) — заметные и кликабельные */
+.CodeMirror-foldgutter{width:1.1em}
+.CodeMirror-foldgutter-open,.CodeMirror-foldgutter-folded{cursor:pointer;color:#7c93b3}
+.CodeMirror-foldgutter-open:hover,.CodeMirror-foldgutter-folded:hover{color:#22c55e}
+.CodeMirror-foldgutter-folded:after{content:"\25b8"}   /* ▸ свёрнуто */
+.CodeMirror-foldgutter-open:after{content:"\25be"}     /* ▾ развёрнуто */
+.CodeMirror-foldmarker{background:#1f2937;color:#fbbf24;border-radius:.35rem;padding:0 .4em;font-family:ui-monospace,monospace;cursor:pointer}

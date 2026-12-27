@@ -1,0 +1,33 @@
+[Unit]
+Description=Alertmanager (Telegram-уведомления о метриках SihaVPN)
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User={{ alertmanager_user }}
+Group={{ alertmanager_user }}
+ExecStart=/usr/local/bin/alertmanager \
+  --config.file={{ alertmanager_config_path }} \
+  --storage.path={{ alertmanager_data_dir }} \
+  --web.listen-address={{ alertmanager_bind }}:{{ alertmanager_port }} \
+  --web.external-url=http://{{ alertmanager_bind }}:{{ alertmanager_port }} \
+  --log.format=json \
+  --log.level=info
+
+ExecReload=/bin/kill -HUP $MAINPID
+TimeoutStopSec=20
+Restart=always
+RestartSec=5
+
+# systemd hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths={{ alertmanager_data_dir }}
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

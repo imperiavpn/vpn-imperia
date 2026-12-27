@@ -1,0 +1,35 @@
+# Включается в location-блок для /admin/ и /grafana/.
+# Использование (в /etc/nginx/sites-available/sihavpn.site):
+#
+#   location /admin/ {
+#       include snippets/sihavpn-deny-untrusted.conf;
+#       proxy_set_header X-Admin-Tier $sihavpn_access_tier;
+#       proxy_set_header X-Real-IP $remote_addr;
+#       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#       proxy_pass http://127.0.0.1:8001;
+#   }
+#
+#   location /grafana/ {
+#       include snippets/sihavpn-deny-untrusted.conf;
+#       proxy_pass http://127.0.0.1:3000;       # БЕЗ trailing slash!
+#       proxy_http_version 1.1;
+#       proxy_set_header Host $host;
+#       proxy_set_header X-Real-IP $remote_addr;
+#       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#       proxy_set_header X-Forwarded-Proto $scheme;
+#       proxy_set_header Upgrade $http_upgrade;
+#       proxy_set_header Connection "upgrade";
+#   }
+#
+# ВАЖНО про proxy_pass для Grafana:
+#   serve_from_sub_path=true + root_url=.../grafana/ → Grafana ожидает что
+#   url path начинается с /grafana/. С trailing slash в proxy_pass nginx
+#   режет /grafana/ префикс → Grafana 302 на /grafana/login → loop.
+#   БЕЗ slash nginx пропускает URI как есть.
+#
+# 444 — это специальный nginx-код: закрыть соединение без HTTP-ответа.
+# Снаружи выглядит как timeout — атакующий не получает сигнала что endpoint
+# существует.
+if ($sihavpn_access_tier = 0) {
+    return 444;
+}

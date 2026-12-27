@@ -1,0 +1,17 @@
+# sihabilling.timer — раз в день в 00:00 (по локальному времени сервера)
+# Заменяет cron-entry с теми же часами.
+
+[Unit]
+Description=Daily SihaVPN billing (00:00 local)
+Requires=sihabilling.service
+
+[Timer]
+OnCalendar=*-*-* 00:00:00
+# Если сервер был выключен в 00:00 — отработать сразу при включении (1 раз):
+Persistent=true
+# Случайный jitter до 60с — чтобы два сервера (если когда-то будут) не
+# хитили БД одновременно:
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

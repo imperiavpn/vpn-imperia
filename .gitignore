@@ -1,0 +1,143 @@
+# Бэкап файлы (все варианты)
+*.bak
+*.save
+*.backup
+*_backup
+
+# Хендовер PreCompact-хука: транзиентный дамп контекста сессии, который
+# restore-context.sh считывает и удаляет. В репо попадать не должен
+# (утёк бы контекст сессии) — .claude/hooks/*.sh коммитим, а этот файл нет.
+.claude/precompact-handover.md
+
+# Локальные дампы БД (ручной pg_dump перед миграциями). НЕ глобальный *.sql,
+# чтобы не игнорировать DDL-скрипты в репо.
+backup_*.sql
+*_backup.sql
+dump_*.sql
+pre_*.sql
+
+# Базы данных
+*.db
+*.sqlite
+*.sqlite3
+
+# Файлы окружения
+.env
+.env.*
+!.env.example
+!.env.audit.example
+
+# Временные файлы редакторов
+nano.*
+*.swp
+*.swo
+*~
+
+# Кэш Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Виртуальное окружение
+venv/
+env/
+.venv/
+virtualenv/
+
+# Логи
+logs/
+*.log
+
+# IDE
+.vscode/
+.idea/
+*.sublime-*
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# business_settings.json — прод-значения бонусов/лимитов, не в репе.
+# .example — коммитим, реальный файл создаётся на сервере через админку.
+business_settings.json
+
+# routing.json — прод-маршрутизация VPN-клиента, правится через админку
+# (stores/config_files.py). Как и business_settings.json: в репе только
+# .example, реальный core/routing.json живёт на сервере и не затирается деплоем.
+siha-billing/core/routing.json
+
+# routing_bypass.json — ОТДЕЛЬНЫЙ набор правил для контейнеров обхода
+# (BYPASS_ROUTING_REF=bypass), правится через админку. Как routing.json:
+# реальный файл живёт на сервере и деплоем не затирается (.example не нужен —
+# редактор открывается копией боевого routing.json, мета-ключ `fallback`).
+siha-billing/core/routing_bypass.json
+
+# ru_direct.json — РФ-direct литералы ТОЛЬКО для desktop-vanilla (sing-box без
+# geoip:ru), правится через админку. Как routing.json: в репе только .example,
+# реальный core/ru_direct.json живёт на сервере и деплоем не затирается.
+siha-billing/core/ru_direct.json
+
+# apps.json — реестр приложений экрана выбора (бот+кабинет), правится через
+# админку (stores/config_files.py). В репе только .example; реальный
+# core/apps.json живёт на сервере. Файл опционален: без него app_registry.py
+# отдаёт встроенные дефолты (не требует cp, в отличие от routing.json).
+siha-billing/core/apps.json
+
+# howto.json — карточки мастера «Инструкция» в боте (пер-ОС/приложение),
+# правятся формой Админка → Бот → «Инструкция» (и в Файлах). В репе только
+# .example; реальный core/howto.json живёт на сервере. Файла нет → мастер
+# работает на встроенных трёх шагах.
+siha-billing/core/howto.json
+
+# cdn_templates.json — CDN-шаблоны обхода (пара node/client stream), правятся
+# через админку (Файлы, hot-reload). Как routing.json: в репе только .example,
+# реальный core/cdn_templates.json живёт на сервере и деплоем не затирается.
+siha-billing/core/cdn_templates.json
+
+# container.json — глобальный оверрайд скелета JSON-контейнера (sniffing/log/policy),
+# правится через админку (Файлы, hot-reload). Как routing.json: в репе только .example,
+# реальный core/container.json живёт на сервере и деплоем не затирается.
+siha-billing/core/container.json
+
+# inbound_templates.json — клиентские stream-шаблоны обычных инбаундов, правятся
+# через админку (Файлы, hot-reload). Как cdn_templates.json: в репе только .example,
+# реальный core/inbound_templates.json живёт на сервере и деплоем не затирается.
+siha-billing/core/inbound_templates.json
+
+# .lifeline_diag_off — рантайм-флаг «диагностика lifeline выключена»
+# (touch .lifeline_diag_off из рабочей папки; panel/xray_api проверяет наличие).
+# Локальное состояние сервера, не код.
+siha-billing/.lifeline_diag_off
+
+# landing.json — контент главной страницы, правится через админку
+# (Лендинг / config_files). В репе только .example; реальный
+# siha-billing/landing.json живёт на сервере и деплоем не затирается.
+siha-billing/landing.json
+
+# Картинки лендинга, загруженные через админку (POST /admin/api/landing/upload
+# → frontend/files/landing/<uuid>.<ext>, отдаются как /media/landing/...).
+# Контент сервера, создаётся в рантайме — в git не храним, деплой не затирает.
+# Папку аплоад создаёт сам (mkdir parents/exist_ok), .gitkeep не нужен.
+siha-billing/frontend/files/landing/
+
+# Гео-файлы (geoip.dat/geosite.dat) — качаются в рантайме
+# (scripts/update_geo_files.sh) и раздаются клиентам через /geo. Бинарники,
+# в git не храним.
+siha-billing/geo/
+
+# Runtime-артефакты атомарной записи конфигов (stores/config_files.save_file).
+# Паттерны УЗКИЕ намеренно: широкий `*.lock` заодно прятал бы будущие
+# lock-файлы менеджеров зависимостей (poetry.lock / uv.lock).
+*.json.lock
+*.json.*.tmp
+
+# Состояние деплоя/отката на проде (scripts/ops/deploy.sh|rollback.sh):
+# точка отката rollback_point и т.п. Локальные рантайм-данные, не в репе.
+.deploy/
+
+# payment_methods.json — способы оплаты (метод × провайдер), правятся в
+# Админка → Платежи. Как routing.json: в репе только .example, реальный
+# core/payment_methods.json живёт на сервере и деплоем не затирается.
+# Файла нет → читается .example (три способа на Platega).
+siha-billing/core/payment_methods.json

@@ -1,0 +1,63 @@
+---
+# Роль redis: установить Redis 7+, настроить AOF + RDB persistence,
+# maxmemory с LRU-эвикшеном.
+#
+# После Sprint 1.A.1 Redis ещё не используется приложением — это просто
+# готовый сервис, который подхватят следующие шаги:
+#   1.A.4 — arq worker (очередь)
+#   2.A   — rate-limit engine
+#   3.A   — sessions revocation
+#   3.C   — /sub кеш + IP queue
+#
+# Доступ только с localhost (127.0.0.1:6379), без пароля — соединения
+# Sprint 1+ внутрипроцессные через loopback.
+
+- name: Установить redis-server (apt)
+  ansible.builtin.apt:
+    name: redis-server
+    state: present
+  notify: restart redis
+  tags: [redis, install]
+
+- name: Сконфигурировать redis-overrides (sihavpn-overrides.conf)
+  ansible.builtin.template:
+    src: sihavpn-overrides.conf.j2
+    dest: /etc/redis/sihavpn-overrides.conf
+    owner: redis
+    group: redis
+    mode: '0640'
+  notify: restart redis
+  tags: [redis, config]
+
+- name: Включить include sihavpn-overrides.conf в redis.conf
+  ansible.builtin.lineinfile:
+    path: /etc/redis/redis.conf
+    line: 'include /etc/redis/sihavpn-overrides.conf'
+    insertafter: EOF
+    state: present
+  notify: restart redis
+  tags: [redis, config]
+
+- name: Создать data-директорию для AOF/RDB
+  ansible.builtin.file:
+    path: /var/lib/redis
+    state: directory
+    owner: redis
+    group: redis
+    mode: '0750'
+  tags: [redis, data]
+
+- name: Включить и запустить redis-server
+  ansible.builtin.systemd:
+    name: redis-server
+    enabled: true
+    state: started
+  tags: [redis, service]
+
+- name: Проверить что Redis отвечает на PING
+  ansible.builtin.command: redis-cli -h {{ redis_bind }} -p {{ redis_port }} PING
+  register: redis_ping
+  changed_when: false
+  check_mode: false   # read-only PING, безопасно в dry-run
+  failed_when: redis_ping.stdout != "PONG"
+  tags: [redis, verify]

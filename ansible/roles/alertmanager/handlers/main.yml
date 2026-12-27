@@ -1,0 +1,14 @@
+- name: restart alertmanager
+  ansible.builtin.systemd:
+    name: alertmanager
+    state: restarted
+    daemon_reload: true
+
+- name: reload alertmanager
+  # Alertmanager поддерживает hot-reload конфига через POST /-/reload
+  # (или SIGHUP). Дёшево — не выпадаем из inhibition/silence state.
+  ansible.builtin.uri:
+    url: "http://{{ alertmanager_bind }}:{{ alertmanager_port }}/-/reload"
+    method: POST
+    status_code: [200]
+  changed_when: true

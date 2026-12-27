@@ -1,0 +1,53 @@
+# Ruff — линтер + форматтер для CI. Не слишком строгий, но ловит
+# очевидные баги: unused imports, undefined names, dead code, простые
+# security-паттерны, стилистику PEP8.
+#
+# Прогон вручную:
+#   ruff check .
+#   ruff check --fix .          # автофикс тех правил, что помечены как safe
+
+target-version = "py311"
+line-length = 100
+
+exclude = [
+    ".git",
+    "__pycache__",
+    "venv",
+    ".venv",
+    "frontend",     # HTML/JS/CSS — не Python
+    "ansible",
+]
+
+[lint]
+# Стартовый набор: F (pyflakes — реальные баги), E/W (pycodestyle),
+# I (import ordering — но пока не enforce'им сортировку), B (bugbear —
+# частые ловушки), UP (pyupgrade — предупреждения про устаревший синтаксис).
+# Не включаем: S (bandit-подобный security — много false positive'ов на
+# наши _secret/_env, разберёмся позже).
+select = ["F", "E", "W", "B", "UP"]
+
+ignore = [
+    # E501 — line-length. Legacy строки >100 в web.py/admin_panel.py остаются
+    # как есть; переформатирование = шумный diff без семантики.
+    "E501",
+    # E402 — import не в начале файла. Есть в scripts/* (sys.path.insert
+    # перед импортом наших пакетов) и в config.py (business_settings after
+    # load_dotenv). Осознанно.
+    "E402",
+    # B008 — function call in argument defaults. Наш паттерн
+    # `_env_int("NAME", DEFAULT)` — так задумано, DEFAULT — литерал.
+    "B008",
+]
+
+[lint.per-file-ignores]
+"tests/*" = [
+    "F841",   # unused variable — часто в assert-паттернах
+]
+"scripts/*" = [
+    "F401",   # bootstrap-скрипты часто импортируют для side-effect
+]
+
+[format]
+# Пока не форматируем автоматом — не хотим шумных diff'ов. CI только
+# проверяет lint (не формат).
+quote-style = "preserve"

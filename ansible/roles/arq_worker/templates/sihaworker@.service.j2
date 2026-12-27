@@ -1,0 +1,33 @@
+[Unit]
+Description=SihaVPN arq worker #%i
+After=network.target redis-server.service pgbouncer.service postgresql.service
+Wants=redis-server.service
+# Если worker умирает > 5 раз за минуту — systemd прекращает рестарт.
+# Эти ключи живут в [Unit], не [Service] (иначе systemd warning).
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory={{ project_dir }}
+ExecStart={{ project_venv }}/bin/arq arq_worker.WorkerSettings
+Restart=always
+RestartSec=5
+User={{ project_user }}
+Environment=PYTHONUNBUFFERED=1
+# Sprint 1.D.1: метрики на отдельном порту per-instance:
+# sihaworker@1 → 9101, sihaworker@2 → 9102, и т.д.
+# %i — systemd-specifier, разрешается на имя инстанса ("1", "2", ...).
+# Базу 91xx взяли чтобы не конфликтовать с ботом (9091).
+Environment=METRICS_PORT=910%i
+
+# Безопасные дефолты systemd. Worker не должен трогать систему вне рабочей
+# директории и логов.
+NoNewPrivileges=true
+PrivateTmp=true
+
+# При остановке даём 30 сек чтобы текущие задачи завершились gracefully.
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

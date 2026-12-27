@@ -1,0 +1,281 @@
+---
+# Роль grafana: визуализация метрик из VictoriaMetrics.
+#
+# Sprint 1.D.4: ставит Grafana из официального apt-репозитория, делает
+# provisioning datasource (VictoriaMetrics) и единого dashboard'а
+# (sihavpn-overview: система + Postgres + Redis + бизнес-метрики).
+#
+# Доступ:
+#   • Слушает на 127.0.0.1:3000 (loopback).
+#   • Снаружи доступна только через nginx /grafana/ с whitelist'ом.
+#   • Admin-пароль = ADMIN_PASSWORD из .env проекта (тот же что у /admin).
+#
+# Login: admin / <ADMIN_PASSWORD>. Дефолтный admin/admin переопределяется
+# через systemd dropin grafana-server.service.d/admin-password.conf.
+
+# Sprint 1.D.4: apt.grafana.com / dl.grafana.com за Fastly с гео-блоком на
+# российские IP (curl с любым UA → 403). Решение: ставим из .deb напрямую,
+# при первой попытке пробуем скачать с двух URL, при провале — fallback на
+# вручную загруженный /tmp/grafana.deb (юзер scp'шит со своей машины).
+
+- name: Проверить наличие предзагруженного /tmp/grafana.deb
+  ansible.builtin.stat:
+    path: /tmp/grafana.deb
+  register: grafana_deb_pre
+  tags: [grafana, install]
+
+# Приоритет proxy: явный grafana_download_proxy → PROXY_URL из .env (env_proxy_url
+# заполнен common role) → пусто (direct).
+- name: Зафиксировать effective proxy
+  ansible.builtin.set_fact:
+    grafana_effective_proxy: "{{ grafana_download_proxy if grafana_download_proxy else (env_proxy_url | default('')) }}"
+  no_log: true
+  tags: [grafana, install]
+
+- name: Показать что за proxy будет использован (без login:pass)
+  # Маскируем логин/пароль (если есть) — показываем только host:port для дебага.
+  ansible.builtin.debug:
+    msg: >-
+      Effective proxy:
+      {{ 'не используется (direct)' if not grafana_effective_proxy
+         else (grafana_effective_proxy | regex_replace('://[^@]+@', '://***@')) }}
+  tags: [grafana, install]
+
+- name: Попытка автоскачивания Grafana .deb (несколько зеркал)
+  # GitHub Releases у grafana/grafana мирроры — github.com обычно доступен из РФ.
+  # Если задан grafana_download_proxy — пускаем curl через него (SSH-SOCKS5,
+  # squid и т.п.). Иначе пробуем напрямую.
+  # Если не пройдёт ни одно — fallback на ручную загрузку (см. fail-task ниже).
+  ansible.builtin.shell: |
+    set -e
+    UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36"
+    PROXY_ARG=""
+    if [ -n "{{ grafana_effective_proxy }}" ]; then
+      PROXY_ARG="-x {{ grafana_effective_proxy }}"
+      echo "Использую прокси (host скрыт)" >&2
+    fi
+    URLS=(
+      "https://dl.grafana.com/oss/release/grafana_{{ grafana_version }}_amd64.deb"
+      "https://github.com/grafana/grafana/releases/download/v{{ grafana_version }}/grafana_{{ grafana_version }}_amd64.deb"
+    )
+    for url in "${URLS[@]}"; do
+      echo "Пробую: $url" >&2
+      if curl -fsSL $PROXY_ARG -A "$UA" \
+           -H "Accept: application/octet-stream,*/*" \
+           "$url" -o /tmp/grafana.deb.partial; then
+        # sanity: должен быть .deb (начинается с "!<arch>")
+        if head -c 8 /tmp/grafana.deb.partial | grep -q '^!<arch>'; then
+          mv /tmp/grafana.deb.partial /tmp/grafana.deb
+          echo "OK: загружено с $url" >&2
+          exit 0
+        fi
+        echo "Получили не .deb от $url, пробуем дальше..." >&2
+      fi
+    done
+    rm -f /tmp/grafana.deb.partial
+    exit 1
+  args:
+    executable: /bin/bash
+  when: not grafana_deb_pre.stat.exists
+  register: grafana_download
+  failed_when: false
+  changed_when: grafana_download.rc == 0
+  no_log: true   # маскируем login:pass в выводе stderr/stdout
+  tags: [grafana, install]
+
+- name: Показать результат скачивания
+  ansible.builtin.debug:
+    msg: "Grafana .deb загрузка: {{ 'OK' if grafana_download.rc | default(1) == 0 else 'FAILED rc=' + (grafana_download.rc | default('-') | string) }}"
+  when: grafana_download is defined
+  tags: [grafana, install]
+
+- name: FAIL с инструкцией если .deb не получили автоматом
+  ansible.builtin.fail:
+    msg: |
+      Не удалось автоматически скачать Grafana .deb (геоблок Fastly на РФ-IP).
+      ТРИ варианта решения:
+
+      [1] ПРОКСИ через ваш VPN-сервер (SSH SOCKS5):
+        # На VDS, один раз:
+        ssh -fNT -D 127.0.0.1:1080 root@<vpn-server-ip>
+        # Проверить туннель:
+        curl -x socks5h://127.0.0.1:1080 https://ifconfig.io
+        # Перезапустить роль с прокси:
+        cd /opt/vpn_billing/backend/ansible
+        ansible-playbook -i inventory.yml playbook.yml --tags grafana \
+          -e grafana_download_proxy=socks5h://127.0.0.1:1080
+
+      [2] РУЧНАЯ ЗАГРУЗКА на VDS (один файл):
+        # На локальной машине (где обычный интернет):
+        wget https://dl.grafana.com/oss/release/grafana_{{ grafana_version }}_amd64.deb
+        # Загрузить на VDS:
+        scp grafana_{{ grafana_version }}_amd64.deb root@sihavpn.site:/tmp/grafana.deb
+        # Повторить роль:
+        ansible-playbook -i inventory.yml playbook.yml --tags grafana
+
+      [3] ЗАШИТЬ прокси в group_vars/all.yml (если у вас постоянный прокси):
+        grafana_download_proxy: "socks5h://127.0.0.1:1080"
+  when:
+    - not grafana_deb_pre.stat.exists
+    - grafana_download is not skipped
+    - grafana_download.rc != 0
+  tags: [grafana, install]
+
+- name: Установить grafana из локального .deb
+  ansible.builtin.apt:
+    deb: /tmp/grafana.deb
+    state: present
+  notify: restart grafana
+  tags: [grafana, install]
+
+- name: Создать /etc/systemd/system/grafana-server.service.d
+  ansible.builtin.file:
+    path: /etc/systemd/system/grafana-server.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  tags: [grafana, config]
+
+- name: FAIL если ADMIN_PASSWORD не задан в .env
+  ansible.builtin.fail:
+    msg: "ADMIN_PASSWORD не найден в {{ env_file_path | default(project_dir + '/.env') }} (нужен для admin-логина Grafana)"
+  when: (env_admin_password | default('')) | length == 0
+  tags: [grafana, config]
+
+- name: Положить dropin с admin-паролем
+  ansible.builtin.template:
+    src: admin-password.conf.j2
+    dest: /etc/systemd/system/grafana-server.service.d/admin-password.conf
+    owner: root
+    group: root
+    mode: '0600'   # содержит пароль
+  vars:
+    admin_password: "{{ env_admin_password }}"
+  no_log: true
+  notify: restart grafana
+  tags: [grafana, config]
+
+- name: FAIL если MAIN_DOMAIN не задан в .env (нужен для grafana root_url)
+  ansible.builtin.fail:
+    msg: "MAIN_DOMAIN не найден в {{ env_file_path | default(project_dir + '/.env') }} (нужен для grafana root_url и /grafana/ proxy)"
+  when: (env_main_domain | default('')) | length == 0
+  tags: [grafana, config]
+
+- name: Сконфигурировать /etc/grafana/grafana.ini
+  ansible.builtin.template:
+    src: grafana.ini.j2
+    dest: /etc/grafana/grafana.ini
+    owner: root
+    group: grafana
+    mode: '0640'
+  notify: restart grafana
+  tags: [grafana, config]
+
+- name: Создать директорию для provisioning datasources
+  ansible.builtin.file:
+    path: /etc/grafana/provisioning/datasources
+    state: directory
+    owner: root
+    group: grafana
+    mode: '0750'
+  tags: [grafana, config, dashboards]
+
+- name: Создать директорию для provisioning dashboards
+  ansible.builtin.file:
+    path: /etc/grafana/provisioning/dashboards
+    state: directory
+    owner: root
+    group: grafana
+    mode: '0750'
+  tags: [grafana, config, dashboards]
+
+- name: Положить datasource VictoriaMetrics
+  ansible.builtin.template:
+    src: datasource.yml.j2
+    dest: /etc/grafana/provisioning/datasources/victoriametrics.yml
+    owner: root
+    group: grafana
+    mode: '0640'
+  notify: restart grafana   # datasource подхватывается только при рестарте
+  tags: [grafana, config, dashboards]
+
+- name: Положить dashboard provider
+  ansible.builtin.template:
+    src: dashboard-provider.yml.j2
+    dest: /etc/grafana/provisioning/dashboards/sihavpn.yml
+    owner: root
+    group: grafana
+    mode: '0640'
+  notify: restart grafana   # provider config подхватывается только при рестарте
+  tags: [grafana, config, dashboards]
+
+- name: Создать директорию для dashboards
+  ansible.builtin.file:
+    path: /var/lib/grafana/dashboards
+    state: directory
+    owner: grafana
+    group: grafana
+    mode: '0750'
+  tags: [grafana, config, dashboards]
+
+- name: Положить SihaVPN overview dashboard
+  ansible.builtin.copy:
+    src: sihavpn-overview.json
+    dest: /var/lib/grafana/dashboards/sihavpn-overview.json
+    owner: grafana
+    group: grafana
+    mode: '0640'
+  notify: reload grafana
+  tags: [grafana, config, dashboards]
+
+- name: Положить SihaVPN services (systemd) dashboard
+  # Состояние ВСЕХ юнитов (sihasupport + one-shot таймеры + инфра) из
+  # node_exporter --collector.systemd. Провайдер подхватывает *.json из папки.
+  ansible.builtin.copy:
+    src: siha-services.json
+    dest: /var/lib/grafana/dashboards/siha-services.json
+    owner: grafana
+    group: grafana
+    mode: '0640'
+  notify: reload grafana
+  tags: [grafana, config, dashboards]
+
+- name: Применить накопленные изменения (flush handlers до verify)
+  ansible.builtin.meta: flush_handlers
+  tags: [grafana, service]
+
+- name: Включить и запустить grafana-server
+  ansible.builtin.systemd:
+    name: grafana-server
+    enabled: true
+    state: started
+    daemon_reload: true
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [grafana, service]
+
+- name: Проверить что grafana слушает порт
+  ansible.builtin.wait_for:
+    host: "{{ grafana_bind }}"
+    port: "{{ grafana_port }}"
+    timeout: 30
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [grafana, verify]
+
+- name: Проверить что /api/health отвечает OK
+  # Status 200 от Grafana = БД OK (Grafana отдаёт 503 если БД лежит).
+  # Парсим JSON через uri.json чтобы не страдать с регекспами на pretty-print
+  # (Grafana форматирует ответ с пробелами: `"database": "ok"`).
+  ansible.builtin.uri:
+    url: "http://{{ grafana_bind }}:{{ grafana_port }}/api/health"
+    method: GET
+    status_code: [200]
+    return_content: true
+  changed_when: false
+  check_mode: false
+  register: grafana_health
+  failed_when:
+    - not ansible_check_mode
+    - (grafana_health.json.database | default('')) != 'ok'
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [grafana, verify]

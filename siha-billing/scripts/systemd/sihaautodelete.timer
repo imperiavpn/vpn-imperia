@@ -1,0 +1,20 @@
+# sihaautodelete.timer — раз в день в 03:30 локального.
+# После sihabilling.timer (00:00) — состояние subscription_stopped уже
+# зафиксировано за прошедший день. До прайм-тайма — если что-то пойдёт не так,
+# админ заметит утром.
+#
+# Категория задачи: оптимизация/уведомления, не биллинг. Задержка нескольких
+# часов ничего не ломает; в отличие от sihabilling и /sub — где важно точное
+# время. Persistent=true отработает пропущенный запуск при рестарте сервера.
+
+[Unit]
+Description=Daily SihaVPN auto-delete (03:30 local)
+Requires=sihaautodelete.service
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

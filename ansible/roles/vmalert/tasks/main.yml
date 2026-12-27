@@ -1,0 +1,105 @@
+---
+# Роль vmalert: оценивает PromQL alerting rules, шлёт алерты в Alertmanager.
+#
+# Sprint 1.D.5: бинарь vmalert-prod УЖЕ распакован ролью vmagent
+# (из vmutils tarball). Эта роль только пишет конфиг + systemd unit + правила.
+#
+# Все правила в /etc/vmalert/rules/*.yml — vmalert читает glob.
+# Hot reload без рестарта: systemctl kill --signal SIGHUP vmalert.
+
+- name: Проверить существует ли user {{ vmalert_user }}
+  # vmalert переиспользует юзера vmagent (одна группа метрик-демонов).
+  # Если vmagent-процесс уже запущен, usermod на active user отвалится —
+  # поэтому сначала проверяем существование и пропускаем создание если есть.
+  ansible.builtin.command: "getent passwd {{ vmalert_user }}"
+  register: vmalert_user_exists
+  failed_when: false
+  changed_when: false
+  tags: [vmalert, install]
+
+- name: Создать системного юзера vmalert (только если ещё нет)
+  ansible.builtin.user:
+    name: "{{ vmalert_user }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: /var/lib/vmalert
+    create_home: false
+  when: vmalert_user_exists.rc != 0
+  tags: [vmalert, install]
+
+- name: Создать /etc/vmalert/rules
+  ansible.builtin.file:
+    path: "{{ vmalert_rules_dir }}"
+    state: directory
+    owner: root
+    group: "{{ vmalert_user }}"
+    mode: '0750'
+  tags: [vmalert, install]
+
+- name: Положить alerting rules
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ vmalert_rules_dir }}/{{ item | basename }}"
+    owner: root
+    group: "{{ vmalert_user }}"
+    mode: '0640'
+  with_fileglob:
+    - "rules/*.yml"
+  notify: reload vmalert
+  tags: [vmalert, config]
+
+- name: Положить systemd unit
+  ansible.builtin.template:
+    src: vmalert.service.j2
+    dest: /etc/systemd/system/vmalert.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify: restart vmalert
+  tags: [vmalert, config]
+
+- name: Применить накопленные изменения (flush handlers до verify)
+  ansible.builtin.meta: flush_handlers
+  tags: [vmalert, service]
+
+- name: Включить и запустить vmalert
+  ansible.builtin.systemd:
+    name: vmalert
+    enabled: true
+    state: started
+    daemon_reload: true
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [vmalert, service]
+
+- name: Проверить что vmalert слушает порт
+  ansible.builtin.wait_for:
+    host: "{{ vmalert_bind }}"
+    port: "{{ vmalert_port }}"
+    timeout: 15
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [vmalert, verify]
+
+- name: Проверить /-/healthy
+  ansible.builtin.uri:
+    url: "http://{{ vmalert_bind }}:{{ vmalert_port }}/-/healthy"
+    method: GET
+    status_code: [200]
+  changed_when: false
+  check_mode: false
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [vmalert, verify]
+
+- name: Проверить что правила распарсились
+  ansible.builtin.uri:
+    url: "http://{{ vmalert_bind }}:{{ vmalert_port }}/api/v1/rules"
+    method: GET
+    status_code: [200]
+    return_content: true
+  changed_when: false
+  check_mode: false
+  register: vmalert_rules_resp
+  failed_when:
+    - not ansible_check_mode
+    - "'\"status\":\"success\"' not in (vmalert_rules_resp.content | default(''))"
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [vmalert, verify]

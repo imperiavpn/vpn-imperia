@@ -1,0 +1,14 @@
+{
+  "inbounds": [
+    {
+      "tag": "mixed-in",
+      "protocol": "mixed",
+      "listen": "127.0.0.1",
+      "port": 10808,
+      "settings": {"udp": true},
+      "sniffing": {"enabled": true, "routeOnly": false, "destOverride": ["http", "tls", "quic"]}
+    }
+  ],
+  "log": {"loglevel": "none"},
+  "policy": {"levels": {"0": {"bufferSize": 16, "connIdle": 300, "downlinkOnly": 5, "handshake": 10, "uplinkOnly": 2}}}
+}

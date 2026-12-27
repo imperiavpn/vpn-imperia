@@ -1,0 +1,52 @@
+{
+  "_comment": "REG-049 — правила нормализации email для антифрод-канонизации. Редактируется через админ-панель → Файлы → email_rules.json. Применяется после restart sihaweb/sihabot/sihaadmin.",
+
+  "default": {
+    "ignore_dots": false,
+    "ignore_plus": true
+  },
+
+  "domain_aliases": {
+    "ya.ru":          "yandex.ru",
+    "yandex.ua":      "yandex.ru",
+    "yandex.by":      "yandex.ru",
+    "yandex.kz":      "yandex.ru",
+    "yandex.com":     "yandex.ru",
+    "googlemail.com": "gmail.com"
+  },
+
+  "domain_rules": {
+    "gmail.com": {
+      "ignore_dots": true,
+      "ignore_plus": true
+    },
+    "yandex.ru": {
+      "ignore_dots": false,
+      "ignore_plus": true
+    },
+    "mail.ru": {
+      "ignore_dots": false,
+      "ignore_plus": false
+    },
+    "outlook.com": {
+      "ignore_dots": false,
+      "ignore_plus": true
+    },
+    "hotmail.com": {
+      "ignore_dots": false,
+      "ignore_plus": true
+    },
+    "icloud.com": {
+      "ignore_dots": false,
+      "ignore_plus": true
+    },
+    "protonmail.com": {
+      "ignore_dots": false,
+      "ignore_plus": true
+    },
+    "proton.me": {
+      "ignore_dots": false,
+      "ignore_plus": true
+    }
+  }
+}

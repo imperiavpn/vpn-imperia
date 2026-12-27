@@ -1,0 +1,316 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "3x-ui Panel API",
+    "version": "3.2.x",
+    "description": "CURATED subset of the 3x-ui panel API actually used by the SihaVPN backend (auth, inbounds, clients add/get/update/delete/attach/detach/links/list, bulk enable/disable, onlines, lastOnline). The real prod panel is NEWER and much larger (self-serves the full spec at GET /panel/api/openapi.json — Bearer/cookie auth required); keep this file in sync when we start using a new endpoint/field. Newer-panel additions we rely on: ClientTraffic.lastOnline/lastSubFetch and POST /panel/api/clients/lastOnline."
+  },
+  "servers": [
+    {
+      "url": "{scheme}://{host}:{port}/{basePath}",
+      "variables": {
+        "scheme":   {"default": "https", "enum": ["http", "https"]},
+        "host":     {"default": "panel.example.com"},
+        "port":     {"default": "54321"},
+        "basePath": {"default": "panel", "description": "Secret path prefix set in 3x-ui settings"}
+      }
+    }
+  ],
+  "security": [
+    {"bearerAuth": []},
+    {"cookieAuth": []}
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "API token from Panel Settings → Security → API Token. Sent as Authorization: Bearer <token>."
+      },
+      "cookieAuth": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "3x-ui",
+        "description": "Session cookie set by POST /login. Cookie name may vary by panel version (3x-ui / session)."
+      }
+    },
+    "schemas": {
+      "ApiEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": {"type": "boolean"},
+          "msg":     {"type": "string"},
+          "obj":     {}
+        },
+        "required": ["success"]
+      },
+      "LoginRequest": {
+        "type": "object",
+        "required": ["username", "password"],
+        "properties": {
+          "username": {"type": "string"},
+          "password": {"type": "string"}
+        }
+      },
+      "Client": {
+        "type": "object",
+        "properties": {
+          "id":         {"description": "UUID (v3.2+) or numeric row id in some responses"},
+          "email":      {"type": "string"},
+          "password":   {"type": "string"},
+          "auth":       {"type": "string"},
+          "subId":      {"type": "string"},
+          "flow":       {"type": "string", "enum": ["", "xtls-rprx-vision"]},
+          "enable":     {"type": "boolean"},
+          "totalGB":    {"type": "integer", "format": "int64"},
+          "expiryTime": {"type": "integer", "format": "int64"},
+          "limitIp":    {"type": "integer"},
+          "tgId":       {"type": "integer"},
+          "comment":    {"type": "string"},
+          "group":      {"type": "string"},
+          "security":   {"type": "string"},
+          "reset":      {"type": "integer"}
+        }
+      },
+      "ClientTraffic": {
+        "type": "object",
+        "properties": {
+          "id":           {"type": "integer"},
+          "inboundId":    {"type": "integer"},
+          "email":        {"type": "string"},
+          "up":           {"type": "integer", "format": "int64"},
+          "down":         {"type": "integer", "format": "int64"},
+          "lastOnline":   {"type": "integer", "format": "int64", "description": "Last-seen unix timestamp in MILLISECONDS (0 = never online). Newer panels only. Same value the panel UI shows as 'Был в сети'. SihaVPN reads it via the dedicated /panel/api/clients/lastOnline bulk map."},
+          "lastSubFetch": {"type": "integer", "format": "int64", "description": "Last time this client fetched /sub, unix ms (0 = never). Newer panels only."}
+        }
+      },
+      "ClientListItem": {
+        "type": "object",
+        "description": "3x-ui already consolidates traffic per client — one traffic object per client even if attached to multiple inbounds.",
+        "properties": {
+          "id":         {"type": "integer"},
+          "email":      {"type": "string"},
+          "inboundIds": {"type": "array", "items": {"type": "integer"}},
+          "traffic":    {"$ref": "#/components/schemas/ClientTraffic"}
+        }
+      },
+      "Inbound": {
+        "type": "object",
+        "properties": {
+          "id":              {"type": "integer"},
+          "port":            {"type": "integer"},
+          "protocol":        {"type": "string"},
+          "remark":          {"type": "string"},
+          "enable":          {"type": "boolean"},
+          "listen":          {"type": "string"},
+          "settings":        {"type": "string", "description": "JSON string with .clients[] array"},
+          "streamSettings":  {"type": "string", "description": "JSON string with network/security/externalProxy"},
+          "clientStats":     {"type": "array", "items": {"type": "object"}}
+        }
+      },
+      "BulkEmails": {
+        "type": "object",
+        "required": ["emails"],
+        "properties": {
+          "emails": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Client emails (unique per panel). {user_short}_{device_short} in SihaVPN."
+          }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/login": {
+      "post": {
+        "summary": "Login and receive a session cookie",
+        "description": "Sets the panel session cookie on success. Cookie must be preserved across subsequent requests. Prefer bearerAuth via API token in Panel Settings for server-to-server automation — sessions expire.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/LoginRequest"}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Auth result envelope",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiEnvelope"}}},
+            "headers": {
+              "Set-Cookie": {
+                "description": "Session cookie (name typically '3x-ui' or 'session').",
+                "schema": {"type": "string"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/list": {
+      "get": {
+        "summary": "List all inbounds",
+        "description": "Full inbound list with clientStats and JSON-encoded settings/streamSettings.",
+        "responses": {
+          "200": {
+            "description": "Envelope with obj: Inbound[]",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiEnvelope"}}}
+          }
+        }
+      }
+    },
+    "/panel/api/clients/list": {
+      "get": {
+        "summary": "Bulk list of all clients with consolidated traffic",
+        "description": "Single HTTP call returning every client on the panel with pre-consolidated traffic. Preferred over walking inbounds for traffic collection — the panel de-duplicates a client attached to multiple inbounds into one traffic object. 40k clients respond in ≤2s.",
+        "responses": {
+          "200": {
+            "description": "Envelope with obj: ClientListItem[]",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiEnvelope"}}}
+          },
+          "404": {"description": "Endpoint absent — panel is a legacy version (< 3.2). Fall back to per-inbound stats."}
+        }
+      }
+    },
+    "/panel/api/clients/get/{email}": {
+      "get": {
+        "summary": "Get one client by email",
+        "parameters": [{"name": "email", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {
+            "description": "Envelope with obj: { client: Client, inboundIds: int[] }",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiEnvelope"}}}
+          }
+        }
+      }
+    },
+    "/panel/api/clients/add": {
+      "post": {
+        "summary": "Add a new client",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "client":     {"$ref": "#/components/schemas/Client"},
+                  "inboundIds": {"type": "array", "items": {"type": "integer"}}
+                }
+              }
+            }
+          }
+        },
+        "responses": {"200": {"description": "Envelope"}}
+      }
+    },
+    "/panel/api/clients/update/{email}": {
+      "post": {
+        "summary": "Update client fields (including enable: true/false)",
+        "description": "Toggle a single client's enable flag by posting {enable: false} (or true). Prefer bulkDisable / bulkEnable for many emails.",
+        "parameters": [{"name": "email", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Client"}}}
+        },
+        "responses": {"200": {"description": "Envelope"}}
+      }
+    },
+    "/panel/api/clients/del/{email}": {
+      "post": {
+        "summary": "Delete a client by email",
+        "parameters": [{"name": "email", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {"200": {"description": "Envelope"}}
+      }
+    },
+    "/panel/api/clients/{email}/attach": {
+      "post": {
+        "summary": "Attach client to additional inbounds",
+        "parameters": [{"name": "email", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {
+          "content": {"application/json": {"schema": {"type": "object", "properties": {"inboundIds": {"type": "array", "items": {"type": "integer"}}}}}}
+        },
+        "responses": {"200": {"description": "Envelope"}}
+      }
+    },
+    "/panel/api/clients/{email}/detach": {
+      "post": {
+        "summary": "Detach client from inbounds",
+        "parameters": [{"name": "email", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {
+          "content": {"application/json": {"schema": {"type": "object", "properties": {"inboundIds": {"type": "array", "items": {"type": "integer"}}}}}}
+        },
+        "responses": {"200": {"description": "Envelope"}}
+      }
+    },
+    "/panel/api/clients/links/{email}": {
+      "get": {
+        "summary": "Built-in subscription link generator",
+        "description": "Panel builds vless/trojan/hysteria2/vmess/ss URLs itself, honouring externalProxy / reality settings. SihaVPN post-processes with inbound_overrides host swaps + url_params patches.",
+        "parameters": [{"name": "email", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {"200": {"description": "Envelope with obj: string[]"}}
+      }
+    },
+    "/panel/api/clients/bulkDisable": {
+      "post": {
+        "summary": "Bulk disable clients (auto-suspend for unpaid users)",
+        "description": "Single call for N emails — much cheaper than per-client updates. SihaVPN calls this from daily billing when a user's cabinet becomes 'stopped' due to insufficient balance. Clients keep their UUID/subId/keys — re-enable is a config toggle, not a re-provision.",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/BulkEmails"}}}
+        },
+        "responses": {"200": {"description": "Envelope"}}
+      }
+    },
+    "/panel/api/clients/bulkEnable": {
+      "post": {
+        "summary": "Bulk enable clients (called after successful top-up)",
+        "description": "Reverse of bulkDisable. Idempotent — already-enabled clients respond with success.",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/BulkEmails"}}}
+        },
+        "responses": {"200": {"description": "Envelope"}}
+      }
+    },
+    "/panel/api/clients/onlines": {
+      "post": {
+        "summary": "List currently online client emails",
+        "description": "Emails 'seen within the heartbeat window' (NOT strictly this instant), deduped across nodes. Used by the anti-share cron: an email present on ≥2 panels at the same tick means the config was reshared → the cron calls bulkDisable. NOTE: the heartbeat window makes a roaming client (server switch / balancer failover) briefly appear on two panels at once → false-positive resharing. Prefer IP-based confirmation.",
+        "responses": {
+          "200": {
+            "description": "Envelope with obj: string[] (emails)",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiEnvelope"}}}
+          }
+        }
+      }
+    },
+    "/panel/api/clients/lastOnline": {
+      "post": {
+        "summary": "Map of client email → last-seen unix timestamp",
+        "description": "Newer panels only (autumn 2026+). Returns obj: {email: unix_ms} — the same 'Был в сети' the panel UI shows (0 = never online, in MILLISECONDS on prod). SihaVPN reads it hourly in traffic_collector and writes devices.last_online_at (3rd activity signal → kills false 'device unused' notifications). Older panels return 404/empty → fail-soft.",
+        "responses": {
+          "200": {
+            "description": "Envelope with obj: object<email, int64 unix ms>",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiEnvelope"}}}
+          },
+          "404": {"description": "Endpoint absent — older panel. traffic_collector skips (fail-soft)."}
+        }
+      }
+    },
+    "/panel/api/server/status": {
+      "get": {
+        "summary": "Panel + xray runtime status (used for version detect)",
+        "responses": {"200": {"description": "Envelope with obj: {panelVersion, app: {version}, ...}"}}
+      }
+    },
+    "/panel/api/server/getPanelUpdateInfo": {
+      "get": {
+        "summary": "Panel update info (fallback for version detect)",
+        "responses": {"200": {"description": "Envelope with obj: {current, currentVersion, ...}"}}
+      }
+    }
+  }
+}

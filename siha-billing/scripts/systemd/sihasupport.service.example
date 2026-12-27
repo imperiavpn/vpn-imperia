@@ -1,0 +1,81 @@
+# sihasupport.service.example — бот поддержки (эпик «Поддержка», Фаза 1).
+# НОВЫЙ сервис (на проде ещё нет) — можно взять этот файл за основу целиком.
+# Долгоживущий polling-бот «клиент ↔ форум-топики» (как sihabot), от root.
+#
+# ВЫКАТ:
+#   1) Создать бота у BotFather → положить токен в credstore ОТДЕЛЬНЫМ ключом
+#      (НЕ трогая остальные — см. CLAUDE.md «Добавить новый секрет в credstore»):
+#        echo -n 'ТОКЕН' | sudo systemd-creds encrypt \
+#          --name=SUPPORT_BOT_TOKEN - /etc/credstore.encrypted/SUPPORT_BOT_TOKEN
+#   2) Создать форум-супергруппу (Topics ON), добавить бота АДМИНОМ с правом
+#      «Manage Topics»; узнать её chat_id — для супергруппы это число с ПРЕФИКСОМ
+#      -100, напр. -1001234567890 (НЕ внутренний id из ссылки t.me/c/<id>/...).
+#   3) Прописать в .env (или Environment= в drop-in):
+#        SUPPORT_FORUM_CHAT_ID=<id форум-супергруппы>
+#        SUPPORT_TG_ENABLED=true
+#      (Фаза 2, веб-livechat — опционально) включить виджет на сайте/в ЛК:
+#        SUPPORT_WEB_ENABLED=true
+#      Этот флаг читают ОБА сервиса из одного .env: sihaweb (рендер виджета +
+#      /api/support/* + SSE) и sihasupport (фоновая подписка support.to_forum →
+#      постинг в топики). После правки .env: systemctl restart sihaweb sihasupport.
+#      (Фаза 2, веб-аплоад файлов — опционально, деф. ВКЛ при SUPPORT_WEB_ENABLED)
+#      «скрепка» в виджете (картинки/логи/json/pdf 5МБ, видео 20МБ). Хранилище —
+#      Telegram (у нас только file_id). Показ файла в браузере идёт через прокси
+#      sihaweb (бот getFile), поэтому юниту **sihaweb** нужен тот же токен:
+#        sudo systemctl edit sihaweb.service
+#          [Service]
+#          LoadCredentialEncrypted=SUPPORT_BOT_TOKEN:/etc/credstore.encrypted/SUPPORT_BOT_TOKEN
+#        sudo systemctl daemon-reload && sudo systemctl restart sihaweb
+#      И поднять лимит тела в nginx для загрузки (иначе 413):
+#        location /api/support/upload { client_max_body_size 25m; ... }
+#      Выключить аплоад, оставив текст: SUPPORT_WEB_UPLOAD_ENABLED=false (business_settings).
+#      (Фаза 3, операторы — опционально) ВСЕ флаги операторов — в
+#      business_settings.json (Админка → Файлы), НЕ в .env (не секреты). Включить:
+#        "SUPPORT_OPERATORS_ENABLED": true     # затем restart sihasupport
+#      (там же SUPPORT_OPERATOR_MAX_SLOTS / SESSION_IDLE_HOURS / DISPATCH_* /
+#      SWEEP_INTERVAL_SEC / ARCHIVE_TTL_DAYS; 0=хранить архив вечно).
+#      Онбординг оператора: в ФОРУМЕ владельца — /op_add <tg_id> [имя]; оператор
+#      создаёт СВОЮ группу-форум (Темы ON), добавляет этого бота админом с правом
+#      «Управление темами» и пишет там /register.
+#   4) sudo cp scripts/systemd/sihasupport.service.example \
+#        /etc/systemd/system/sihasupport.service
+#      sudo systemctl daemon-reload && sudo systemctl enable --now sihasupport
+#   5) journalctl -u sihasupport --since "1 min ago" --no-pager   # проверить старт
+#
+# ВАЖНО: config.py при импорте ТРЕБУЕТ BOT_TOKEN/DB_PASS/ADMIN_SECRET/SESSION_SECRET
+# (иначе падает). Поэтому юнит грузит их ТОЖЕ (как остальные сервисы), плюс свой
+# SUPPORT_BOT_TOKEN. Набор ключей сверить с актуальным прод-юнитом (sihaweb).
+
+[Unit]
+Description=SihaVPN Support bot (client <-> forum topics)
+After=network-online.target postgresql.service redis-server.service
+Wants=network-online.target
+# Анти-крэш-луп: если юнит падает 5 раз за 300с (битый токен/конфиг) — systemd
+# прекращает перезапуски (unit → failed), а НЕ жжёт CPU импортом стека по кругу.
+# Снять блок после починки: systemctl reset-failed sihasupport.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+# User/Group не указаны: сейчас от root (см. sihaweb.service.example — план siha-user).
+WorkingDirectory=/opt/vpn_billing/backend/siha-billing
+ExecStart=/opt/vpn_billing/backend/venv/bin/python -m bot.support_bot
+# on-failure (не always): штатный выход 0 (гейт SUPPORT_TG_ENABLED=false или нет
+# токена — main() логирует и выходит 0) НЕ перезапускаем, иначе крэш-луп на импорте
+# стека жёг бы CPU. Реальный краш (exit≠0) — перезапуск, но не чаще StartLimit.
+Restart=on-failure
+RestartSec=10
+
+# Секрет бота поддержки (отдельный от BOT_TOKEN):
+LoadCredentialEncrypted=SUPPORT_BOT_TOKEN:/etc/credstore.encrypted/SUPPORT_BOT_TOKEN
+# Обязательны для импорта config.py (как у остальных юнитов) — БЕЗ любого из них
+# config падает на старте с «не задана». ADMIN_PASSWORD_HASH — ИЛИ ADMIN_PASSWORD,
+# смотря что лежит в твоём credstore (`ls /etc/credstore.encrypted/ | grep -i admin`):
+LoadCredentialEncrypted=BOT_TOKEN:/etc/credstore.encrypted/BOT_TOKEN
+LoadCredentialEncrypted=DB_PASS:/etc/credstore.encrypted/DB_PASS
+LoadCredentialEncrypted=ADMIN_SECRET:/etc/credstore.encrypted/ADMIN_SECRET
+LoadCredentialEncrypted=SESSION_SECRET:/etc/credstore.encrypted/SESSION_SECRET
+LoadCredentialEncrypted=ADMIN_PASSWORD_HASH:/etc/credstore.encrypted/ADMIN_PASSWORD_HASH
+
+[Install]
+WantedBy=multi-user.target

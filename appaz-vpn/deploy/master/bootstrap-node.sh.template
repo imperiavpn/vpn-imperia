@@ -1,0 +1,206 @@
+#!/bin/bash
+# ============================================================================
+# appaz-vpn bootstrap — раздача с МАСТЕРА по HTTPS.
+#
+# ЭТОТ ФАЙЛ — ШАБЛОН. publish.sh на мастере подставляет @BASE_URL@ и кладёт
+# результат в каталог, который отдаёт nginx. Руками его не редактируй на ноде.
+#
+# На НОВОЙ ноде (root) одна команда:
+#     curl -sSL @BASE_URL@/bootstrap.sh | bash
+#
+# Она качает тарбол только appaz-vpn/ с мастера, проверяет SHA256 и запускает
+# установщик. git на ноду не ставится, монорепо не клонируется.
+# ============================================================================
+set -euo pipefail
+
+BASE_URL="@BASE_URL@"
+WORKDIR="/opt/appaz-vpn"
+
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
+log(){  echo -e "${GREEN}[bootstrap]${NC} $*"; }
+warn(){ echo -e "${YELLOW}[bootstrap]${NC} $*"; }
+err(){  echo -e "${RED}[bootstrap]${NC} $*" >&2; }
+
+# >>> token-auth (ПАРОЛЬ ТОКЕНА — offline-тест deploy/tests/test-token-auth.sh)
+# Когда у токена задан пароль, мастер требует его при поднятии ноды. Эти функции
+# проверяют пароль у мастера и достают короткоживущий тикет; оркестрация (промпт) —
+# ниже. `_ta_curl` переопределяется в тесте; реальный body пишется во временный файл.
+_ta_curl(){ # $1=url $2=jsonbody $3=bodyfile → печатает HTTP-код, body в $3
+    curl -s -m 15 -o "$3" -w '%{http_code}' -X POST \
+        -H 'Content-Type: application/json' --data "$2" "$1" 2>/dev/null
+}
+_ta_ticket(){ # body на stdin → значение "ticket" (или пусто)
+    grep -oE '"ticket"[[:space:]]*:[[:space:]]*"[^"]*"' 2>/dev/null \
+        | sed -E 's/.*"([^"]*)"$/\1/' | head -n1
+}
+token_auth_try(){ # $1=url $2=token $3=password $4=bodyfile → OK <ticket>|NEED|BAD|SKIP
+    local code
+    code=$(_ta_curl "$1" "{\"token\":\"$2\",\"password\":\"$3\"}" "$4") || code=000
+    case "$code" in
+        200) printf 'OK %s' "$(_ta_ticket < "$4")" ;;
+        401) printf 'NEED' ;;
+        403|429) printf 'BAD' ;;
+        *)   printf 'SKIP' ;;   # старый мастер/недоступен/неизвестный токен → не блокируем тут
+    esac
+}
+# <<< token-auth
+
+[ "$EUID" -eq 0 ] || { err "Запусти от root"; exit 1; }
+# Проверяем формат URL, а НЕ литерал-маркер: publish.sh делает sed по всему
+# файлу, поэтому маркер @BASE_URL@ здесь затёрся бы и проверка ложно сработала.
+case "$BASE_URL" in
+    http://*|https://*) : ;;
+    *) err "BASE_URL не подставлен — качай bootstrap.sh, сгенерированный publish.sh на мастере, а не шаблон из репо"; exit 1;;
+esac
+
+# ── Реле TG-уведомлений через мастер ────────────────────────────────────────
+# Bridge-нода (CDN-origin в РФ) НЕ ходит в api.telegram.org напрямую. Поэтому
+# deploy.sh/notify.sh шлют TG на мастер (POST /api/node-notify), а мастер
+# форвардит в Telegram своим прокси. URL реле и deploy-токен выводим из BASE_URL
+# (его зашил publish.sh): origin = scheme://host, токен = последний сегмент пути.
+# Экспортируем ЗАРАНЕЕ → tmux/init-server.sh/deploy.sh/notify.sh наследуют (как
+# LANG ниже). Мастер принимает реле, пока жива директория раздачи этого токена —
+# удалил её на мастере (`rm -rf <PUBLISH_DIR>`) → и bootstrap (404), и реле (403).
+_relay_proto="${BASE_URL%%://*}"          # https
+_relay_rest="${BASE_URL#*://}"            # host[:port]/appaz-deploy/TOKEN
+_relay_host="${_relay_rest%%/*}"          # host[:port] (где лежит тарбол)
+_relay_token="${BASE_URL##*/}"            # TOKEN (последний сегмент пути)
+# СТАБИЛЬНЫЙ хост нода→мастер API (EDGE_MASTER_ADDR) — publish.sh подставляет @MASTER_API_HOST@.
+# Задан → enroll/templates/notify идут на него (а не на host тарбола). Не подставлен (старый
+# publish.sh оставил литерал) / пуст → host из BASE_URL (обратная совместимость).
+_master_api_host="@MASTER_API_HOST@"
+case "$_master_api_host" in @MASTER_API_HOST@|"") _api_host="$_relay_host";; *) _api_host="$_master_api_host";; esac
+if [ -n "$_api_host" ] && [ -n "$_relay_token" ] && [ "$_relay_token" != "$BASE_URL" ]; then
+    export NOTIFY_RELAY_URL="${_relay_proto}://${_api_host}/api/node-notify"
+    export NOTIFY_RELAY_TOKEN="$_relay_token"
+    log "Нода→мастер API: ${_relay_proto}://${_api_host} (токен ${_relay_token:0:8}…)"
+fi
+
+log "Ставлю curl/tar/ca-certificates"
+apt-get update -qq
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl tar ca-certificates
+
+# ── Пароль токена (если задан на мастере) ───────────────────────────────────
+# Мастер гейтит поднятие ноды паролем токена. Спрашиваем пароль (или берём из
+# env NODE_TOKEN_PASSWORD для автоматизации), получаем тикет и экспортируем его —
+# enroll-вызовы (deploy.sh → lib/enroll.sh) шлют его заголовком X-Token-Ticket.
+# Токен без пароля / старый мастер / недоступность → продолжаем (SKIP), enroll сам
+# откажет (403 token_locked), если пароль всё же задан.
+if [ -n "${_api_host:-}" ] && [ -n "${_relay_token:-}" ]; then
+    # token-auth — на тот же стабильный хост, что enroll/templates (_api_host=EDGE_MASTER_ADDR,
+    # фолбэк host из BASE_URL). Тикет HMAC-подписан ADMIN_SECRET → валиден на любом домене мастера.
+    TOKEN_AUTH_URL="${_relay_proto}://${_api_host}/api/node/token-auth"
+    TA_BODY="$(mktemp)"
+    _ta_res="$(token_auth_try "$TOKEN_AUTH_URL" "$_relay_token" "${NODE_TOKEN_PASSWORD:-}" "$TA_BODY")"
+    case "$_ta_res" in
+        OK*)  NODE_TOKEN_TICKET="${_ta_res#OK }"
+              [ -n "$NODE_TOKEN_TICKET" ] && { export NODE_TOKEN_TICKET; log "Токен подтверждён паролем."; } ;;
+        NEED) warn "Токен защищён паролем — введите пароль токена."
+              _ta_ok=0
+              for _ta_i in 1 2 3; do
+                  if [ -n "${NODE_TOKEN_PASSWORD:-}" ]; then
+                      _ta_pw="$NODE_TOKEN_PASSWORD"
+                  elif [ -e /dev/tty ]; then
+                      printf 'Пароль токена: ' >/dev/tty; read -rs _ta_pw </dev/tty; echo >/dev/tty
+                  else
+                      err "Нужен пароль токена, но нет терминала. Передай NODE_TOKEN_PASSWORD=…"; exit 1
+                  fi
+                  _ta_r2="$(token_auth_try "$TOKEN_AUTH_URL" "$_relay_token" "$_ta_pw" "$TA_BODY")"
+                  case "$_ta_r2" in
+                      OK*) NODE_TOKEN_TICKET="${_ta_r2#OK }"; export NODE_TOKEN_TICKET
+                           _ta_ok=1; log "Пароль принят."; break ;;
+                      BAD) warn "Неверный пароль токена." ;;
+                      *)   warn "Мастер недоступен для проверки пароля."; break ;;
+                  esac
+                  [ -n "${NODE_TOKEN_PASSWORD:-}" ] && break   # из env не зацикливаемся
+              done
+              [ "$_ta_ok" = 1 ] || { err "Пароль токена не подтверждён — прерываю поднятие ноды."; exit 1; } ;;
+        *) : ;;   # SKIP
+    esac
+    rm -f "$TA_BODY"
+fi
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+# ── Backend forced-command ключ (авто-SSH мастера к ноде) ───────────────────
+# Если BACKEND_NODE_PUBKEY не задан (ГОЛЫЙ one-liner — в отличие от node-cmd.sh,
+# который его инжектит) — тянем ПУБЛИЧНЫЙ ключ с мастера и экспортируем, чтобы
+# deploy.sh в конце поставил его (install-backend-key.sh) и бэкенд сразу ходил на
+# ноду по SSH. Без этого нода поднималась БЕЗ backend-SSH (Bug #4: мастер не мог
+# управлять новой нодой — PermissionDenied). Ключ ПУБЛИЧНЫЙ → по HTTPS безопасно;
+# forced-command+no-pty делают его бесполезным без приватного ключа бэкенда.
+# Best-effort: мастер не отдал ключ (404/нет файла) → варнинг, установка идёт
+# дальше (ключ можно доставить позже вручную install-backend-key.sh).
+if [ -z "${BACKEND_NODE_PUBKEY:-}" ]; then
+    if curl -fsSL "$BASE_URL/backend_node_key.pub" -o "$TMP/backend_node_key.pub" 2>/dev/null \
+       && [ -s "$TMP/backend_node_key.pub" ]; then
+        export BACKEND_NODE_PUBKEY="$(cat "$TMP/backend_node_key.pub")"
+        log "backend-pubkey подтянут с мастера → нода будет управляться по SSH"
+    else
+        warn "backend-pubkey не отдан мастером — нода поднимется БЕЗ backend-SSH."
+        warn "  Управлять ею с мастера: опубликуй ключ (publish.sh на мастере) + на ноде"
+        warn "  bash $WORKDIR/deploy/install-backend-key.sh '<pubkey>', либо заводи через node-cmd.sh."
+    fi
+fi
+
+log "Качаю appaz-vpn.tar.gz с мастера ($BASE_URL)"
+curl -fsSL "$BASE_URL/appaz-vpn.tar.gz"        -o "$TMP/appaz-vpn.tar.gz"
+curl -fsSL "$BASE_URL/appaz-vpn.tar.gz.sha256" -o "$TMP/appaz-vpn.tar.gz.sha256"
+
+log "Проверяю SHA256 тарбола"
+EXP="$(tr -d '[:space:]' < "$TMP/appaz-vpn.tar.gz.sha256")"
+ACT="$(sha256sum "$TMP/appaz-vpn.tar.gz" | awk '{print $1}')"
+if [ "$EXP" != "$ACT" ]; then
+    err "SHA256 тарбола не совпал (ожидался $EXP, получен $ACT). Прерываю."
+    exit 1
+fi
+log "✓ Тарбол целый: ${ACT:0:16}..."
+
+log "Распаковываю в $WORKDIR"
+rm -rf "$WORKDIR"
+mkdir -p "$(dirname "$WORKDIR")"
+tar xzf "$TMP/appaz-vpn.tar.gz" -C "$(dirname "$WORKDIR")"   # внутри архива префикс appaz-vpn/
+[ -f "$WORKDIR/deploy/deploy.sh" ] || { err "В тарболе нет deploy/deploy.sh — публикация битая?"; exit 1; }
+cd "$WORKDIR"
+
+# Второй слой контроля целостности: self-check deploy.sh (как и в git-пути)
+log "Проверяю SHA256 deploy.sh"
+EXP2="$(tr -d '[:space:]' < deploy/deploy.sh.sha256)"
+ACT2="$(sha256sum deploy/deploy.sh | awk '{print $1}')"
+[ "$EXP2" = "$ACT2" ] || { err "SHA256 deploy.sh не совпал — не запускаю"; exit 1; }
+
+rm -rf "$TMP"; trap - EXIT   # тарбол больше не нужен, всё в $WORKDIR
+
+# Запуск в tmux — начальная настройка (init-server.sh) может сменить порт SSH /
+# отключить пароль и оборвать сессию; tmux даст переподключиться и продолжить.
+# init-server.sh спросит про начальную настройку, потом (или на "n" сразу)
+# передаст управление deploy.sh.
+log "Запуск установщика"
+chmod +x deploy/deploy.sh deploy/init-server.sh 2>/dev/null || true
+SESSION="appaz-deploy"
+# Кириллица в вопросах: включаем UTF-8 локаль ДО старта tmux (C.UTF-8 встроена,
+# ставить не надо). Экспортируется → init-server.sh и deploy.sh её наследуют.
+case "${LANG:-}" in *[Uu][Tt][Ff]*) : ;; *) export LANG=C.UTF-8 LC_ALL=C.UTF-8 ;; esac
+if [ -e /dev/tty ] && [ -t 1 ]; then
+    command -v tmux >/dev/null 2>&1 || { DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tmux </dev/null >/dev/null 2>&1 || true; }
+    if command -v tmux >/dev/null 2>&1 && [ -z "${TMUX:-}" ]; then
+        # Отделённая сессия создаётся надёжно из curl|bash (терминал ей не нужен),
+        # затем подключаемся. Не выйдет авто-подключение — установка всё равно уже
+        # идёт в сессии, подключишься сам: tmux attach -t appaz-deploy.
+        # -u форсит UTF-8 в tmux (иначе кириллица в вопросах ломается).
+        tmux -u new-session -d -s "$SESSION" "bash '$WORKDIR/deploy/init-server.sh'; bash '$WORKDIR/deploy/hold-session.sh'" 2>/dev/null || true
+        if tmux has-session -t "$SESSION" 2>/dev/null; then
+            log "Установка идёт в tmux '$SESSION' — переживёт обрыв SSH."
+            log "Если терминал не переключится сам — подключись: tmux -u attach -t $SESSION"
+            tmux -u attach -t "$SESSION" </dev/tty 2>/dev/null \
+                || warn "Авто-подключение не удалось — выполни вручную: tmux -u attach -t $SESSION"
+            exit 0
+        fi
+        warn "tmux не запустился — продолжаю без него (сессия не переживёт обрыв SSH)."
+    fi
+    exec bash deploy/init-server.sh </dev/tty
+else
+    warn "Нет управляющего терминала — интерактив недоступен. Для авто-режима используй --auto + env."
+    exec bash deploy/init-server.sh "$@"
+fi

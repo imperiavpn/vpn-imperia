@@ -1,0 +1,9 @@
+- name: daemon-reload
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: restart sihaworker instances
+  ansible.builtin.systemd:
+    name: "sihaworker@{{ item }}"
+    state: restarted
+  loop: "{{ range(1, arq_worker_instances + 1) | list }}"

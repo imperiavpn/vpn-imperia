@@ -1,0 +1,14 @@
+# sihabot.service.example — ШАБЛОН, см. sihaweb.service.example.
+# bot.py переехал в bot/bot.py; запускается как модуль пакета.
+
+[Service]
+# User/Group не указаны: сейчас юнит работает от root
+# (см. sihaweb.service.example — план перехода на dedicated user siha).
+WorkingDirectory=/opt/vpn_billing/backend
+
+# СТАРОЕ:
+# ExecStart=/opt/vpn_billing/backend/venv/bin/python /opt/vpn_billing/backend/bot.py
+# НОВОЕ:
+ExecStart=/opt/vpn_billing/backend/venv/bin/python -m bot.bot
+
+# LoadCredentialEncrypted=... — сверить с текущим прод-юнитом, не менять.

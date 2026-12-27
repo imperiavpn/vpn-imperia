@@ -1,0 +1,10 @@
+# SihaVPN inventory
+# По умолчанию деплой на localhost (тот же VDS, где приложение).
+# Если в будущем появится standby Postgres VDS или watcher VPS — добавим
+# отдельные группы.
+
+all:
+  hosts:
+    localhost:
+      ansible_connection: local
+      ansible_python_interpreter: /usr/bin/python3

@@ -1,0 +1,2 @@
+# Дефолты для роли arq_worker.
+# arq_worker_instances берётся из group_vars/all.yml (по умолчанию 2).

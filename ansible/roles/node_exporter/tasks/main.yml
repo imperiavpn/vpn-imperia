@@ -1,0 +1,56 @@
+---
+# Роль node_exporter: системные метрики (CPU, RAM, disk, network, FS, и т.д.)
+# для Prometheus / VictoriaMetrics. Подаёт OS-метрики которые приложение
+# само не знает.
+#
+# Sprint 1.D.2: устанавливает Ubuntu-пакет prometheus-node-exporter,
+# биндит на 127.0.0.1:9100 (только для локального scrape от VictoriaMetrics
+# в Sprint 1.D.3). Никакой авторизации — на loopback не нужна.
+
+- name: Установить prometheus-node-exporter (apt)
+  ansible.builtin.apt:
+    name: prometheus-node-exporter
+    state: present
+  notify: restart node_exporter
+  tags: [node_exporter, install]
+
+- name: Сконфигурировать /etc/default/prometheus-node-exporter
+  ansible.builtin.template:
+    src: prometheus-node-exporter.j2
+    dest: /etc/default/prometheus-node-exporter
+    owner: root
+    group: root
+    mode: '0644'
+  notify: restart node_exporter
+  tags: [node_exporter, config]
+
+- name: Применить накопленные изменения (flush handlers до verify)
+  ansible.builtin.meta: flush_handlers
+  tags: [node_exporter, service]
+
+- name: Включить и запустить prometheus-node-exporter
+  ansible.builtin.systemd:
+    name: prometheus-node-exporter
+    enabled: true
+    state: started
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [node_exporter, service]
+
+- name: Проверить что node_exporter слушает порт
+  ansible.builtin.wait_for:
+    host: "{{ node_exporter_bind }}"
+    port: "{{ node_exporter_port }}"
+    timeout: 5
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [node_exporter, verify]
+
+- name: Проверить что /metrics отвечает
+  ansible.builtin.uri:
+    url: "http://{{ node_exporter_bind }}:{{ node_exporter_port }}/metrics"
+    method: GET
+    status_code: [200]
+    return_content: false
+  changed_when: false
+  check_mode: false
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [node_exporter, verify]

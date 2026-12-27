@@ -1,0 +1,7 @@
+# Дефолты для роли common.
+# Переопределяются в group_vars/all.yml если нужно глобально.
+
+common_timezone: Europe/Moscow
+
+# Гарантировать, что проектная директория существует и принадлежит project_user.
+common_ensure_project_dir: true

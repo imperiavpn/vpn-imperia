@@ -1,0 +1,55 @@
+# SihaVPN overrides для Redis.
+# Генерируется Ansible-ролью redis, не редактировать вручную.
+# Подключается из основного /etc/redis/redis.conf через include.
+#
+# ВАЖНО: Redis 7 парсит каждую строку с учётом кавычек и апострофов
+# даже после символа решётки. Инлайн-комментарии и спецсимволы в
+# комментариях ломают парсер с ошибкой Unbalanced quotes. Поэтому здесь:
+#   - комментарии только на отдельных строках,
+#   - без апострофов и парных кавычек в тексте.
+
+# ─────────── Network ───────────
+bind {{ redis_bind }}
+port {{ redis_port }}
+protected-mode yes
+
+# ─────────── Memory ───────────
+maxmemory {{ redis_maxmemory }}
+maxmemory-policy {{ redis_maxmemory_policy }}
+
+# ─────────── RDB snapshots ───────────
+# Сохраняем dump.rdb при достижении одного из условий.
+# RDB для быстрого старта, AOF для durability (см. ниже).
+{% for s in redis_rdb_save_intervals %}
+save {{ s.seconds }} {{ s.changes }}
+{% endfor %}
+# Не валим прод при ошибке snapshot.
+stop-writes-on-bgsave-error no
+rdbcompression yes
+rdbchecksum yes
+dbfilename dump.rdb
+
+# ─────────── AOF (Append-Only File) ───────────
+{% if redis_aof_enabled %}
+appendonly yes
+appendfilename "appendonly.aof"
+appendfsync {{ redis_aof_fsync }}
+# При rewrite не блокируем запись.
+no-appendfsync-on-rewrite no
+auto-aof-rewrite-percentage 100
+auto-aof-rewrite-min-size 64mb
+{% else %}
+appendonly no
+{% endif %}
+
+# ─────────── Логирование ───────────
+loglevel notice
+syslog-enabled yes
+syslog-ident redis
+
+# ─────────── Безопасность ───────────
+# Опасные команды отключаем. Внутри loopback это перестраховка,
+# но дешёвая.
+rename-command FLUSHALL ""
+rename-command FLUSHDB ""
+rename-command CONFIG ""

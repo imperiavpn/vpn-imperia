@@ -1,0 +1,22 @@
+{
+  "_comment": "РФ-direct ЛИТЕРАЛЫ ТОЛЬКО для DESKTOP-vanilla (v2raytun Windows/macOS/Linux на sing-box ≥1.12, где geoip:ru/geosite НЕ работают). Дописываются к DirectSites/DirectIp поверх routing.json ПОСЛЕ вырезания гео. Мобильным (android/ios) и форкам (HAPP/INCY) НЕ отдаётся — у них geoip:ru компактно. Правится в Админка → Файлы → ru_direct.json (hot-reload, без рестарта). Реальный файл в git НЕ коммитить (в .gitignore); здесь только короткий пример формата — вставь свой полный список через админку. Поддерживаются xray-матчеры доменов: domain: (и все поддомены), full: (точное), regexp: (регекс), keyword: (подстрока). IP — CIDR v4/v6. Гейт: SUB_DESKTOP_RU_DIRECT (business_settings, деф. True). ⚠️ После заливки списка — проверь v2raytun на Windows: regexp/keyword в DNS-правилах sing-box обычно ок (это НЕ geosite-база), но если упадёт — убери regexp/keyword, оставь domain:/full:.",
+  "DirectSites": [
+    "domain:yandex.net",
+    "domain:yastatic.net",
+    "domain:yandexcloud.net",
+    "domain:vk-cdn.net",
+    "domain:mycdn.me",
+    "domain:userapi.com",
+    "full:st-ok.cdn-vk.ru",
+    "regexp:^(.+\\.)?vk\\.(com|ru)$",
+    "keyword:ozon"
+  ],
+  "DirectIp": [
+    "5.45.192.0/18",
+    "77.88.0.0/18",
+    "95.108.128.0/17",
+    "178.154.128.0/18",
+    "213.180.192.0/19",
+    "2a02:6b8::/29"
+  ]
+}

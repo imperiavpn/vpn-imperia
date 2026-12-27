@@ -1,0 +1,3 @@
+# Аргументы для prometheus-redis-exporter. Управляется Ansible-ролью.
+# Redis на loopback :6379 — без пароля.
+ARGS="--redis.addr=redis://127.0.0.1:6379 --web.listen-address={{ redis_exporter_bind }}:{{ redis_exporter_port }}"

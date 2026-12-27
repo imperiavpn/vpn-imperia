@@ -1,0 +1,30 @@
+{# Шаблон Telegram-сообщений для всех алертов. Чистый Go-template.       #}
+{# Ansible (Jinja2) тут НИЧЕГО не подставляет — всё через Alertmanager.   #}
+{% raw -%}
+{{ define "telegram.sihavpn" -}}
+{{ if eq .Status "firing" -}}
+{{ if eq .CommonLabels.severity "critical" }}🔴{{ else if eq .CommonLabels.severity "warning" }}🟡{{ else }}🔵{{ end }} <b>{{ .CommonLabels.alertname }}</b>
+{{- else -}}
+🟢 <b>RESOLVED:</b> {{ .CommonLabels.alertname }}
+{{- end }}
+
+<b>Severity:</b> {{ .CommonLabels.severity | toUpper }}
+{{- with .CommonLabels.service }}
+<b>Service:</b> {{ . }}
+{{- end }}
+{{- with .CommonLabels.instance }}
+<b>Instance:</b> <code>{{ . }}</code>
+{{- end }}
+
+{{ range .Alerts -}}
+{{- if .Annotations.summary }}<b>Summary:</b> {{ .Annotations.summary }}
+{{ end -}}
+{{- if .Annotations.description }}<b>Описание:</b> {{ .Annotations.description }}
+{{ end -}}
+{{- if .Annotations.value }}<b>Значение:</b> <code>{{ .Annotations.value }}</code>
+{{ end -}}
+{{- if .GeneratorURL }}<a href="{{ .GeneratorURL }}">Grafana →</a>
+{{ end -}}
+{{- end }}
+{{- end }}
+{%- endraw %}

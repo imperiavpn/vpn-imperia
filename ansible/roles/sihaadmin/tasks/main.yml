@@ -1,0 +1,50 @@
+---
+# Роль sihaadmin: отдельный uvicorn для админки на 127.0.0.1:8001.
+#
+# Sprint 1.A.5a: устанавливает и запускает сервис. Nginx ещё НЕ знает про
+# :8001, юзеры всё ещё хитят /admin через sihaweb. Это намеренно —
+# даёт возможность протестировать sihaadmin локально (curl 127.0.0.1:8001)
+# перед переключением трафика в Sprint 1.A.5b.
+
+- name: Создать systemd-юнит sihaadmin.service
+  ansible.builtin.template:
+    src: sihaadmin.service.j2
+    dest: /etc/systemd/system/sihaadmin.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - daemon-reload
+    - restart sihaadmin
+  tags: [sihaadmin, service]
+
+- name: Применить накопленные изменения (flush handlers до enable/start)
+  ansible.builtin.meta: flush_handlers
+  tags: [sihaadmin, service]
+
+- name: Включить и запустить sihaadmin
+  ansible.builtin.systemd:
+    name: sihaadmin
+    enabled: true
+    state: started
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [sihaadmin, service]
+
+- name: Проверить что sihaadmin слушает порт
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ sihaadmin_port }}"
+    timeout: 10
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [sihaadmin, verify]
+
+- name: Проверить что /admin/login отвечает
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ sihaadmin_port }}/admin/login"
+    method: GET
+    status_code: [200]
+    return_content: false
+  changed_when: false
+  check_mode: false
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [sihaadmin, verify]

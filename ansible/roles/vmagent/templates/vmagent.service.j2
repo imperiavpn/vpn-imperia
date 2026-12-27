@@ -1,0 +1,37 @@
+[Unit]
+Description=vmagent (scrapes /metrics → пишет в victoria-metrics)
+After=network.target victoria-metrics.service
+Wants=victoria-metrics.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User={{ vmagent_user }}
+Group={{ vmagent_user }}
+# Reload скрейп-конфига без рестарта: SIGHUP
+ExecStart=/usr/local/bin/vmagent-prod \
+  -promscrape.config={{ vmagent_config_path }} \
+  -promscrape.config.strictParse=true \
+  -remoteWrite.url=http://{{ vm_bind }}:{{ vm_port }}/api/v1/write \
+  -remoteWrite.tmpDataPath={{ vmagent_data_dir }} \
+  -remoteWrite.maxDiskUsagePerURL={{ vmagent_max_disk_per_url }} \
+  -httpListenAddr={{ vmagent_bind }}:{{ vmagent_port }} \
+  -loggerFormat=json \
+  -loggerLevel=INFO
+
+ExecReload=/bin/kill -HUP $MAINPID
+TimeoutStopSec=15
+Restart=always
+RestartSec=5
+
+# systemd hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths={{ vmagent_data_dir }}
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

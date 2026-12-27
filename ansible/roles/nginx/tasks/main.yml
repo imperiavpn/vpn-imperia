@@ -1,0 +1,82 @@
+---
+# Роль nginx: drop-in конфиг для контроля доступа к /admin/ и /grafana/.
+#
+# Sprint 1.D.4: создаёт geo-блок с 3-tier маппингом IP→доступ и snippet
+# для location-блоков. Сам nginx и TLS-сертификаты не трогает (user уже
+# их настроил вручную) — только добавляет два include-файла.
+#
+# После применения роли user должен один раз вручную поправить
+# /etc/nginx/sites-available/sihavpn.site чтобы:
+#   1) include snippets/sihavpn-deny-untrusted.conf в /admin/ и /grafana/
+#   2) добавить proxy_set_header X-Admin-Tier $sihavpn_access_tier в /admin/
+# (см. инструкцию в README роли)
+
+- name: FAIL если в .env нет ни ADMIN_WHITELIST_IPS, ни ADMIN_WHITELIST_SUBNET
+  ansible.builtin.fail:
+    msg: |
+      В {{ project_dir }}/.env должны быть заданы ADMIN_WHITELIST_IPS и/или
+      ADMIN_WHITELIST_SUBNET. Иначе geo-блок откажет ВСЕМ (default tier=0 → 444)
+      и вы потеряете доступ к /admin и /grafana.
+  when:
+    - (env_admin_whitelist_ips | default([])) | length == 0
+    - (env_admin_whitelist_subnet | default('')) | length == 0
+  tags: [nginx, config]
+
+- name: Проверить что nginx установлен
+  ansible.builtin.command: nginx -v
+  changed_when: false
+  register: nginx_version
+  tags: [nginx, verify]
+
+- name: Создать /etc/nginx/snippets если нет
+  ansible.builtin.file:
+    path: /etc/nginx/snippets
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  tags: [nginx, install]
+
+- name: Создать пустой include для динамических разблокировок IP (Telegram /unlock)
+  # Файл пишет бэкенд (stores/admin_unlock). Он ДОЛЖЕН существовать ДО geo-блока с
+  # include, иначе nginx -t падает. force=no → не затираем наработанное бэкендом.
+  ansible.builtin.copy:
+    dest: "{{ admin_unlock_inc_path | default('/etc/nginx/conf.d/admin-dynamic-allow.inc') }}"
+    content: "# динамические разблокировки IP админки (Telegram /unlock) — пишет бэкенд\n"
+    force: false
+    owner: root
+    group: root
+    mode: '0644'
+  tags: [nginx, config]
+
+- name: Положить geo-блок в /etc/nginx/conf.d/sihavpn-access.conf
+  # conf.d/*.conf автоматически инклюдится в http {} главного nginx.conf.
+  # Per-file validate не делаем — geo-блок не валиден сам по себе (нужен
+  # http-контекст). Полная валидация конфига — финальный nginx -t ниже.
+  ansible.builtin.template:
+    src: sihavpn-access.conf.j2
+    dest: /etc/nginx/conf.d/sihavpn-access.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify: nginx reload
+  tags: [nginx, config]
+
+- name: Положить deny-snippet в /etc/nginx/snippets/sihavpn-deny-untrusted.conf
+  ansible.builtin.template:
+    src: sihavpn-deny-untrusted.conf.j2
+    dest: /etc/nginx/snippets/sihavpn-deny-untrusted.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify: nginx reload
+  tags: [nginx, config]
+
+- name: Применить накопленные изменения (flush handlers до verify)
+  ansible.builtin.meta: flush_handlers
+  tags: [nginx, service]
+
+- name: Проверить что nginx healthy после reload
+  ansible.builtin.command: nginx -t
+  changed_when: false
+  tags: [nginx, verify]

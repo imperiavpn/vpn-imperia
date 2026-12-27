@@ -1,0 +1,16 @@
+# Порядок важен: restart (с daemon_reload) бежит ПЕРВЫМ если оба
+# notified — чтобы reload не пытался SIGHUP'ить не-загруженный unit.
+- name: restart vmalert
+  ansible.builtin.systemd:
+    name: vmalert
+    state: restarted
+    daemon_reload: true
+
+- name: reload vmalert
+  # systemctl reload вызывает ExecReload из unit (kill -HUP $MAINPID).
+  # При запросе reload на остановленный/незагруженный сервис systemd падает,
+  # поэтому ensure-started перед reload.
+  ansible.builtin.systemd:
+    name: vmalert
+    state: reloaded
+    daemon_reload: true

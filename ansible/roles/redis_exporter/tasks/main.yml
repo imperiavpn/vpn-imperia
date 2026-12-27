@@ -1,0 +1,59 @@
+---
+# Роль redis_exporter: метрики Redis (commands/sec, memory, keys count,
+# eviction count, AOF/RDB status, и т.д.) для Prometheus / VictoriaMetrics.
+#
+# Sprint 1.D.2: ставит Ubuntu-пакет prometheus-redis-exporter, биндит
+# на 127.0.0.1:9121. Redis на loopback без пароля, exporter без auth — OK
+# для внутренней инфры VDS.
+
+- name: Установить prometheus-redis-exporter (apt)
+  ansible.builtin.apt:
+    name: prometheus-redis-exporter
+    state: present
+  notify: restart redis_exporter
+  tags: [redis_exporter, install]
+
+- name: Сконфигурировать /etc/default/prometheus-redis-exporter
+  ansible.builtin.template:
+    src: prometheus-redis-exporter.j2
+    dest: /etc/default/prometheus-redis-exporter
+    owner: root
+    group: root
+    mode: '0644'
+  notify: restart redis_exporter
+  tags: [redis_exporter, config]
+
+- name: Применить накопленные изменения (flush handlers до verify)
+  ansible.builtin.meta: flush_handlers
+  tags: [redis_exporter, service]
+
+- name: Включить и запустить prometheus-redis-exporter
+  ansible.builtin.systemd:
+    name: prometheus-redis-exporter
+    enabled: true
+    state: started
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [redis_exporter, service]
+
+- name: Проверить что redis_exporter слушает порт
+  ansible.builtin.wait_for:
+    host: "{{ redis_exporter_bind }}"
+    port: "{{ redis_exporter_port }}"
+    timeout: 5
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [redis_exporter, verify]
+
+- name: Проверить что /metrics отвечает + видит Redis
+  ansible.builtin.uri:
+    url: "http://{{ redis_exporter_bind }}:{{ redis_exporter_port }}/metrics"
+    method: GET
+    status_code: [200]
+    return_content: true
+  changed_when: false
+  check_mode: false
+  register: redis_exp_metrics
+  failed_when:
+    - not ansible_check_mode
+    - "'redis_up' not in (redis_exp_metrics.content | default(''))"
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [redis_exporter, verify]

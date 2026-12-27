@@ -1,0 +1,216 @@
+---
+# Роль alertmanager: Telegram-уведомления о метриках.
+#
+# Sprint 1.D.5: ставит prometheus/alertmanager (один бинарник из GitHub
+# releases), конфиг с тремя маршрутами под форум-топики CRIT/WARN/INFO.
+#
+# BOT_TOKEN читается из .env проекта (тот же что у sihabot — переиспользуем),
+# складывается в /etc/alertmanager/bot-token (chmod 600 owned alertmanager).
+# Alertmanager поддерживает `bot_token_file` с v0.26+, в конфиге secret НЕ светится.
+
+- name: Создать системного юзера alertmanager
+  ansible.builtin.user:
+    name: "{{ alertmanager_user }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: "{{ alertmanager_data_dir }}"
+    create_home: false
+  tags: [alertmanager, install]
+
+- name: Создать data-директорию alertmanager (silences/nflog)
+  ansible.builtin.file:
+    path: "{{ alertmanager_data_dir }}"
+    state: directory
+    owner: "{{ alertmanager_user }}"
+    group: "{{ alertmanager_user }}"
+    mode: '0750'
+  tags: [alertmanager, install]
+
+- name: Создать /etc/alertmanager
+  ansible.builtin.file:
+    path: /etc/alertmanager
+    state: directory
+    owner: root
+    group: "{{ alertmanager_user }}"
+    mode: '0750'
+  tags: [alertmanager, install]
+
+- name: Создать /etc/alertmanager/templates
+  ansible.builtin.file:
+    path: "{{ alertmanager_templates_dir }}"
+    state: directory
+    owner: root
+    group: "{{ alertmanager_user }}"
+    mode: '0750'
+  tags: [alertmanager, install]
+
+- name: Проверить установленную версию alertmanager
+  ansible.builtin.shell: |
+    if [ -x /usr/local/bin/alertmanager ]; then
+      /usr/local/bin/alertmanager --version 2>&1 | head -1
+    else
+      echo "not_installed"
+    fi
+  args:
+    executable: /bin/bash
+  register: am_installed_version
+  changed_when: false
+  check_mode: false
+  tags: [alertmanager, install]
+
+# Приоритет: явный alertmanager_download_proxy → PROXY_URL из .env (env_proxy_url
+# заполнен common role) → пусто (direct).
+- name: Зафиксировать effective proxy
+  ansible.builtin.set_fact:
+    am_effective_proxy: "{{ alertmanager_download_proxy if alertmanager_download_proxy else (env_proxy_url | default('')) }}"
+  no_log: true
+  tags: [alertmanager, install]
+
+- name: Скачать alertmanager tarball
+  ansible.builtin.shell: |
+    set -e
+    UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
+    PROXY_ARG=""
+    [ -n "{{ am_effective_proxy }}" ] && PROXY_ARG="-x {{ am_effective_proxy }}"
+    URL="https://github.com/prometheus/alertmanager/releases/download/v{{ alertmanager_version }}/alertmanager-{{ alertmanager_version }}.linux-amd64.tar.gz"
+    curl -fsSL $PROXY_ARG -A "$UA" "$URL" -o "/tmp/alertmanager-{{ alertmanager_version }}.tar.gz"
+  args:
+    executable: /bin/bash
+    creates: "/tmp/alertmanager-{{ alertmanager_version }}.tar.gz"
+  when: alertmanager_version not in am_installed_version.stdout
+  no_log: true
+  tags: [alertmanager, install]
+
+- name: Распаковать alertmanager во временный путь
+  ansible.builtin.unarchive:
+    src: "/tmp/alertmanager-{{ alertmanager_version }}.tar.gz"
+    dest: /tmp/
+    remote_src: true
+    creates: "/tmp/alertmanager-{{ alertmanager_version }}.linux-amd64/alertmanager"
+  when: alertmanager_version not in am_installed_version.stdout
+  tags: [alertmanager, install]
+
+- name: Положить бинарь alertmanager в /usr/local/bin
+  ansible.builtin.copy:
+    src: "/tmp/alertmanager-{{ alertmanager_version }}.linux-amd64/alertmanager"
+    dest: /usr/local/bin/alertmanager
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0755'
+  when: alertmanager_version not in am_installed_version.stdout
+  notify: restart alertmanager
+  tags: [alertmanager, install]
+
+- name: Положить amtool (CLI для управления) в /usr/local/bin
+  ansible.builtin.copy:
+    src: "/tmp/alertmanager-{{ alertmanager_version }}.linux-amd64/amtool"
+    dest: /usr/local/bin/amtool
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0755'
+  when: alertmanager_version not in am_installed_version.stdout
+  tags: [alertmanager, install]
+
+- name: Удалить tarball и распакованную папку
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/tmp/alertmanager-{{ alertmanager_version }}.tar.gz"
+    - "/tmp/alertmanager-{{ alertmanager_version }}.linux-amd64"
+  tags: [alertmanager, install, cleanup]
+
+# ─────────── Валидация секретов (читаются common role через env_*) ───────────
+- name: FAIL если BOT_TOKEN не задан в .env
+  ansible.builtin.fail:
+    msg: "BOT_TOKEN не найден в {{ project_dir }}/.env. Без него Alertmanager не сможет слать в Telegram."
+  when: (env_bot_token | default('')) | length < 30
+  tags: [alertmanager, config]
+
+- name: FAIL если ALERTS_CHAT_ID не задан в .env
+  ansible.builtin.fail:
+    msg: |
+      ALERTS_CHAT_ID не найден в {{ project_dir }}/.env.
+      Добавьте 4 переменные:
+        ALERTS_CHAT_ID=-100xxxxxxx     # chat_id форума
+        ALERTS_TOPIC_CRIT=3            # topic_id для critical
+        ALERTS_TOPIC_WARN=12           # для warning
+        ALERTS_TOPIC_INFO=13           # для info
+  when: (env_alerts_chat_id | default('')) | length == 0
+  tags: [alertmanager, config]
+
+- name: Положить bot-token в /etc/alertmanager/bot-token
+  ansible.builtin.copy:
+    content: "{{ env_bot_token }}"
+    dest: "{{ alertmanager_bot_token_path }}"
+    owner: root
+    group: "{{ alertmanager_user }}"
+    mode: '0640'
+  no_log: true
+  notify: reload alertmanager
+  tags: [alertmanager, config]
+
+# ─────────── Конфиг и шаблоны ───────────
+- name: Положить шаблон сообщений Telegram
+  ansible.builtin.template:
+    src: telegram.tmpl.j2
+    dest: "{{ alertmanager_templates_dir }}/telegram.tmpl"
+    owner: root
+    group: "{{ alertmanager_user }}"
+    mode: '0640'
+  notify: reload alertmanager
+  tags: [alertmanager, config]
+
+- name: Положить alertmanager.yml
+  ansible.builtin.template:
+    src: alertmanager.yml.j2
+    dest: "{{ alertmanager_config_path }}"
+    owner: root
+    group: "{{ alertmanager_user }}"
+    mode: '0640'
+    validate: '/usr/local/bin/amtool check-config %s'
+  notify: reload alertmanager
+  tags: [alertmanager, config]
+
+- name: Положить systemd unit
+  ansible.builtin.template:
+    src: alertmanager.service.j2
+    dest: /etc/systemd/system/alertmanager.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify: restart alertmanager
+  tags: [alertmanager, config]
+
+- name: Применить накопленные изменения (flush handlers до verify)
+  ansible.builtin.meta: flush_handlers
+  tags: [alertmanager, service]
+
+- name: Включить и запустить alertmanager
+  ansible.builtin.systemd:
+    name: alertmanager
+    enabled: true
+    state: started
+    daemon_reload: true
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [alertmanager, service]
+
+- name: Проверить что alertmanager слушает порт
+  ansible.builtin.wait_for:
+    host: "{{ alertmanager_bind }}"
+    port: "{{ alertmanager_port }}"
+    timeout: 15
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [alertmanager, verify]
+
+- name: Проверить /-/healthy
+  ansible.builtin.uri:
+    url: "http://{{ alertmanager_bind }}:{{ alertmanager_port }}/-/healthy"
+    method: GET
+    status_code: [200]
+  changed_when: false
+  check_mode: false
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [alertmanager, verify]

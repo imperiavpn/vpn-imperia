@@ -1,0 +1,18 @@
+# sihapartner-convert.timer — дважды в день (08:00 и 20:00 локального МСК).
+# Конвертирует pending реф-заработок партнёров, отстоявший окно отката
+# (PARTNER_CONVERT_DELAY_DAYS), в USDT по курсу Rapira. Два прогона в сутки —
+# чтобы eligible-начисление подхватывалось максимум через ~12 ч, а не 24 ч.
+# Persistent — отработает пропущенный запуск после ребута. Jitter, чтобы не было
+# всплеска ровно в 08:00:00 / 20:00:00.
+
+[Unit]
+Description=SihaVPN partner earnings conversion (twice daily 08:00/20:00 local)
+Requires=sihapartner-convert.service
+
+[Timer]
+OnCalendar=*-*-* 08,20:00:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

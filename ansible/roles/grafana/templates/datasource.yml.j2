@@ -1,0 +1,19 @@
+# Grafana datasource provisioning — управляется Ansible.
+# Указываем VictoriaMetrics как Prometheus-совместимый datasource.
+
+apiVersion: 1
+
+datasources:
+  - name: VictoriaMetrics
+    type: prometheus
+    access: proxy
+    uid: victoriametrics
+    url: http://{{ vm_bind }}:{{ vm_port }}
+    isDefault: true
+    editable: false
+    jsonData:
+      # VictoriaMetrics: использовать /api/v1/query, не /api/v1/query_range для instant.
+      httpMethod: POST
+      manageAlerts: false
+      timeInterval: {{ vmagent_scrape_interval }}
+      # vmagent скрейп каждые 15s — интервал агрегаций должен быть >= scrape_interval.

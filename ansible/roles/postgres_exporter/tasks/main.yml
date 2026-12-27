@@ -1,0 +1,163 @@
+---
+# Роль postgres_exporter: метрики PostgreSQL (xacts/sec, connections,
+# slow queries, replication lag, tuple operations, locks, и т.д.) для
+# Prometheus / VictoriaMetrics.
+#
+# Sprint 1.D.2: ставит prometheus-postgres-exporter, создаёт dedicated
+# PG-роль sihavpn_exporter с built-in role pg_monitor (только SELECT
+# на статистические каталоги — никакого доступа к юзер-данным).
+#
+# ВАЖНО: имя роли НЕ должно начинаться с pg_ — этот префикс зарезервирован
+# Postgres'ом для системных ролей (CREATE ROLE pg_xxx → "role name is reserved").
+#
+# Пароль генерируется на первом запуске и хранится в
+# /etc/prometheus-postgres-exporter/.password (chmod 600 root:root).
+# Subsequent runs читают существующий пароль — идемпотентность сохраняется.
+
+- name: Установить prometheus-postgres-exporter (apt)
+  ansible.builtin.apt:
+    name: prometheus-postgres-exporter
+    state: present
+  notify: restart postgres_exporter
+  tags: [postgres_exporter, install]
+
+- name: Создать /etc/prometheus-postgres-exporter (для .password)
+  ansible.builtin.file:
+    path: /etc/prometheus-postgres-exporter
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  tags: [postgres_exporter, auth]
+
+- name: Сгенерировать пароль pg_exporter (только при первом запуске)
+  ansible.builtin.shell: |
+    python3 -c "import secrets; print(secrets.token_urlsafe(32))" \
+      > /etc/prometheus-postgres-exporter/.password
+    chmod 600 /etc/prometheus-postgres-exporter/.password
+    chown root:root /etc/prometheus-postgres-exporter/.password
+  args:
+    creates: /etc/prometheus-postgres-exporter/.password
+  tags: [postgres_exporter, auth]
+
+- name: Прочитать пароль pg_exporter
+  ansible.builtin.slurp:
+    src: /etc/prometheus-postgres-exporter/.password
+  register: pgexp_pwd_raw
+  no_log: true
+  tags: [postgres_exporter, auth]
+
+- name: Зафиксировать пароль как fact
+  ansible.builtin.set_fact:
+    pg_exporter_password: "{{ (pgexp_pwd_raw.content | b64decode) | trim }}"
+  no_log: true
+  tags: [postgres_exporter, auth]
+
+- name: Создать PG-роль {{ postgres_exporter_user }} с pg_monitor
+  # Важно: имя роли НЕ должно начинаться с pg_ — Postgres резервирует этот
+  # префикс ("role name is reserved"). no_log: true маскирует пароль в
+  # Ansible-логах. failed_when по rc гарантирует что мы упадём с видимой
+  # ошибкой если SQL отклонил CREATE ROLE.
+  ansible.builtin.shell: |
+    sudo -u postgres psql -tA -d postgres -v ON_ERROR_STOP=1 <<SQL
+    DO \$\$
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{{ postgres_exporter_user }}') THEN
+        CREATE ROLE {{ postgres_exporter_user }} WITH LOGIN PASSWORD '{{ pg_exporter_password }}';
+        GRANT pg_monitor TO {{ postgres_exporter_user }};
+      ELSE
+        ALTER ROLE {{ postgres_exporter_user }} WITH PASSWORD '{{ pg_exporter_password }}';
+      END IF;
+    END
+    \$\$;
+    SQL
+  args:
+    executable: /bin/bash
+  register: pgexp_role_result
+  changed_when: false
+  no_log: true
+  failed_when: pgexp_role_result.rc != 0
+  tags: [postgres_exporter, auth]
+
+# Если CREATE ROLE упал — показываем stderr БЕЗ значения пароля
+# (stderr содержит SQL текст с подставленным паролем, поэтому фильтруем).
+- name: Показать причину если роль не создалась
+  ansible.builtin.debug:
+    msg: >-
+      psql exited rc={{ pgexp_role_result.rc | default('?') }}.
+      Likely cause: проверьте имя роли (не должно начинаться с pg_),
+      доступен ли postgres через peer auth, существует ли pg_monitor.
+  when:
+    - pgexp_role_result is defined
+    - pgexp_role_result.rc | default(0) != 0
+  tags: [postgres_exporter, auth]
+
+# Очистка устаревшей роли pg_exporter_user, если она существовала на
+# предыдущих развертываниях (этот префикс зарезервирован postgres'ом и
+# был ошибочным; теперь postgres_exporter_user = sihavpn_exporter).
+- name: Удалить устаревшую роль pg_exporter_user (cleanup)
+  ansible.builtin.shell: |
+    sudo -u postgres psql -tA -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+    DO $do$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pg_exporter_user') THEN
+        REVOKE ALL ON ALL TABLES IN SCHEMA public FROM pg_exporter_user;
+        DROP ROLE pg_exporter_user;
+      END IF;
+    EXCEPTION WHEN insufficient_privilege OR invalid_name THEN
+      -- pg_* всё равно нельзя удалить ручкой если он системный; игнорируем
+      NULL;
+    END
+    $do$;
+    SQL
+  args:
+    executable: /bin/bash
+  changed_when: false
+  failed_when: false
+  tags: [postgres_exporter, auth, cleanup]
+
+- name: Сконфигурировать /etc/default/prometheus-postgres-exporter
+  ansible.builtin.template:
+    src: prometheus-postgres-exporter.j2
+    dest: /etc/default/prometheus-postgres-exporter
+    owner: root
+    group: root
+    mode: '0600'   # содержит DATA_SOURCE_NAME с паролем
+  notify: restart postgres_exporter
+  no_log: true
+  tags: [postgres_exporter, config]
+
+- name: Применить накопленные изменения (flush handlers до verify)
+  ansible.builtin.meta: flush_handlers
+  tags: [postgres_exporter, service]
+
+- name: Включить и запустить prometheus-postgres-exporter
+  ansible.builtin.systemd:
+    name: prometheus-postgres-exporter
+    enabled: true
+    state: started
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [postgres_exporter, service]
+
+- name: Проверить что postgres_exporter слушает порт
+  ansible.builtin.wait_for:
+    host: "{{ postgres_exporter_bind }}"
+    port: "{{ postgres_exporter_port }}"
+    timeout: 10
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [postgres_exporter, verify]
+
+- name: Проверить что /metrics отвечает + Postgres видим
+  ansible.builtin.uri:
+    url: "http://{{ postgres_exporter_bind }}:{{ postgres_exporter_port }}/metrics"
+    method: GET
+    status_code: [200]
+    return_content: true
+  changed_when: false
+  check_mode: false
+  register: pgexp_metrics
+  failed_when:
+    - not ansible_check_mode
+    - "'pg_up' not in (pgexp_metrics.content | default(''))"
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [postgres_exporter, verify]

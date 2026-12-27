@@ -1,0 +1,66 @@
+{
+  "annotations": {"list": [{"builtIn": 1, "datasource": {"type": "grafana", "uid": "-- Grafana --"}, "enable": true, "hide": true, "name": "Annotations & Alerts", "type": "dashboard"}]},
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 0,
+  "links": [],
+  "liveNow": false,
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Упавшие юниты (failed)",
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "gridPos": {"h": 6, "w": 6, "x": 0, "y": 0},
+      "options": {"colorMode": "background", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
+      "fieldConfig": {"defaults": {"mappings": [], "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}, "unit": "short"}, "overrides": []},
+      "targets": [{"datasource": {"type": "prometheus", "uid": "victoriametrics"}, "editorMode": "code", "expr": "count(node_systemd_unit_state{state=\"failed\"} == 1) or vector(0)", "instant": true, "legendFormat": "failed", "range": false, "refId": "A"}]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Всего под мониторингом (юнитов)",
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "gridPos": {"h": 6, "w": 6, "x": 6, "y": 0},
+      "options": {"colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
+      "fieldConfig": {"defaults": {"mappings": [], "thresholds": {"mode": "absolute", "steps": [{"color": "blue", "value": null}]}, "unit": "short"}, "overrides": []},
+      "targets": [{"datasource": {"type": "prometheus", "uid": "victoriametrics"}, "editorMode": "code", "expr": "count(count by (name) (node_systemd_unit_state))", "instant": true, "legendFormat": "units", "range": false, "refId": "A"}]
+    },
+    {
+      "id": 3,
+      "type": "table",
+      "title": "Состояние сервисов (siha* + инфра)",
+      "description": "Текущее состояние каждого systemd-юнита. active=работает, inactive=норма для one-shot таймеров между запусками, failed=проблема.",
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "gridPos": {"h": 14, "w": 12, "x": 12, "y": 0},
+      "options": {"showHeader": true, "cellHeight": "sm", "footer": {"show": false, "reducer": ["sum"], "fields": ""}, "sortBy": [{"displayName": "Состояние", "desc": true}]},
+      "fieldConfig": {"defaults": {"custom": {"align": "auto", "filterable": true}, "mappings": []}, "overrides": [{"matcher": {"id": "byName", "options": "Состояние"}, "properties": [{"id": "mappings", "value": [{"type": "value", "options": {"active": {"color": "green", "index": 0, "text": "active"}, "failed": {"color": "red", "index": 1, "text": "failed"}, "inactive": {"color": "text", "index": 2, "text": "inactive"}}}]}, {"id": "custom.cellOptions", "value": {"type": "color-text"}}]}]},
+      "targets": [{"datasource": {"type": "prometheus", "uid": "victoriametrics"}, "editorMode": "code", "expr": "node_systemd_unit_state{name=~\".+service\"} == 1", "format": "table", "instant": true, "range": false, "refId": "A"}],
+      "transformations": [{"id": "organize", "options": {"excludeByName": {"Time": true, "Value": true, "job": true, "instance": true, "exporter": true, "cluster": true, "replica": true, "__name__": true}, "renameByName": {"name": "Юнит", "state": "Состояние", "service": "Сервис"}}}]
+    },
+    {
+      "id": 4,
+      "type": "table",
+      "title": "Таймеры: сколько часов назад запускались",
+      "description": "Плановые задачи (ночной биллинг, очистка, уведомления, конвертация). Большое число = таймер давно не срабатывал; алерт SihaTimerNotFiring стреляет на >26ч.",
+      "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 6},
+      "options": {"showHeader": true, "cellHeight": "sm", "footer": {"show": false, "reducer": ["sum"], "fields": ""}, "sortBy": [{"displayName": "Часов назад", "desc": true}]},
+      "fieldConfig": {"defaults": {"custom": {"align": "auto", "filterable": true}, "mappings": [], "unit": "short", "decimals": 1, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 25}, {"color": "red", "value": 26}]}}, "overrides": [{"matcher": {"id": "byName", "options": "Часов назад"}, "properties": [{"id": "custom.cellOptions", "value": {"type": "color-text"}}]}]},
+      "targets": [{"datasource": {"type": "prometheus", "uid": "victoriametrics"}, "editorMode": "code", "expr": "(time() - (node_systemd_timer_last_trigger_seconds{name=~\"siha.*\"} > 0)) / 3600", "format": "table", "instant": true, "range": false, "refId": "A"}],
+      "transformations": [{"id": "organize", "options": {"excludeByName": {"Time": true, "job": true, "instance": true, "service": true, "exporter": true, "cluster": true, "replica": true, "__name__": true, "state": true}, "renameByName": {"name": "Таймер", "Value": "Часов назад"}}}]
+    }
+  ],
+  "refresh": "1m",
+  "schemaVersion": 39,
+  "style": "dark",
+  "tags": ["sihavpn", "systemd", "services"],
+  "templating": {"list": []},
+  "time": {"from": "now-6h", "to": "now"},
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "SihaVPN — Сервисы (systemd)",
+  "uid": "siha-services",
+  "version": 1,
+  "weekStart": ""
+}

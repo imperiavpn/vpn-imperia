@@ -1,0 +1,59 @@
+# SihaVPN pgBackRest config.
+# Генерируется Ansible-ролью pgbackrest. Файл создаётся ОДНОКРАТНО (force: no);
+# при изменении переменных в group_vars/all.yml содержимое НЕ перезапишется
+# чтобы не затереть secret key который юзер вписал руками.
+#
+# Если нужно обновить — удалите файл и запустите playbook снова, либо
+# отредактируйте файл напрямую.
+
+[global]
+# Локальная информация о backup'ах. S3 — основной репозиторий.
+log-path=/var/log/pgbackrest
+log-level-console=info
+log-level-file=detail
+
+# Параллелизм компрессии и заливки. Selectel S3 (ru-7) даёт ~45KB/s
+# на одиночный поток — нужно больше параллельности для archive-push.
+process-max=4
+
+# Asynchronous archive push: archive_command возвращается мгновенно
+# (кладёт WAL в spool-path), а фоновый archive-async-демон параллельно
+# загружает в S3. Это критично — без async при медленном S3 (наш кейс,
+# 6 минут на сегмент) WAL переполнит pg_wal/ за полчаса нагруженной БД.
+archive-async=y
+spool-path=/var/spool/pgbackrest
+
+# Лимит spool-очереди. Если S3 окончательно умер и очередь растёт —
+# Postgres начнёт получать ошибки archive_command (что лучше чем
+# тихий рост диска и его 100% fill).
+archive-push-queue-max=1GB
+
+# Сжатие — экономия в S3 + быстрее заливка.
+compress-type=lz4
+compress-level=3
+
+# Retention. Удаляем full-backup'ы старше N. WAL чистится автоматически
+# по тому же горизонту.
+repo1-retention-full={{ pgbackrest_retention_full }}
+
+# S3-репозиторий. Endpoint/bucket/region/access-key читаются из .env проекта.
+# Меняете провайдера (Selectel → AWS / Backblaze / своё S3) — меняете 4 переменные
+# в .env, не код. Поддержка path-style URLs нужна для Selectel и большинства
+# S3-совместимых хранилищ; AWS поддерживает оба, virtual-hosted работает тоже.
+repo1-type=s3
+repo1-path=/pgbackrest-{{ pgbackrest_stanza }}
+repo1-s3-endpoint={{ env_s3_endpoint }}
+repo1-s3-bucket={{ env_s3_bucket }}
+repo1-s3-region={{ env_s3_region }}
+repo1-s3-key={{ env_s3_access_key }}
+repo1-s3-key-secret={{ env_s3_secret_key }}
+repo1-s3-uri-style=path
+# HTTPS обязательно.
+repo1-storage-verify-tls=y
+
+# ── Stanza: одна на проект ─────────────────────────────────────────
+[{{ pgbackrest_stanza }}]
+pg1-path=/var/lib/postgresql/{{ pg_version }}/main
+pg1-port=5432
+pg1-user=postgres
+pg1-database=postgres

@@ -1,0 +1,167 @@
+---
+# Роль vmagent: лёгкий scraper, читает /metrics с loopback-таргетов и
+# пишет в victoria-metrics через /api/v1/write.
+#
+# Sprint 1.D.3: ставится тем же релизом что и VictoriaMetrics (vmutils
+# tarball). Конфиг scrape.yml шаблонится из переменных group_vars/all.yml.
+# Reload без рестарта: systemctl reload vmagent.
+#
+# Почему vmagent а не встроенный scrape в VictoriaMetrics:
+#   • Чёткое разделение ответственности (storage vs ingestion)
+#   • Persist-queue на диск если VM upgrade/рестарт — данные не теряются
+#   • Easier scaling: можно добавить vmagent на VPN-узлах (Sprint 4.D)
+#   • SIGHUP-reload скрейп-конфига без рестарта storage
+
+- name: Создать системного юзера vmagent
+  ansible.builtin.user:
+    name: "{{ vmagent_user }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: "{{ vmagent_data_dir }}"
+    create_home: false
+  tags: [vmagent, install]
+
+- name: Создать data-директорию vmagent (persist-queue)
+  ansible.builtin.file:
+    path: "{{ vmagent_data_dir }}"
+    state: directory
+    owner: "{{ vmagent_user }}"
+    group: "{{ vmagent_user }}"
+    mode: '0750'
+  tags: [vmagent, install]
+
+- name: Создать /etc/vmagent для scrape config
+  ansible.builtin.file:
+    path: /etc/vmagent
+    state: directory
+    owner: root
+    group: "{{ vmagent_user }}"
+    mode: '0750'
+  tags: [vmagent, install]
+
+- name: Проверить установленную версию vmagent
+  ansible.builtin.shell: |
+    if [ -x /usr/local/bin/vmagent-prod ]; then
+      /usr/local/bin/vmagent-prod -version 2>&1 | head -1
+    else
+      echo "not_installed"
+    fi
+  args:
+    executable: /bin/bash
+  register: vmagent_installed_version
+  changed_when: false
+  check_mode: false
+  tags: [vmagent, install]
+
+- name: Скачать vmutils tarball {{ vm_version }} (содержит vmagent)
+  ansible.builtin.get_url:
+    url: "https://github.com/VictoriaMetrics/VictoriaMetrics/releases/download/{{ vm_version }}/vmutils-linux-amd64-{{ vm_version }}.tar.gz"
+    dest: "/tmp/vmutils-{{ vm_version }}.tar.gz"
+    mode: '0644'
+    timeout: 60
+  when: vm_version not in vmagent_installed_version.stdout
+  tags: [vmagent, install]
+
+- name: Распаковать vmutils → /usr/local/bin (только vmagent-prod нужен)
+  # vmutils содержит vmagent-prod, vmalert-prod, vmbackup-prod, vmctl-prod, vmrestore-prod
+  # Распаковываем все — vmalert понадобится в Sprint 1.D.5, остальные ad-hoc.
+  ansible.builtin.unarchive:
+    src: "/tmp/vmutils-{{ vm_version }}.tar.gz"
+    dest: /usr/local/bin/
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0755'
+    creates: "/usr/local/bin/vmagent-prod"
+  when: vm_version not in vmagent_installed_version.stdout
+  notify: restart vmagent
+  tags: [vmagent, install]
+
+- name: Symlink /usr/local/bin/vmagent
+  ansible.builtin.file:
+    src: /usr/local/bin/vmagent-prod
+    dest: /usr/local/bin/vmagent
+    state: link
+    force: true
+  tags: [vmagent, install]
+
+- name: Удалить tarball после установки
+  ansible.builtin.file:
+    path: "/tmp/vmutils-{{ vm_version }}.tar.gz"
+    state: absent
+  tags: [vmagent, install, cleanup]
+
+- name: Сконфигурировать scrape config
+  ansible.builtin.template:
+    src: scrape.yml.j2
+    dest: "{{ vmagent_config_path }}"
+    owner: root
+    group: "{{ vmagent_user }}"
+    mode: '0640'
+    validate: '/usr/local/bin/vmagent-prod -promscrape.config=%s -dryRun'
+  notify: reload vmagent
+  tags: [vmagent, config]
+
+- name: Сконфигурировать systemd unit vmagent.service
+  ansible.builtin.template:
+    src: vmagent.service.j2
+    dest: /etc/systemd/system/vmagent.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify: restart vmagent
+  tags: [vmagent, config]
+
+- name: Применить накопленные изменения (flush handlers до verify)
+  ansible.builtin.meta: flush_handlers
+  tags: [vmagent, service]
+
+- name: Включить и запустить vmagent
+  ansible.builtin.systemd:
+    name: vmagent
+    enabled: true
+    state: started
+    daemon_reload: true
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [vmagent, service]
+
+- name: Проверить что vmagent слушает порт
+  ansible.builtin.wait_for:
+    host: "{{ vmagent_bind }}"
+    port: "{{ vmagent_port }}"
+    timeout: 10
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [vmagent, verify]
+
+- name: Проверить что /health отвечает OK
+  ansible.builtin.uri:
+    url: "http://{{ vmagent_bind }}:{{ vmagent_port }}/health"
+    method: GET
+    status_code: [200]
+    return_content: true
+  changed_when: false
+  check_mode: false
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [vmagent, verify]
+
+- name: Дать vmagent 5 сек чтобы успеть закинуть первые точки в VM
+  ansible.builtin.pause:
+    seconds: 5
+  when: not ansible_check_mode
+  tags: [vmagent, verify]
+
+- name: Проверить что VictoriaMetrics видит метрики от vmagent
+  # GET-запрос с query в URL (uri.body для GET не работает корректно)
+  ansible.builtin.uri:
+    url: "http://{{ vm_bind }}:{{ vm_port }}/api/v1/query?query=up"
+    method: GET
+    status_code: [200]
+    return_content: true
+  changed_when: false
+  check_mode: false
+  register: vm_query
+  failed_when:
+    - not ansible_check_mode
+    - "'\"status\":\"success\"' not in (vm_query.content | default(''))"
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [vmagent, verify]

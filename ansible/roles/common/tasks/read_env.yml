@@ -1,0 +1,97 @@
+---
+# Централизованное чтение deployment-specific значений из {{ project_dir }}/.env.
+# Все роли используют env_* facts вместо собственного shell-grep.
+#
+# tags: [always] — задачи выполняются при ЛЮБОМ --tags filter, чтобы
+# `ansible-playbook --tags grafana` всё равно подгрузил env-факты.
+#
+# Контракт: deployment-specific строки И секреты — только в .env. group_vars
+# содержит только архитектурные дефолты (порты, пулы, версии бинарей).
+
+# .env ищем в ДВУХ местах: monorepo (siha-billing/.env, актуально с 2026-07-11)
+# и легаси-корень (project_dir/.env). Первый существующий — побеждает.
+- name: env | найти .env (monorepo siha-billing/ или корень репо)
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ project_dir }}/siha-billing/.env"
+    - "{{ project_dir }}/.env"
+  register: env_candidates
+  tags: [always]
+
+- name: env | зафиксировать путь к .env
+  ansible.builtin.set_fact:
+    env_file_path: "{{ (env_candidates.results | selectattr('stat.exists') | map(attribute='stat.path') | list | first) | default('') }}"
+  tags: [always]
+
+- name: env | FAIL если .env не найден
+  ansible.builtin.fail:
+    msg: |
+      .env не найден ни в {{ project_dir }}/siha-billing/.env,
+      ни в {{ project_dir }}/.env. Скопируйте .env.example → .env
+      и заполните значения перед запуском playbook.
+  when: env_file_path | length == 0
+  tags: [always]
+
+# Один shell-таск читает ВСЕ нужные значения параллельно (через loop).
+# grep + sed: пропускаем комментарии/пробелы, режем опциональные кавычки.
+- name: env | прочитать значения из .env
+  ansible.builtin.shell: |
+    grep -E '^[[:space:]]*{{ item }}[[:space:]]*=' "{{ env_file_path }}" 2>/dev/null \
+      | head -n1 \
+      | sed -E 's/^[[:space:]]*{{ item }}[[:space:]]*=[[:space:]]*//' \
+      | sed -E 's/^["'"'"']//' | sed -E 's/["'"'"']$//' \
+      | tr -d '[:space:]'
+  args:
+    executable: /bin/bash
+  loop:
+    # Креды
+    - ADMIN_PASSWORD
+    - ADMIN_EMAIL
+    - BOT_TOKEN
+    - PROXY_URL
+    # Domain & access control (Sprint 1.D.4)
+    - MAIN_DOMAIN
+    - ADMIN_WHITELIST_IPS
+    - ADMIN_WHITELIST_SUBNET
+    # S3 backup creds (Sprint 1.E.2)
+    - S3_ENDPOINT
+    - S3_BUCKET
+    - S3_REGION
+    - S3_ACCESS_KEY
+    - S3_SECRET_KEY
+    # Telegram alerts (Sprint 1.D.5)
+    - ALERTS_CHAT_ID
+    - ALERTS_TOPIC_CRIT
+    - ALERTS_TOPIC_WARN
+    - ALERTS_TOPIC_INFO
+  register: env_reads
+  changed_when: false
+  failed_when: false
+  check_mode: false            # read-only grep: выполнять и в --check, иначе
+                               # env_*-факты пустые и роли (grafana) падают в dry-run
+  no_log: true
+  tags: [always]
+
+- name: env | зафиксировать значения как facts
+  ansible.builtin.set_fact:
+    env_admin_password: "{{ env_reads.results[0].stdout | default('') }}"
+    env_admin_email: "{{ env_reads.results[1].stdout | default('') }}"
+    env_bot_token: "{{ env_reads.results[2].stdout | default('') }}"
+    env_proxy_url: "{{ env_reads.results[3].stdout | default('') }}"
+    env_main_domain: "{{ env_reads.results[4].stdout | default('') }}"
+    env_admin_whitelist_ips: >-
+      {{ (env_reads.results[5].stdout | default('')).split(',')
+         | map('trim') | reject('equalto', '') | list }}
+    env_admin_whitelist_subnet: "{{ env_reads.results[6].stdout | default('') }}"
+    env_s3_endpoint: "{{ env_reads.results[7].stdout | default('') }}"
+    env_s3_bucket: "{{ env_reads.results[8].stdout | default('') }}"
+    env_s3_region: "{{ env_reads.results[9].stdout | default('') }}"
+    env_s3_access_key: "{{ env_reads.results[10].stdout | default('') }}"
+    env_s3_secret_key: "{{ env_reads.results[11].stdout | default('') }}"
+    env_alerts_chat_id: "{{ env_reads.results[12].stdout | default('') }}"
+    env_alerts_topic_crit: "{{ env_reads.results[13].stdout | default('') }}"
+    env_alerts_topic_warn: "{{ env_reads.results[14].stdout | default('') }}"
+    env_alerts_topic_info: "{{ env_reads.results[15].stdout | default('') }}"
+  no_log: true
+  tags: [always]

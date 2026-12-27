@@ -1,0 +1,8 @@
+- name: daemon-reload
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: restart sihaadmin
+  ansible.builtin.systemd:
+    name: sihaadmin
+    state: restarted

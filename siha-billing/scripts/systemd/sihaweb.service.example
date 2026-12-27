@@ -1,0 +1,53 @@
+# sihaweb.service.example — ШАБЛОН.
+# Реальный юнит уже задеплоен на прод-сервере; здесь только строчки,
+# которые надо изменить после рефакторинга структуры.
+#
+# ВНИМАНИЕ: секреты (LoadCredentialEncrypted=…) в этом шаблоне не
+# приводятся — на сервере используется актуальный набор. Не копируй файл
+# целиком, скорректируй только строки ниже в существующем юните:
+#
+#   sudo systemctl edit sihaweb.service       # или прямая правка юнита
+#   # ...
+#   sudo systemctl daemon-reload
+#   sudo systemctl restart sihaweb.service
+#
+# Ключевое отличие: web.py переехал в api/web.py.
+
+[Service]
+# User/Group не указаны: сейчас юнит работает от root.
+# Когда будет заведён dedicated user siha — добавить сюда User=siha, Group=siha
+# и перевесить владельца /opt/vpn_billing/backend.
+WorkingDirectory=/opt/vpn_billing/backend
+
+# СТАРОЕ:
+# ExecStart=/opt/vpn_billing/backend/venv/bin/uvicorn web:app --host 0.0.0.0 --port 8000
+# НОВОЕ (реальная прод-строка — несколько воркеров + proxy-headers + graceful):
+ExecStart=/opt/vpn_billing/backend/venv/bin/uvicorn api.web:app --host 0.0.0.0 --port 8000 --workers 2 --log-level info --proxy-headers --forwarded-allow-ips 127.0.0.1 --timeout-graceful-shutdown 10
+
+# ⚠️ --timeout-graceful-shutdown 10 ОБЯЗАТЕЛЕН (добавлен с SSE-поддержкой веб-чата).
+# /api/support/stream — живой SSE-коннект (EventSource): пока открыта вкладка ЛК/
+# сайта с виджетом, он висит до SUPPORT_SSE_IDLE_SEC=300с. БЕЗ этого флага uvicorn
+# на SIGTERM ждёт закрытия такого стрима БЕСКОНЕЧНО → рестарт висит до systemd
+# TimeoutStopSec (деф. 90с) → SIGKILL → ≥2 мин недоступности → ЛОЖНЫЙ CRITICAL
+# SihawebDown (алерт `up==0 for 2m`). С флагом uvicorn ждёт живые запросы max 10с,
+# потом гасит висящие стримы (клиентский EventSource переоткроется сам) — рестарт
+# ~10с. Значение — компромисс: успеть доотдать легитимный /sub или /upload, но не
+# залипнуть на SSE. Порядок аргументов не важен — можно дописать флаг в конец
+# существующей строки (работает и с --workers N: конфиг отдаётся каждому воркеру).
+# Применить к задеплоенному юниту без ручного редактора:
+#   sed -i.bak 's#^ExecStart=.*#& --timeout-graceful-shutdown 10#' /etc/systemd/system/sihaweb.service
+#   systemctl daemon-reload && systemctl restart sihaweb
+# ⚠️ Рестарт, применяющий флаг, ещё останавливает СТАРЫЙ (без флага) процесс —
+# он может подвиснуть до 90с, если открыта вкладка с SSE-виджетом (закрой вкладки
+# перед рестартом, чтобы и его сделать мгновенным). Следующие рестарты — ~10с.
+# Проверить, что флаг реально в юните:
+#   systemctl show sihaweb -p ExecStart -p TimeoutStopUSec
+
+# LoadCredentialEncrypted=... — сверить с текущим прод-юнитом, не менять.
+#
+# Поддержка (веб-аплоад файлов, Ф2): sihaweb отдаёт загруженные вложения в
+# браузер через прокси /api/support/file (бот getFile), поэтому ему нужен тот же
+# токен бота поддержки, что и sihasupport:
+#   LoadCredentialEncrypted=SUPPORT_BOT_TOKEN:/etc/credstore.encrypted/SUPPORT_BOT_TOKEN
+# Плюс в nginx поднять client_max_body_size (деф. 1m мал для 20МБ видео):
+#   location /api/support/upload { client_max_body_size 25m; proxy_pass ...; }

@@ -1,0 +1,166 @@
+{
+  "_comment": "CDN-шаблоны обхода (пара-блоб): механизм packet-up ОДНИМ местом на фронт. client_stream отдаётся клиенту вербатим (подставляется только uuid/адрес/host/serverName/path per-exit). node_stream — origin-инбаунд для Фазы 2 (кнопка «Синхронизировать инбаунды ноды» в карточке origin): перезаписывает stream_settings ВСЕХ from-cdn инбаундов ноды, СОХРАНЯЯ path каждого. Фронт выбирает шаблон по имени (cdn_fronts.template). Пусто → дефолты SUB_CDN_* + params. Правится в Админка → Файлы (редактор сворачивает {…}-блоки). ⚠️⚠️ ГЛАВНОЕ ПРАВИЛО: копируй в шаблон РАБОЧИЙ конфиг ноды и клиента ДОСЛОВНО (как в 3x-ui / в vless-ссылке), НЕ нормализуя. Пустые строки (\"\") и нули (0) — ЗНАЧАЩИЕ: если поле ОПУСТИТЬ, xray подставит свой дефолт (напр. scMaxEachPostBytes при GET-аплоаде → POST-размер → рукопожатие рвётся, мгновенное «н/д»). НЕ «унифицируй» node и client (у рабочих схем scMaxEachPostBytes/scMinPostsIntervalMs/xmux у ноды и клиента могут ОТЛИЧАТЬСЯ и это ок). Совпадать ОБЯЗАНЫ только xPadding*/mode. uplinkHTTPMethod держи как в рабочем конфиге (GET-схема → GET и на ноде, и у клиента; POST/body-схема → POST; при OPTIONS→POST на ноде можно \"\"). Имена у ноды (sessionIDKey/sessionIDPlacement) и клиента (sessionKey/sessionPlacement) РАЗНЫЕ — храним обе части as-is.",
+
+  "selectel": {
+    "note": "БОЕВАЯ (POST/body, q/query). Проверено на СВОБОДЕ. client/node скопированы дословно из рабочего конфига — node.scMinPostsIntervalMs (20-80) намеренно ОТЛИЧАЕТСЯ от client (10-30), это ок.",
+
+    "client_stream": {
+      "network": "xhttp",
+      "security": "tls",
+      "tlsSettings": {
+        "alpn": ["h2", "http/1.1"],
+        "fingerprint": "chrome"
+      },
+      "sockopt": {
+        "tcpKeepAliveInterval": 15,
+        "tcpNoDelay": true
+      },
+      "xhttpSettings": {
+        "mode": "packet-up",
+        "extra": {
+          "uplinkHTTPMethod": "POST",
+          "uplinkDataPlacement": "body",
+          "sessionKey": "media_sid",
+          "sessionPlacement": "path",
+          "seqKey": "offset",
+          "seqPlacement": "query",
+          "xPaddingKey": "q",
+          "xPaddingPlacement": "query",
+          "xPaddingMethod": "tokenish",
+          "xPaddingBytes": "48-320",
+          "xPaddingObfsMode": true,
+          "scMaxBufferedPosts": 30,
+          "scMaxEachPostBytes": "1000000",
+          "scMinPostsIntervalMs": "10-30"
+        }
+      }
+    },
+
+    "node_stream": {
+      "network": "xhttp",
+      "security": "none",
+      "sockopt": {
+        "tcpcongestion": "bbr",
+        "trustedXForwardedFor": ["X-Siha-Secret-Key"]
+      },
+      "xhttpSettings": {
+        "host": "",
+        "mode": "packet-up",
+        "xPaddingBytes": "48-320",
+        "xPaddingObfsMode": true,
+        "xPaddingKey": "q",
+        "xPaddingPlacement": "query",
+        "xPaddingMethod": "tokenish",
+        "sessionIDPlacement": "path",
+        "sessionIDKey": "media_sid",
+        "seqPlacement": "query",
+        "seqKey": "offset",
+        "uplinkDataPlacement": "body",
+        "scMaxEachPostBytes": "1000000",
+        "scStreamUpServerSecs": "20-80",
+        "uplinkHTTPMethod": "POST",
+        "headers": {},
+        "scMinPostsIntervalMs": "20-80",
+        "enableXmux": false
+      }
+    }
+  },
+
+  "yandex-etalon": {
+    "note": "БОЕВАЯ (GET/header, media-обфускация, q/query). Дословно из рабочего ручного конфига cdn.siha.one. ⚠️ Значащие пустышки на ноде: scMaxEachPostBytes:\"\", scMinPostsIntervalMs:\"\", xmux.maxConcurrency:\"\", cMaxReuseTimes:0, hKeepAlivePeriod:0 — не заполнять и не опускать. uplinkHTTPMethod GET и на ноде, и у клиента. GET требует, чтобы CDN-ресурс пропускал GET (у нас пропускает).",
+
+    "client_stream": {
+      "network": "xhttp",
+      "security": "tls",
+      "tlsSettings": {
+        "alpn": ["h2", "http/1.1"],
+        "fingerprint": "chrome"
+      },
+      "sockopt": {
+        "tcpKeepAliveInterval": 15,
+        "tcpNoDelay": true
+      },
+      "xhttpSettings": {
+        "mode": "packet-up",
+        "extra": {
+          "headers": {
+            "Accept": "application/vnd.api json, application/json, text/plain, */*",
+            "Cache-Control": "no-cache",
+            "Pragma": "no-cache",
+            "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7"
+          },
+          "xmux": {
+            "maxConcurrency": "8-16",
+            "cMaxReuseTimes": "128-256",
+            "hKeepAlivePeriod": 30,
+            "hMaxRequestTimes": "600-1000",
+            "hMaxReusableSecs": "1800-3600"
+          },
+          "uplinkHTTPMethod": "GET",
+          "uplinkDataPlacement": "header",
+          "uplinkDataKey": "X-Playback-Token",
+          "serverMaxHeaderBytes": 32768,
+          "sessionKey": "media_sid",
+          "sessionPlacement": "path",
+          "seqKey": "offset",
+          "seqPlacement": "query",
+          "xPaddingKey": "q",
+          "xPaddingPlacement": "query",
+          "xPaddingMethod": "tokenish",
+          "xPaddingBytes": "48-320",
+          "xPaddingObfsMode": true,
+          "scMaxBufferedPosts": 64,
+          "scMaxEachPostBytes": "1536-6144",
+          "scMinPostsIntervalMs": "10-30"
+        }
+      }
+    },
+
+    "node_stream": {
+      "network": "xhttp",
+      "security": "none",
+      "sockopt": {
+        "tcpcongestion": "bbr",
+        "trustedXForwardedFor": ["X-Siha-Secret-Key"]
+      },
+      "xhttpSettings": {
+        "path": "/api-test-ya",
+        "host": "",
+        "mode": "packet-up",
+        "xPaddingBytes": "48-320",
+        "xPaddingObfsMode": true,
+        "xPaddingKey": "q",
+        "xPaddingHeader": "X-Cache",
+        "xPaddingPlacement": "query",
+        "xPaddingMethod": "tokenish",
+        "sessionIDPlacement": "path",
+        "sessionIDKey": "media_sid",
+        "sessionIDTable": "",
+        "sessionIDLength": "",
+        "seqPlacement": "query",
+        "seqKey": "offset",
+        "uplinkDataPlacement": "header",
+        "uplinkDataKey": "X-Playback-Token",
+        "scMaxEachPostBytes": "",
+        "noSSEHeader": false,
+        "scMaxBufferedPosts": 64,
+        "scStreamUpServerSecs": "20-80",
+        "serverMaxHeaderBytes": 32768,
+        "uplinkHTTPMethod": "GET",
+        "headers": {},
+        "scMinPostsIntervalMs": "",
+        "uplinkChunkSize": 0,
+        "noGRPCHeader": false,
+        "xmux": {
+          "maxConcurrency": "",
+          "maxConnections": 3,
+          "cMaxReuseTimes": 0,
+          "hMaxRequestTimes": "600-900",
+          "hMaxReusableSecs": "1800-3000",
+          "hKeepAlivePeriod": 0
+        },
+        "enableXmux": true
+      }
+    }
+  }
+}

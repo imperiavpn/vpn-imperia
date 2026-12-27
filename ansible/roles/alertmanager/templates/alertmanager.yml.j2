@@ -1,0 +1,90 @@
+# Alertmanager конфиг — управляется Ansible-ролью alertmanager.
+# Reload: POST http://127.0.0.1:9093/-/reload или kill -HUP.
+#
+# Маршрутизация по severity-label:
+#   critical → топик CRIT  (мгновенно, repeat 1h)
+#   warning  → топик WARN  (group 30s, repeat 4h)
+#   info     → топик INFO  (group 5m, repeat 24h)
+#
+# BOT_TOKEN читается из файла {{ alertmanager_bot_token_path }} (chmod 600).
+
+global:
+  resolve_timeout: 5m
+
+# Шаблон сообщения — компактный HTML с emoji, fingerprint, и top labels.
+# Ссылка на Grafana вставляется отдельным полем generatorURL у каждого алерта.
+templates:
+  - {{ alertmanager_templates_dir }}/*.tmpl
+
+route:
+  receiver: telegram-warn
+  group_by: ['alertname', 'service']
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers:
+        - severity = "critical"
+      receiver: telegram-crit
+      group_wait: 0s
+      group_interval: 2m
+      repeat_interval: 1h
+      continue: false
+    - matchers:
+        - severity = "info"
+      receiver: telegram-info
+      group_wait: 5m
+      group_interval: 30m
+      repeat_interval: 24h
+      continue: false
+
+# Inhibit правила: если упал весь хост (`pg_up=0` или `node_load1` > 50),
+# не шлём кучу мелких алертов про BD/Redis/app — они производные.
+inhibit_rules:
+  - source_matchers:
+      - alertname = "PostgresDown"
+    target_matchers:
+      - service = "postgres"
+    equal: ['instance']
+
+receivers:
+  - name: telegram-crit
+    telegram_configs:
+      - bot_token_file: {{ alertmanager_bot_token_path }}
+        chat_id: {{ env_alerts_chat_id }}
+        message_thread_id: {{ env_alerts_topic_crit }}
+        parse_mode: HTML
+        send_resolved: true
+        message: '{% raw %}{{ template "telegram.sihavpn" . }}{% endraw %}'
+{% if env_proxy_url %}
+        http_config:
+          # Тот же proxy что у sihabot — api.telegram.org заблочен RKN с РФ-IP,
+          # без прокси Alertmanager падает с "connect: connection timed out".
+          proxy_url: {{ env_proxy_url }}
+{% endif %}
+
+  - name: telegram-warn
+    telegram_configs:
+      - bot_token_file: {{ alertmanager_bot_token_path }}
+        chat_id: {{ env_alerts_chat_id }}
+        message_thread_id: {{ env_alerts_topic_warn }}
+        parse_mode: HTML
+        send_resolved: true
+        message: '{% raw %}{{ template "telegram.sihavpn" . }}{% endraw %}'
+{% if env_proxy_url %}
+        http_config:
+          proxy_url: {{ env_proxy_url }}
+{% endif %}
+
+  - name: telegram-info
+    telegram_configs:
+      - bot_token_file: {{ alertmanager_bot_token_path }}
+        chat_id: {{ env_alerts_chat_id }}
+        message_thread_id: {{ env_alerts_topic_info }}
+        parse_mode: HTML
+        send_resolved: false   # info-резолвы не флудим
+        message: '{% raw %}{{ template "telegram.sihavpn" . }}{% endraw %}'
+{% if env_proxy_url %}
+        http_config:
+          proxy_url: {{ env_proxy_url }}
+{% endif %}

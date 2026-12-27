@@ -1,0 +1,22 @@
+# sihanotify-nudges.timer — раз в день в 11:15 (по локальному времени сервера).
+# Со сдвигом 15 минут от sihanotify-balance (11:00), чтобы не пересекаться по
+# DB pool'у и чтобы balance-стоп-сообщение шло первым в тот же день.
+#
+# Проверить TZ сервера: timedatectl | grep "Time zone"
+# Сменить (если надо): sudo timedatectl set-timezone Europe/Moscow
+
+[Unit]
+Description=Daily SihaVPN nudge notifications (11:15 local)
+Requires=sihanotify-nudges.service
+
+[Timer]
+OnCalendar=*-*-* 11:15:00
+# Если сервер был выключен в 11:15 — отработать сразу при включении.
+# Дедупликация через notification_log(user_id, kind, ref_key)
+# гарантирует что юзер получит nudge не больше одного раза за 14-дневный слот.
+Persistent=true
+# Случайный jitter до 60с (спрятать точный момент запуска, разгрузить TG API).
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

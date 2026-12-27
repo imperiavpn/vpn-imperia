@@ -1,0 +1,2 @@
+# Дефолты для роли pgbackrest. Большинство переменных берётся из
+# group_vars/all.yml (pgbackrest_*).

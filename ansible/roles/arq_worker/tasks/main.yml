@@ -1,0 +1,45 @@
+---
+# Роль arq_worker: systemd-юнит sihaworker@.service (template), 2 инстанса
+# для HA. Оба смотрят в одну Redis-очередь, арq координирует распределение
+# задач.
+#
+# Установка: pip install -r requirements.txt сделана в common-роли
+# (arq добавлен в requirements.txt в Sprint 1.A.4). Здесь только systemd.
+
+- name: Создать systemd-юнит шаблон sihaworker@.service
+  ansible.builtin.template:
+    src: sihaworker@.service.j2
+    dest: /etc/systemd/system/sihaworker@.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - daemon-reload
+    - restart sihaworker instances
+  tags: [arq, service]
+
+- name: Применить накопленные изменения (flush handlers до enable/start)
+  ansible.builtin.meta: flush_handlers
+  tags: [arq, service]
+
+- name: Включить и запустить sihaworker инстансы
+  ansible.builtin.systemd:
+    name: "sihaworker@{{ item }}"
+    enabled: true
+    state: started
+  loop: "{{ range(1, arq_worker_instances + 1) | list }}"
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [arq, service]
+
+- name: Проверить что инстансы работают
+  ansible.builtin.command: systemctl is-active sihaworker@{{ item }}
+  loop: "{{ range(1, arq_worker_instances + 1) | list }}"
+  register: arq_active
+  changed_when: false
+  check_mode: false
+  # Внутри loop arq_active — результат текущей итерации (dict со .stdout),
+  # а не aggregate. Проверяем per-iteration. После loop arq_active.results
+  # содержит весь массив, но обращаться к нему здесь нельзя.
+  failed_when: arq_active.stdout != "active"
+  ignore_errors: "{{ ansible_check_mode }}"
+  tags: [arq, verify]

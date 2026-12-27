@@ -1,0 +1,37 @@
+# sihageo-update.service — обновление гео-файлов (geoip/geosite) для /geo раздачи.
+#
+# Секреты НЕ нужны (только curl к зеркалу/github) — в отличие от sihamigrate.
+# Пишет в GEO_FILES_DIR (по умолчанию /opt/vpn_billing/backend/siha-billing/geo).
+#
+# Установка (один раз):
+#   sudo cp /opt/vpn_billing/backend/scripts/systemd/sihageo-update.{service,timer} /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now sihageo-update.timer   # ежедневный автопрогон
+#   sudo systemctl start sihageo-update.service        # первый прогон сразу
+#   journalctl -u sihageo-update --since "1 min ago" --no-pager
+
+[Unit]
+Description=SihaVPN geo files (geoip/geosite) refresh
+After=network-online.target
+Wants=network-online.target
+# Упал прогон → алерт владельцу (иначе падает молча, см. sihaalert@.service);
+# починился → «снова работает». OnSuccess молчит, пока задача и не падала.
+OnFailure=sihaalert@%n.service
+OnSuccess=sihaalert@%n.service
+
+[Service]
+Type=oneshot
+# У oneshot таймаут старта по умолчанию БЕСКОНЕЧНЫЙ: мёртвый прокси держал
+# прогон ~25 мин (дек-2026). Ограничиваем явно.
+TimeoutStartSec=900
+WorkingDirectory=/opt/vpn_billing/backend/siha-billing
+# Переопредели пути при необходимости (должны совпадать с .env sihaweb):
+Environment=GEO_FILES_DIR=/opt/vpn_billing/backend/siha-billing/geo
+Environment=GEO_MIRROR_BASE=https://fastly.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release
+# Прокси НЕ дублируй здесь: скрипт сам читает .env (сначала GEO_FETCH_PROXY, иначе
+# PROXY_URL) → единый источник истины PROXY_URL. Раскомментируй ТОЛЬКО если для гео
+# нужен отдельный прокси и .env читать нежелательно:
+# Environment=GEO_FETCH_PROXY=http://user:pass@node:port
+ExecStart=/usr/bin/env bash /opt/vpn_billing/backend/siha-billing/scripts/update_geo_files.sh
+StandardOutput=journal
+StandardError=journal

@@ -1,0 +1,39 @@
+[Unit]
+Description=vmalert (evaluates alerting rules, sends to Alertmanager)
+After=network.target victoria-metrics.service alertmanager.service
+Wants=victoria-metrics.service alertmanager.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User={{ vmalert_user }}
+Group={{ vmalert_user }}
+# -external.url нужен для GeneratorURL в алертах — кликом из Telegram
+# открывается соответствующая графана-панель.
+ExecStart=/usr/local/bin/vmalert-prod \
+  -rule={{ vmalert_rules_dir }}/*.yml \
+  -datasource.url=http://{{ vm_bind }}:{{ vm_port }} \
+  -notifier.url=http://{{ alertmanager_bind }}:{{ alertmanager_port }} \
+  -remoteWrite.url=http://{{ vm_bind }}:{{ vm_port }} \
+  -remoteRead.url=http://{{ vm_bind }}:{{ vm_port }} \
+  -external.url=https://{{ env_main_domain }}/grafana/d/sihavpn-overview \
+  -external.label=cluster=sihavpn-prod \
+  -evaluationInterval=15s \
+  -httpListenAddr={{ vmalert_bind }}:{{ vmalert_port }} \
+  -loggerFormat=json \
+  -loggerLevel=INFO
+
+ExecReload=/bin/kill -HUP $MAINPID
+TimeoutStopSec=15
+Restart=always
+RestartSec=5
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

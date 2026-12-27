@@ -1,0 +1,162 @@
+# Общие переменные для всех ролей.
+# КОНТРАКТ: deployment-specific значения и секреты — НЕ здесь, а в .env проекта.
+# Common role читает .env при каждом запуске и пробрасывает в env_* facts.
+# Перекрываются в roles/<role>/defaults/main.yml где нужно.
+
+# ─────────── Проект ───────────
+project_user: root              # Пользователь, под которым работают сервисы
+project_dir: /opt/vpn_billing/backend
+project_venv: "{{ project_dir }}/venv"
+project_python: "{{ project_venv }}/bin/python"
+
+# ─────────── База данных (для inventory, но НЕ для секретов) ───────────
+# Реальные креды — в .env, читаются приложением через config.py.
+db_name: sihavpn
+db_user: siha_user
+db_host: 127.0.0.1
+db_port: 5432
+
+# ─────────── PgBouncer (Sprint 1.A.2) ───────────
+pgbouncer_listen_addr: 127.0.0.1
+pgbouncer_listen_port: 6432
+pgbouncer_pool_mode: transaction
+pgbouncer_default_pool_size: 40
+pgbouncer_max_client_conn: 400
+pgbouncer_admin_users: postgres
+
+# ─────────── Redis (Sprint 1.A.1) ───────────
+redis_bind: 127.0.0.1
+redis_port: 6379
+redis_maxmemory: 1gb
+redis_maxmemory_policy: allkeys-lru
+redis_aof_enabled: true
+redis_aof_fsync: everysec
+redis_rdb_save_intervals:
+  - { seconds: 300, changes: 100 }   # каждые 5 мин если ≥100 ключей изменено
+  - { seconds: 60,  changes: 10000 } # каждую минуту если ≥10k изменено
+
+# ─────────── arq worker (Sprint 1.A.4) ───────────
+arq_worker_instances: 2
+
+# ─────────── sihaadmin (Sprint 1.A.5) ───────────
+sihaadmin_port: 8001
+
+# ─────────── pgBackRest backups (Sprint 1.E) ───────────
+# Stanza-имя — внутреннее в pgbackrest, не светится наружу.
+pgbackrest_stanza: sihavpn
+# S3 endpoint/bucket/region/access-key — НЕ здесь! См. .env: S3_*
+# pgbackrest_s3_secret — НЕ хранится в git. Вписывается напрямую в
+# /etc/pgbackrest/pgbackrest.conf (chmod 0600 owner postgres) — см. 1.E.3.
+
+# Retention: сколько backup'ов держать в S3.
+# При daily full → 7 = последняя неделя.
+pgbackrest_retention_full: 7
+
+# WAL archiving: forced WAL switch если за 5 мин не было активности.
+# Это определяет наш RPO ≈ 5 мин (worst case потеря последних 5 минут).
+pgbackrest_archive_timeout: 300
+
+# ─────────── Observability exporters (Sprint 1.D.2) ───────────
+# Все слушают на loopback (127.0.0.1) — собирает только VictoriaMetrics,
+# которая будет на этом же VDS (Sprint 1.D.3).
+node_exporter_bind: 127.0.0.1
+node_exporter_port: 9100
+# systemd-коллектор node_exporter: состояние каждого systemd-юнита
+# (active/failed/…) + время последнего срабатывания таймеров. Так мониторятся
+# ВСЕ сервисы (sihasupport + one-shot таймеры notify/cleanup/bypass/bonus/…),
+# а не только те, что сами отдают /metrics (web/admin/bot/worker). Скоуп по
+# include-регекспу, чтобы не раздувать кардинальность всеми ~200 юнитами ОС.
+node_exporter_systemd_enabled: true
+node_exporter_systemd_unit_include: '(siha.*|nginx|postgresql|redis-server|grafana-server|victoria-metrics|vmagent|vmalert|alertmanager|prometheus-.*-exporter)\.(service|timer)'
+postgres_exporter_bind: 127.0.0.1
+postgres_exporter_port: 9187
+# NB: имя НЕ должно начинаться с pg_ — Postgres резервирует префикс pg_
+# для встроенных ролей (CREATE ROLE pg_xxx → ошибка "role name is reserved").
+postgres_exporter_user: sihavpn_exporter
+postgres_exporter_db: postgres
+redis_exporter_bind: 127.0.0.1
+redis_exporter_port: 9121
+
+# ─────────── App metrics ports (для vmagent scrape config) ───────────
+# Должны совпадать с config.py: METRICS_PORT_BOT, METRICS_PORT_WORKER_DEFAULT
+metrics_port_bot: 9091
+metrics_port_worker_base: 9100   # +i: sihaworker@1→9101, @2→9102
+
+# ─────────── VictoriaMetrics (Sprint 1.D.3) ───────────
+# Single-node TSDB для метрик. Слушает на loopback, retention 90 дней.
+# https://github.com/VictoriaMetrics/VictoriaMetrics/releases
+vm_version: "v1.108.0"
+vm_user: victoriametrics
+vm_data_dir: /var/lib/victoria-metrics
+vm_bind: 127.0.0.1
+vm_port: 8428
+vm_retention_period: "90d"
+# memory.allowedPercent — VM возьмёт N% RAM под caches. 60% при 4GB = 2.4GB.
+# Если будет давить — снизить до 40.
+vm_memory_allowed_percent: 60
+vm_max_concurrent_requests: 8
+
+# ─────────── vmagent (Sprint 1.D.3) ───────────
+# Скрейпит /metrics на loopback и пишет в VictoriaMetrics через remote-write.
+# Persist-queue на диск — при рестарте VM данные не теряются.
+vmagent_user: vmagent
+vmagent_data_dir: /var/lib/vmagent
+vmagent_config_path: /etc/vmagent/scrape.yml
+vmagent_bind: 127.0.0.1
+vmagent_port: 8429
+vmagent_scrape_interval: "15s"
+vmagent_scrape_timeout: "10s"
+vmagent_max_disk_per_url: "1GB"
+
+# ─────────── Access control: /admin + /grafana (Sprint 1.D.4) ───────────
+# IPs/subnet/domain — В .ENV (см. ADMIN_WHITELIST_IPS, ADMIN_WHITELIST_SUBNET,
+# MAIN_DOMAIN). Common role читает их при каждом запуске.
+
+# ─────────── Grafana (Sprint 1.D.4) ───────────
+# Слушает 127.0.0.1:3000, доступ только через nginx /grafana/ за whitelist'ом.
+# admin/<ADMIN_PASSWORD из .env> — берётся через env_admin_password fact.
+grafana_bind: 127.0.0.1
+grafana_port: 3000
+# domain — в .env (MAIN_DOMAIN)
+# Версия .deb — пересмотр раз в полгода. Список релизов:
+# https://github.com/grafana/grafana/releases
+grafana_version: "11.4.0"
+# Опциональный прокси для скачивания .deb (если Fastly заблочил VDS-IP).
+# Примеры:
+#   "socks5h://127.0.0.1:1080"  — SSH туннель: ssh -fNT -D 1080 root@vpn-server
+#   "http://127.0.0.1:3128"     — HTTP-прокси (squid, mitmproxy и т.п.)
+# По умолчанию пусто — берётся PROXY_URL из .env (бот-прокси) как fallback.
+grafana_download_proxy: ""
+
+# ─────────── Alertmanager (Sprint 1.D.5) ───────────
+# Получает алерты от vmalert, шлёт в Telegram-форум через bot из .env.
+# 0.28.0+ обязателен — добавлен message_thread_id для форум-топиков.
+alertmanager_version: "0.28.1"
+alertmanager_user: alertmanager
+alertmanager_data_dir: /var/lib/alertmanager
+alertmanager_config_path: /etc/alertmanager/alertmanager.yml
+alertmanager_templates_dir: /etc/alertmanager/templates
+alertmanager_bot_token_path: /etc/alertmanager/bot-token
+alertmanager_bind: 127.0.0.1
+alertmanager_port: 9093
+alertmanager_download_proxy: ""
+
+# ─────────── vmalert (Sprint 1.D.5) ───────────
+vmalert_user: vmagent     # переиспользуем юзера от vmagent
+vmalert_rules_dir: /etc/vmalert/rules
+vmalert_bind: 127.0.0.1
+vmalert_port: 8880
+
+# ─────────── Системные пакеты ───────────
+common_apt_packages:
+  - curl
+  - wget
+  - gnupg
+  - ca-certificates
+  - lsb-release
+  - software-properties-common
+  - python3-pip
+  - python3-venv
+  - postgresql-client
+  - htop
+  - jq

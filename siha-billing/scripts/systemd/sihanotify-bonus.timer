@@ -1,0 +1,15 @@
+# sihanotify-bonus.timer — раз в день в 11:05 локального.
+# Между sihanotify-balance (11:00) и sihanotify-nudges (11:15) — не пересекается
+# по DB pool и не конфликтует с nudge-flow (у reminder свой kind, свой ref_key).
+
+[Unit]
+Description=Daily SihaVPN bonus reminder (11:05 local)
+Requires=sihanotify-bonus.service
+
+[Timer]
+OnCalendar=*-*-* 11:05:00
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

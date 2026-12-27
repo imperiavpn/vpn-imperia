@@ -1,0 +1,15 @@
+name = "siha-contact"
+main = "worker.js"
+compatibility_date = "2024-11-01"
+
+# Нативный биндинг отправки почты Cloudflare. destination_address ДОЛЖЕН быть
+# верифицирован в Email Routing зоны siha.one (иначе send() падает).
+send_email = [
+  { name = "SEB", destination_address = "sihaclaude@gmail.com" }
+]
+
+[vars]
+# Куда уходит письмо с формы (тот же верифицированный destination).
+CONTACT_TO = "sihaclaude@gmail.com"
+# Адрес-отправитель на зоне siha.one (домен должен быть в Email Routing).
+CONTACT_FROM = "noreply@siha.one"

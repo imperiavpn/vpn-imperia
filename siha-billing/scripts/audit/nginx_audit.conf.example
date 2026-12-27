@@ -1,0 +1,71 @@
+# ============================================================================
+# nginx_audit.conf.example — ТЕСТОВЫЕ фрагменты nginx под исправления аудита.
+# Рабочие конфиги НЕ трогаются: это отдельный файл-пример. Включать осознанно.
+#
+# Закрывает два пункта аудита:
+#   L6 — /metrics доступен без аутентификации (утечка бизнес-метрик:
+#        sihavpn_payments_amount_rub_total, число юзеров/устройств; плюс
+#        amplification-DoS — дешёвый GET запускает дорогую агрегацию);
+#   S1 — X-Real-IP должен ПЕРЕЗАТИРАТЬСЯ, иначе клиент подделает свой IP.
+# ============================================================================
+
+# ─────────────────────────── S1: заголовки IP ───────────────────────────
+# КРИТИЧНО: `proxy_set_header` ПЕРЕЗАПИСЫВАЕТ заголовок, поэтому клиентский
+# X-Real-IP до бэкенда не доходит — именно на это опирается `core/utils.py`.
+# $proxy_add_x_forwarded_for дописывает $remote_addr В КОНЕЦ (клиентская часть
+# остаётся слева и доверять ей нельзя) — бэкенд берёт ПРАВЫЙ hop.
+#
+#   location / {
+#       proxy_pass http://127.0.0.1:8000;
+#       proxy_set_header Host $host;
+#       proxy_set_header X-Real-IP $remote_addr;                      # ← перезатирание
+#       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#       proxy_set_header X-Forwarded-Proto $scheme;
+#   }
+#
+# Если перед nginx появится CDN (Cloudflare), одного этого мало — нужно либо
+#   set_real_ip_from <CIDR CDN>;  real_ip_header CF-Connecting-IP;
+# либо поднять REAL_IP_TRUSTED_HOPS в .env.audit на число хопов CDN.
+
+# ───────────────────── L6: /metrics только для scraper'а ─────────────────────
+# Prometheus/VictoriaMetrics обычно ходят с самого хоста. Отдаём только им;
+# всем прочим — 404 (не подтверждаем существование эндпоинта).
+#
+#   location = /metrics {
+#       allow 127.0.0.1;
+#       # allow <IP хоста мониторинга>;
+#       deny all;
+#       access_log off;
+#       proxy_pass http://127.0.0.1:8000;
+#       proxy_set_header Host $host;
+#       proxy_set_header X-Real-IP $remote_addr;
+#   }
+#
+# В приложении есть второй эшелон — METRICS_ALLOW_IPS (см. .env.audit.example).
+# По умолчанию он ПУСТ (проверка выключена), чтобы включение фикса не отрезало
+# существующий scrape: сначала пропиши IP, затем включай.
+
+# ─────────── L6: уборка multiprocess-файлов метрик (systemd) ───────────
+# `.db` файлы prometheus_client создаются ПО PID. Counter-файлы обязаны
+# переживать рестарт воркера, поэтому копятся: каждый деплой/краш добавляет
+# новые, а /metrics mmap'ит ВСЕ файлы каталога. `mark_process_dead()` теперь
+# вызывается на shutdown (убирает gauge-файлы), а полная очистка каталога при
+# старте ВСЕГО приложения — воспроизводимой командой из репозитория:
+#
+#   # /etc/systemd/system/sihaweb.service.d/metrics-cleanup.conf
+#   [Service]
+#   ExecStartPre=/opt/vpn_billing/backend/venv/bin/python -m core.metrics --wipe
+#
+# (Только для мастер-юнита, НЕ для каждого воркера: иначе затрём данные живых
+#  соседей. Проверить состояние: `python -m core.metrics`.)
+
+# ─────────────────────────────────────────────────────────────
+# Буфер заголовков ответа upstream. Дефолт nginx = 4k, а блок
+# заголовков /sub у INCY на plain-тарифе достигает ~4.6 КБ
+# (routing + per-app-proxy-list + announce) → nginx отдавал 502
+# 'upstream sent too big header'. Тексты правятся из админки → запас.
+# Кладётся в http{} (напр. /etc/nginx/conf.d/proxy-buffers.conf).
+# Диагноз: docs/runbooks/sub-502-header-overflow.md
+proxy_buffer_size        16k;
+proxy_buffers            8 16k;
+proxy_busy_buffers_size  16k;

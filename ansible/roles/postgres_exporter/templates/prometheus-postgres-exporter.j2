@@ -1,0 +1,10 @@
+# Конфиг для prometheus-postgres-exporter. Управляется Ansible-ролью.
+# СОДЕРЖИТ ПАРОЛЬ postgres_exporter_user — chmod 600 root:root, no_log в Ansible.
+#
+# Подключаемся напрямую к Postgres :5432 (не через pgbouncer — exporter
+# нужен real session-level доступ к статистике pg_stat_*).
+# sslmode=disable — loopback не нуждается в SSL.
+
+DATA_SOURCE_NAME="postgresql://{{ postgres_exporter_user }}:{{ pg_exporter_password }}@127.0.0.1:5432/{{ postgres_exporter_db }}?sslmode=disable"
+
+ARGS="--web.listen-address={{ postgres_exporter_bind }}:{{ postgres_exporter_port }} --collector.stat_statements"

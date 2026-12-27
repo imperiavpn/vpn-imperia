@@ -1,0 +1,1 @@
+# Дефолты для роли alertmanager. Переопределяются в group_vars/all.yml.

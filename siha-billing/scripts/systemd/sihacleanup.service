@@ -1,0 +1,54 @@
+# sihacleanup.service — retention (60 дней) + REFRESH MV user_traffic_total.
+# One-shot, запускается таймером в 04:00 локального (после sihaautodelete в 03:30).
+#
+# Установка:
+#   sudo cp /opt/vpn_billing/backend/siha-billing/scripts/systemd/sihacleanup.service /etc/systemd/system/
+#   sudo cp /opt/vpn_billing/backend/siha-billing/scripts/systemd/sihacleanup.timer   /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now sihacleanup.timer
+#
+# Проверка:
+#   systemctl status sihacleanup.timer   # active (waiting)
+#   systemctl list-timers sihacleanup    # next run time
+#
+# Ручной запуск (для теста / вне расписания):
+#   sudo systemctl start sihacleanup.service
+#   journalctl -u sihacleanup --since "1 min ago" --no-pager
+#
+# Флаг в .env:
+#   CLEANUP_ENABLED=false   (dry-run: только считает сколько бы удалил)
+#   CLEANUP_RETENTION_DAYS=60
+#   CLEANUP_BATCH_SIZE=10000
+#
+# Что удаляется старше N дней:
+#   device_traffic_snapshots (перед удалением архивируется в
+#     devices.lifetime_traffic_up/down_bytes — сумма не теряется),
+#   notification_log, audit_log, subscription_telemetry, device_ip_log.
+#
+# Что НЕ трогается: transactions, payments, devices_history (юзер видит
+# эту историю в ЛК/боте/админке).
+
+[Unit]
+Description=SihaVPN retention cleanup + MV refresh (daily 04:00)
+After=network.target postgresql.service sihaautodelete.service
+Wants=postgresql.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/vpn_billing/backend/siha-billing
+ExecStart=/opt/vpn_billing/backend/venv/bin/python -m workers.cleanup
+# Нужны только DB_PASS + базовые креды config.py (без TG/email — cleanup
+# не шлёт уведомлений). Полный набор LoadCredentialEncrypted оставлен как
+# у остальных юнитов на случай если позже добавим уведомления «удалено X строк».
+LoadCredentialEncrypted=BOT_TOKEN:/etc/credstore.encrypted/BOT_TOKEN
+LoadCredentialEncrypted=DB_PASS:/etc/credstore.encrypted/DB_PASS
+LoadCredentialEncrypted=ADMIN_PASSWORD_HASH:/etc/credstore.encrypted/ADMIN_PASSWORD_HASH
+LoadCredentialEncrypted=ADMIN_SECRET:/etc/credstore.encrypted/ADMIN_SECRET
+LoadCredentialEncrypted=SESSION_SECRET:/etc/credstore.encrypted/SESSION_SECRET
+LoadCredentialEncrypted=SERVERS_FERNET_KEY:/etc/credstore.encrypted/SERVERS_FERNET_KEY
+LoadCredentialEncrypted=PLATEGA_MERCHANT_ID:/etc/credstore.encrypted/PLATEGA_MERCHANT_ID
+LoadCredentialEncrypted=PLATEGA_API_KEY:/etc/credstore.encrypted/PLATEGA_API_KEY
+LoadCredentialEncrypted=RESEND_API_KEY:/etc/credstore.encrypted/RESEND_API_KEY
+LoadCredentialEncrypted=TURNSTILE_SECRET_KEY:/etc/credstore.encrypted/TURNSTILE_SECRET_KEY
+StandardOutput=journal
+StandardError=journal

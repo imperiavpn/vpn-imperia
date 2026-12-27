@@ -1,0 +1,10 @@
+# Аргументы для prometheus-node-exporter. Управляется Ansible-ролью.
+# Биндимся на loopback — VictoriaMetrics на этом же VDS заберёт.
+#
+# systemd-коллектор (node_exporter_systemd_enabled) добавляет метрики состояния
+# systemd-юнитов: node_systemd_unit_state{name,state} и
+# node_systemd_timer_last_trigger_seconds{name}. Скоуп — через unit-include
+# (только наши + инфра-юниты), чтобы не раздувать кардинальность. systemd читает
+# состояние юнитов по D-Bus read-only (привилегии не нужны).
+{% set _sysd = (' --collector.systemd --collector.systemd.unit-include=' ~ node_exporter_systemd_unit_include) if (node_exporter_systemd_enabled | default(true)) else '' %}
+ARGS="--web.listen-address={{ node_exporter_bind }}:{{ node_exporter_port }}{{ _sysd }}"

@@ -1,0 +1,2 @@
+# Дефолты для роли sihaadmin.
+# sihaadmin_port берётся из group_vars/all.yml (8001).

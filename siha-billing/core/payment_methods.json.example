@@ -1,0 +1,8 @@
+{
+  "_comment": "Способы оплаты: что видит клиент в боте/ЛК и КАКОЙ провайдер их принимает. Правится в Админка → Платежи → «Способы оплаты» (или здесь, как файл). id — свой короткий ключ; provider: platega|lava; code — код метода У ПРОВАЙДЕРА (Platega: 2=СБП, 11=карта, 13=крипта; Lava: значения PayServiceEnum — sbp, card, sber_pay, mir_pay, mir_card, lava_pay_in). enabled=false прячет способ, не удаляя настройку. Порядок в списке = порядок кнопок.",
+  "methods": [
+    {"id": "sbp",    "title": "СБП",              "emoji": "⚡", "icon": "", "provider": "platega", "code": "2",  "enabled": true},
+    {"id": "card",   "title": "Банковская карта", "emoji": "💳", "icon": "", "provider": "platega", "code": "11", "enabled": true},
+    {"id": "crypto", "title": "Криптовалюта",     "emoji": "🪙", "icon": "", "provider": "platega", "code": "13", "enabled": true}
+  ]
+}

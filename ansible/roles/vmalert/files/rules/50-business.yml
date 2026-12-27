@@ -1,0 +1,61 @@
+# Бизнес-алерты: подозрительная активность, аномалии, безопасность.
+
+groups:
+  - name: business
+    interval: 30s
+    rules:
+      - alert: BruteForceSpike
+        # Рейт-лимит сработал > 5/мин на одном эндпоинте — кто-то долбит.
+        expr: sum by (endpoint) (rate(sihavpn_rate_limited_total[5m])) > 0.083
+        for: 5m
+        labels:
+          severity: warning
+          service: app
+        annotations:
+          summary: 'Брутфорс на {{ $labels.endpoint }}'
+          description: 'Rate-limit срабатывает {{ $value | printf "%.2f" }} раз/с. Проверьте sihavpn_login_attempts по result.'
+
+      - alert: AdminLoginBruteForce
+        # Брутфорс именно по /admin/login. Самое критичное.
+        expr: rate(sihavpn_login_attempts_total{source="admin",result="wrong_password"}[5m]) > 0.05
+        for: 3m
+        labels:
+          severity: critical
+          service: sihaadmin
+        annotations:
+          summary: 'Брутфорс админ-пароля'
+          description: '{{ $value | printf "%.2f" }} wrong/s. Возможно IP уже в whitelist (тогда смените ADMIN_PASSWORD).'
+
+      - alert: AdminTwoFAFailures
+        expr: rate(sihavpn_login_attempts_total{source="admin",result="2fa_wrong"}[5m]) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+          service: sihaadmin
+        annotations:
+          summary: 'Подбор 2FA-кода админки'
+          description: '{{ $value | printf "%.2f" }} wrong codes/s. Кто-то знает пароль и сидит в той же подсети.'
+
+      - alert: PaymentsChargebackSpike
+        expr: increase(sihavpn_payments_total{status="chargebacked"}[1h]) > 0
+        labels:
+          severity: warning
+          service: payments
+        annotations:
+          summary: 'Chargeback за последний час'
+          description: 'Count: {{ $value | printf "%.0f" }}. Проверьте refunds + payment provider.'
+
+      - alert: PaymentsNoConfirmedActivity
+        # За рабочий день обычно проходят платежи. 4 часа без confirmed —
+        # либо провайдер лежит, либо у нас баг в callback. Только дневное
+        # время (12:00-20:00 UTC = 15:00-23:00 MSK), чтобы ночью не флудило.
+        expr: |
+          increase(sihavpn_payments_total{status="confirmed"}[4h]) == 0
+          and on() hour() >= 12 and hour() <= 20
+        for: 15m
+        labels:
+          severity: warning
+          service: payments
+        annotations:
+          summary: 'За 4 часа НИ ОДНОГО confirmed-платежа'
+          description: 'Дневное время, обычно есть оплаты. Проверьте Platega callback / .env credentials.'

@@ -1,0 +1,73 @@
+---
+# Роль common: базовая подготовка системы.
+#  - чтение deployment-specific значений из .env (read_env.yml) — runs always
+#  - apt update + установка системных пакетов (curl, htop, python3-venv и т.д.)
+#  - настройка timezone
+#  - проверка существования проектной директории и venv'а
+#
+# Идемпотентна: повторный запуск ничего не меняет, кроме обновления apt-кеша
+# (если он устарел больше 24 часов).
+
+- name: Подгрузить значения из .env проекта (всегда, для любого --tags)
+  ansible.builtin.include_tasks: read_env.yml
+  tags: [always]
+
+- name: Обновить apt-кеш (если старше 24 часов)
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 86400
+  tags: [common, apt]
+
+- name: Установить базовые системные пакеты
+  ansible.builtin.apt:
+    name: "{{ common_apt_packages }}"
+    state: present
+  tags: [common, apt]
+
+- name: Установить timezone
+  community.general.timezone:
+    name: "{{ common_timezone }}"
+  tags: [common, timezone]
+  # community.general может отсутствовать на свежей машине — это ОК,
+  # таска просто пропустится с warning. Установка коллекции:
+  #   ansible-galaxy collection install community.general
+  ignore_errors: true
+
+- name: Проверить существование проектной директории
+  ansible.builtin.stat:
+    path: "{{ project_dir }}"
+  register: project_dir_stat
+  when: common_ensure_project_dir
+  tags: [common, project]
+
+- name: Предупреждение если проектная директория отсутствует
+  ansible.builtin.fail:
+    msg: |
+      Проектная директория {{ project_dir }} не найдена.
+      Клонируйте репозиторий ВРУЧНУЮ перед первым запуском playbook'а:
+        git clone <repo_url> {{ project_dir }}
+      Затем повторите запуск playbook'а.
+  when:
+    - common_ensure_project_dir
+    - not project_dir_stat.stat.exists
+  tags: [common, project]
+
+- name: Проверить существование venv'а
+  ansible.builtin.stat:
+    path: "{{ project_python }}"
+  register: venv_stat
+  tags: [common, project]
+
+- name: Создать venv если его нет
+  ansible.builtin.command:
+    cmd: python3 -m venv {{ project_venv }}
+    creates: "{{ project_python }}"
+  when: not venv_stat.stat.exists
+  tags: [common, project]
+
+- name: Установить/обновить зависимости из requirements.txt
+  ansible.builtin.pip:
+    requirements: "{{ project_dir }}/requirements.txt"
+    virtualenv: "{{ project_venv }}"
+    state: present
+  tags: [common, deps]

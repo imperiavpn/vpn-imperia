@@ -1,0 +1,68 @@
+---
+# SihaVPN master playbook. Запускает все роли по порядку.
+#
+# Использование:
+#   cd /opt/vpn_billing/backend/ansible
+#   ansible-playbook -i inventory.yml playbook.yml
+#
+# Запуск отдельной роли по тегам:
+#   ansible-playbook -i inventory.yml playbook.yml --tags common
+#   ansible-playbook -i inventory.yml playbook.yml --tags redis
+#
+# Dry-run (ничего не меняет, показывает diff):
+#   ansible-playbook -i inventory.yml playbook.yml --check --diff
+
+- name: SihaVPN — деплой инфраструктуры
+  hosts: localhost
+  become: true
+  gather_facts: true
+
+  roles:
+    - role: common
+      tags: [common, base]
+
+    - role: redis
+      tags: [redis]
+
+    - role: pgbouncer
+      tags: [pgbouncer]
+
+    - role: arq_worker
+      tags: [arq, workers]
+
+    - role: sihaadmin
+      tags: [sihaadmin, admin]
+
+    - role: pgbackrest
+      tags: [pgbackrest, backup]
+
+    - role: node_exporter
+      tags: [node_exporter, observability, exporters]
+
+    - role: redis_exporter
+      tags: [redis_exporter, observability, exporters]
+
+    - role: postgres_exporter
+      tags: [postgres_exporter, observability, exporters]
+
+    - role: victoriametrics
+      tags: [victoriametrics, vm, observability]
+
+    - role: vmagent
+      tags: [vmagent, observability]
+
+    - role: nginx
+      tags: [nginx, http, access]
+
+    - role: grafana
+      tags: [grafana, observability]
+
+    - role: alertmanager
+      tags: [alertmanager, alerts, observability]
+
+    - role: vmalert
+      tags: [vmalert, alerts, observability]
+
+    # Sprint 1.D.6+ — Loki/Promtail для централизованных логов
+    # - role: loki
+    #   tags: [observability, logs]
