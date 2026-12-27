@@ -81,7 +81,7 @@ def test_offline_process_boundary(expected_denials):
 
 def test_no_inherited_files_in_bundle():
     paths = {p.relative_to(check_package.BASE).as_posix() for p in check_package.package_paths()}
-    assert {"scripts/001_imperia.sql", "local.py", "core/imperia.py"} <= paths
+    assert {"scripts/001_imperia.sql", "scripts/002_subscriptions.sql", "local.py", "core/imperia.py"} <= paths
     assert not any(p.startswith(("scripts/systemd/", "tests/", "scripts/ops/", ".env"))
                    or p.endswith(".md") for p in paths)
     with pytest.raises(ValueError):
@@ -204,3 +204,22 @@ async def test_application_refuses_wrong_database():
 def test_current_settings_file_cannot_escape_profile():
     assert config_files._safe_path("business_settings.json") == str(bs.PATH)
     assert bs.PATH.parent == imperia.HOME
+
+
+def test_connected_sendmsg_validates_actual_peer(monkeypatch):
+    peer = MagicMock()
+    allowed = (imperia.HOST, imperia.REDIS_PORT)
+    peer.getpeername.return_value = allowed
+    with pytest.raises(PermissionError):
+        offline._check_event("socket.sendmsg", (peer, None))  # tests deny even local storage
+    monkeypatch.setattr(offline, "_TARGETS", {allowed})
+    offline._check_event("socket.sendmsg", (peer, None))
+    with pytest.raises(PermissionError):
+        offline._check_event("socket.sendmsg", (peer, ("192.0.2.1", 443)))
+    for address in (("192.0.2.1", 443), (imperia.HOST, 6379), "/tmp/example"):
+        peer.getpeername.return_value = address
+        with pytest.raises(PermissionError):
+            offline._check_event("socket.sendmsg", (peer, None))
+    peer.getpeername.side_effect = OSError("not connected")
+    with pytest.raises(PermissionError):
+        offline._check_event("socket.sendmsg", (peer, None))

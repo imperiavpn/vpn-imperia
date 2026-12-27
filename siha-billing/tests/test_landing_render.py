@@ -125,10 +125,11 @@ def test_pricing_item_uses_selected_plan_price():
     cfg["pricing"] = {"visible": True, "title": "Цены", "items": [
         {"plan_id": 7, "badge": "ХИТ", "title": "Мой тариф",
          "description": "круто", "features": ["A", "B"], "highlight": True}]}
-    plans = [{"id": 7, "name": "Standard", "price_per_day": 3.33,
-              "billing_period": "day", "price_tiers": {}, "description": "d"}]
+    from core.subscriptions import Tier
+    plans = [{"id": 7, "name": "Standard", "duration_days": 30,
+              "tiers": [Tier(2, 30000), Tier(5, 60050)], "description": "d"}]
     html = w._landing_sections_html(cfg, plans, [], "https://t.me/bot")
-    assert "3.33 ₽/день" in html      # цена из выбранного тарифа
+    assert "30 дн. · 2 устр. — 300 ₽ / 5 устр. — 600,50 ₽" in html      # цена из выбранного тарифа
     assert "Мой тариф" in html
     assert "ХИТ" in html
     # несуществующий тариф → карточка пропускается (не падаем)

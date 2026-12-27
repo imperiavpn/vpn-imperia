@@ -7,18 +7,19 @@ from pathlib import Path
 
 import asyncpg
 
-from core import config, imperia
+from core import imperia, offline
+
+offline.install()
 
 log = logging.getLogger("migrate")
 BASELINE = Path(__file__).with_name("001_imperia.sql")
+MIGRATIONS = (BASELINE, BASELINE.with_name("002_subscriptions.sql"))
 
 
-async def _seed_plans(conn) -> None:
-    await conn.execute(
-        """INSERT INTO plans (name, price_per_day, description, is_active, sort_order)
-           VALUES ('Standard', $1, 'Стандартный тариф — день одного устройства', TRUE, 0)""",
-        config.PRICE_PER_DEVICE,
-    )
+def migration_scripts():
+    for version, path in enumerate(MIGRATIONS, 1):
+        sql = path.read_text(encoding="utf-8")
+        yield version, sql, sha256(sql.encode()).hexdigest()
 
 
 async def migrate(conn):
@@ -37,26 +38,31 @@ async def migrate(conn):
                 applied_at timestamptz NOT NULL DEFAULT now()
             );
         """)
-        sql = BASELINE.read_text(encoding="utf-8")
-        digest = sha256(sql.encode()).hexdigest()
-        applied = await conn.fetchval("SELECT digest FROM imperia_meta.migrations WHERE version=1")
-        if applied is not None:
-            if digest != applied:
-                raise RuntimeError("Applied baseline changed. Add a new migration.")
-            log.info("001 already applied")
-            return
-        if await conn.fetchval("SELECT EXISTS (SELECT FROM pg_tables WHERE schemaname='public')"):
-            raise RuntimeError("Fresh, empty VPN Imperia database required")
-        await conn.execute(sql)
-        await _seed_plans(conn)
-        await conn.execute("INSERT INTO imperia_meta.migrations(version, digest) VALUES(1, $1)", digest)
-        await conn.execute("""
-            REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-            GRANT USAGE ON SCHEMA public TO imperia_app;
-            GRANT MAINTAIN ON user_traffic_total, user_topup_stats TO imperia_app;
-            GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO imperia_app;
-            GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO imperia_app;
-        """)
+        rows = await conn.fetch("SELECT version, digest FROM imperia_meta.migrations ORDER BY version")
+        if [row["version"] for row in rows] != list(range(1, len(rows) + 1)) or len(rows) > len(MIGRATIONS):
+            raise RuntimeError("Unknown or incomplete migration history")
+        for version, sql, digest in migration_scripts():
+            if version <= len(rows):
+                if rows[version - 1]["digest"] != digest:
+                    raise RuntimeError(f"Applied migration {version:03} changed. Add a new migration.")
+                continue
+            if version == 1 and await conn.fetchval(
+                "SELECT EXISTS (SELECT FROM pg_tables WHERE schemaname='public')"
+            ):
+                raise RuntimeError("Fresh, empty VPN Imperia database required")
+            await conn.execute(sql)
+            if version == 1:
+                await conn.execute("""
+                    REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+                    GRANT USAGE ON SCHEMA public TO imperia_app;
+                    GRANT MAINTAIN ON user_traffic_total, user_topup_stats TO imperia_app;
+                    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO imperia_app;
+                    GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO imperia_app;
+                """)
+            await conn.execute(
+                "INSERT INTO imperia_meta.migrations(version, digest) VALUES($1, $2)", version, digest,
+            )
+            log.info("Applied migration %03d", version)
 
 
 async def main():

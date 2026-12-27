@@ -40,7 +40,14 @@ def _guard(event, args):
 def _check_event(event, args):
     if event in ("socket.connect", "socket.sendto", "socket.sendmsg"):
         addr = args[1]
-        if not isinstance(addr, tuple):
+        # asyncio on Linux may batch writes on an already connected TCP socket.
+        # sendmsg then supplies no destination. Validate the actual peer instead.
+        if event == "socket.sendmsg" and addr is None:
+            try:
+                addr = args[0].getpeername()
+            except OSError as exc:
+                raise PermissionError("VPN Imperia: unconnected socket") from exc
+        if not isinstance(addr, tuple) or len(addr) < 2:
             raise PermissionError("VPN Imperia: local IPC disabled")
         # Windows builds socketpair() with a private loopback connection.
         if sys.platform == "win32" and event == "socket.connect" and addr[0] == "127.0.0.1":

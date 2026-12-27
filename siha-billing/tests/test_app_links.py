@@ -15,7 +15,7 @@ import pytest
 
 from core import app_links, config
 
-URL = "https://sihavpn.site/sub/17f06500-f5e8-4143-8a70-2a4a62fc83e6"
+URL = "https://imperia.invalid/sub/00000000-0000-0000-0000-000000000001"
 
 
 def _decrypt_crypt1(deeplink: str) -> str:
@@ -43,19 +43,15 @@ async def test_incy_crypt1_roundtrip():
 
 def test_incy_crypt1_wire_compatible_with_reference():
     """Детерминированный вектор из @incy/link-encoder (encryptLinkDeterministic,
-    iv=0102..0c, name=SihaVPN) — «золотой» вектор wire-совместимости. Если K1
+    iv=0102..0c, name=VPN Imperia, Node.js AES-GCM) — «золотой» вектор wire-совместимости. Если K1
     или формат payload/wire изменятся — тест упадёт."""
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     key = base64.b64decode("9tQOoMioiZ18aC0Jug1BZd/is91F5rs+JcsjPPAMJGI=")
     iv = bytes.fromhex("0102030405060708090a0b0c")
-    payload = '{"n":"SihaVPN","url":"' + URL + '","v":1}'
+    payload = '{"n":"VPN Imperia","url":"' + URL + '","v":1}'
     ct = AESGCM(key).encrypt(iv, payload.encode("utf-8"), None)
     wire = base64.urlsafe_b64encode(iv + ct).rstrip(b"=").decode()
-    expected = (
-        "incy://crypt1/AQIDBAUGBwgJCgsMoQlKOOfeGebIumxixG8Oe27kkobrTvlC4rlbBb_"
-        "BOa1YWgqkhbnBMDjyfqKBViCrZN21hlULcvQ9ChOv--faK81tyUc8843GdNNRse9KWl1"
-        "z6qfKNQh2Qqzj3VZAbq_ib2yL1AkQP_WE9Ok"
-    )
+    expected = "incy://crypt1/AQIDBAUGBwgJCgsMoQlKOOfeHN_u-3Nf-ihQMHq00oakHv0UrOtAS-SeOf4fFBW5m_LAMC25OL-CVWPzN5T2xQIUculrD0an5uPGL85wwQs785DEONcAt-0BCVVwv6HYKRowUKbjgvwDKHTtoPt24WcbV4P10HAGteB9NtlF"
     assert "incy://crypt1/" + wire == expected
 
 

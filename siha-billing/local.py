@@ -123,11 +123,14 @@ async def verify_pg():
         if tuple(row) != (env.APP_ROLE, env.DATABASE, env.PROFILE, False, False, False, False):
             raise RuntimeError("Wrong application role or permissions")
         for table in ("users", "devices", "servers", "master_ips", "domain_pool",
-                      "edge_domains", "cdn_fronts", "node_tokens", "payments"):
+                      "edge_domains", "cdn_fronts", "node_tokens", "payments",
+                      "subscriptions", "subscription_periods", "subscription_orders"):
             if await conn.fetchval(f"SELECT EXISTS (SELECT FROM {table})"):
                 raise RuntimeError(f"Expected an empty table: {table}")
-        if await conn.fetchval("SELECT count(*) FROM plans") != 1:
-            raise RuntimeError("Expected one starter plan")
+        if await conn.fetchval("SELECT EXISTS (SELECT FROM plans WHERE is_active)"):
+            raise RuntimeError("Legacy plan still active")
+        if await conn.fetchval("SELECT has_table_privilege('tariffs', 'INSERT')"):
+            raise RuntimeError("Application role can publish tariffs")
         tx = conn.transaction()
         await tx.start()
         try:
@@ -136,7 +139,7 @@ async def verify_pg():
             await conn.execute("DELETE FROM users WHERE user_id = 123456")
         finally:
             await tx.rollback()
-        print("Verified local PostgreSQL role, grants, empty registries and one starter plan.")
+        print("Verified local PostgreSQL role, grants, empty registries and disabled legacy plans.")
     finally:
         await conn.close()
 

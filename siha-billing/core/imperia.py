@@ -74,7 +74,7 @@ def validate_business(data):
             continue
         if key in DISABLED and value is False:
             continue
-        if key in BUSINESS and not isinstance(value, (dict, list)):
+        if key in BUSINESS and not isinstance(value, dict | list):
             if isinstance(value, float) and not math.isfinite(value):
                 raise ValueError("Non-finite number")
             if not isinstance(value, str) or re.fullmatch(r"[\w ,+-]*|\d+\.\d+", value):

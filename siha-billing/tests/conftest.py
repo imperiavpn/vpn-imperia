@@ -22,11 +22,14 @@ offline.install(unit_tests=True)
 import http.client
 import smtplib
 from collections import Counter
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import aiohttp
 import aiosmtplib
-import asyncssh
+# SSH is blocked below. Skip optional native library discovery (ldconfig/ld)
+# during the import, without relaxing the subprocess guard for the suite.
+with patch("ctypes.util.find_library", return_value=None):
+    import asyncssh
 import httpx
 import pytest
 

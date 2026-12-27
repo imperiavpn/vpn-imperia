@@ -30,7 +30,7 @@ async def render():
                                      base_url=origin) as client:
             with patch.object(admin_auth, "_is_authed", return_value=path == "/admin"), \
                     patch.object(admin_auth, "_admin_pwd_hash", "fixture"), \
-                    patch.object(web.users_store, "get_plans", AsyncMock(return_value=[])):
+                    patch.object(web.subscriptions, "catalogue", AsyncMock(return_value=[])):
                 response = await client.get(path)
             response.raise_for_status()
             check_text(path, response.text)

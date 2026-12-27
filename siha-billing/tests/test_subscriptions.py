@@ -1,0 +1,117 @@
+"""Stage 7.1: duration-based pricing shared by all clients."""
+from datetime import UTC, datetime, timedelta, timezone
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from core.subscriptions import Period, Tariff, Tier, next_period
+from scripts import migrate
+
+START = datetime(2028, 2, 1, 10, 30, tzinfo=UTC)
+PLAN = Tariff("3 месяца", 90, (Tier(5, 180_000), Tier(2, 90_000), Tier(3, 120_000)))
+
+
+@pytest.mark.parametrize(("devices", "price"), [
+    (0, 100), (-1, 200), (1.5, 100), (True, 100), (2, -1), (2, 10.1), (2, True), (2, 2**63),
+])
+def test_invalid_tiers(devices, price):
+    with pytest.raises(ValueError):
+        Tier(devices, price)
+
+
+@pytest.mark.parametrize(("days", "name", "tiers"), [
+    (0, "test", (Tier(1, 0),)), (1.5, "test", (Tier(1, 1),)), (1, " ", (Tier(1, 1),)),
+    (30, "test", ()), (30, "test", (Tier(2, 100), Tier(2, 120))),
+    (30, "test", (Tier(2, 100), Tier(3, 90))),
+])
+def test_invalid_tariffs(days, name, tiers):
+    with pytest.raises(ValueError):
+        Tariff(name, days, tiers)
+
+
+@pytest.mark.parametrize("days", [1, 30, 90, 180, 365])
+def test_fixed_term_not_calendar_month(days):
+    tariff = Tariff("Произвольное название", days, (Tier(2, 79999),))
+    start = START.astimezone(timezone(timedelta(hours=3)))
+    p = next_period(tariff, 2, start)
+    assert p.starts_at == START and p.starts_at.tzinfo == UTC
+    assert p.ends_at == START + timedelta(days=days)
+    assert p.active_at(START) and not p.active_at(p.ends_at)
+    assert p.tier.total_kopecks == 79999
+    with pytest.raises(ValueError):
+        next_period(tariff, 3, start)
+
+
+def test_free_or_paid_trial_pricing():
+    for price in (0, 1000):
+        trial = Tariff("Пробный", 3, (Tier(1, price),))
+        assert next_period(trial, 1, START).tier.total_kopecks == price
+
+
+def test_renewal_appends_lower_tier_and_preserves_current_period():
+    current = next_period(PLAN, 5, START)
+    future = next_period(PLAN, 2, START + timedelta(days=12), paid_until=current.ends_at)
+    assert current.tier.device_limit == 5
+    assert future.starts_at == current.ends_at
+    assert not future.active_at(current.ends_at - timedelta(microseconds=1))
+    assert future.active_at(current.ends_at) and future.tier.device_limit == 2
+    assert future.ends_at == START + timedelta(days=180)
+
+
+def test_lapsed_renewal():
+    renewed = next_period(PLAN, 3, START, paid_until=START - timedelta(days=4))
+    assert renewed.starts_at == START
+
+
+def test_upgrade_only_charges_remaining_time():
+    p = next_period(PLAN, 2, START)
+    upgraded, charge = p.upgrade(PLAN, 5, START + timedelta(days=60))
+    assert charge == 30_000 and upgraded.tier == Tier(5, 180_000)
+    assert upgraded.ends_at == p.ends_at and upgraded.starts_at == p.starts_at
+    assert p.tier.device_limit == 2
+
+
+def test_subday_precision_and_half_kopeck_rounding():
+    tariff = Tariff("Тест", 1, (Tier(1, 100), Tier(2, 103)))
+    p = next_period(tariff, 1, START)
+    assert p.upgrade(tariff, 2, START + timedelta(hours=12))[1] == 2
+    with pytest.raises(ValueError, match="kopeck"):
+        p.upgrade(tariff, 2, p.ends_at - timedelta(seconds=1))
+
+
+@pytest.mark.parametrize(("limit", "offset"), [(2, 30), (3, 30), (4, 30), (5, -1), (5, 90)])
+def test_invalid_upgrade(limit, offset):
+    with pytest.raises(ValueError):
+        next_period(PLAN, 3, START).upgrade(PLAN, limit, START + timedelta(days=offset))
+
+
+def test_invalid_instant_or_period():
+    with pytest.raises(ValueError):
+        next_period(PLAN, 2, START.replace(tzinfo=None))
+    with pytest.raises(ValueError):
+        Period(START, START, PLAN.tier(2))
+    with pytest.raises(ValueError):
+        Period(START, START + timedelta(hours=2), PLAN.tier(2))
+
+
+def test_real_sql_files_and_baseline_digest():
+    scripts = list(migrate.migration_scripts())
+    assert [v for v, _, _ in scripts] == [1, 2]
+    assert scripts[0][2] == "eb0cc018ca07fcc946dc93c98701c6233ee0e5a3378fee2e1bd78989dddca9be"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("history", [
+    [{"version": 1, "digest": "tampered"}],
+    [{"version": 2, "digest": "gap"}],
+    [{"version": i, "digest": d} for i, _, d in migrate.migration_scripts()]
+    + [{"version": 3, "digest": "newer"}],
+])
+async def test_migration_aborts_on_drift(history):
+    conn = MagicMock()
+    conn.fetchval = AsyncMock(return_value=True)
+    conn.fetch = AsyncMock(return_value=history)
+    conn.execute = AsyncMock()
+    with pytest.raises(RuntimeError, match="migration"):
+        await migrate.migrate(conn)
+    assert conn.execute.await_count == 2  # lock and metadata, no application DDL

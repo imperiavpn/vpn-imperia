@@ -88,7 +88,7 @@ from stores import bypass
 from stores import bypass_settings
 from stores import cdn_fronts_store
 
-from stores import users_store
+from stores import users_store, subscriptions
 from stores import conn_templates
 
 from core import utils
@@ -179,7 +179,7 @@ async def local_preview(request, call_next):
     """The offline simulation has its own entry point. Keep the web preview read-only."""
     path = request.url.path
     if request.method not in {"GET", "HEAD"} or not (
-        path in {"/", "/health", "/health/ready", "/metrics", "/favicon.ico"}
+        path in {"/", "/pricing", "/health", "/health/ready", "/metrics", "/favicon.ico"}
         or path.startswith("/api/brand/")
     ):
         return JSONResponse({"status": "disabled", "profile": config.PROFILE}, status_code=403)
@@ -7646,6 +7646,15 @@ def _landing_app_cards() -> list[dict]:
     return [cards[a] for a in order]
 
 
+def _tariff_price_label(plan: dict) -> str:
+    def option(tier):
+        rub, kop = divmod(tier.total_kopecks, 100)
+        price = f"{rub},{kop:02}" if kop else str(rub)
+        return f"{tier.device_limit} устр. — {price} ₽"
+
+    return f"{plan['duration_days']} дн. · " + " / ".join(map(option, plan["tiers"]))
+
+
 def _landing_sections_html(cfg: dict, plans: list, app_cards: list, bot_link: str) -> str:
     """Собирает HTML секций лендинга из редактируемого cfg + авто-данных
     (тарифы/приложения). Каждая секция рисуется только при visible!=False."""
@@ -7904,10 +7913,6 @@ def _landing_sections_html(cfg: dict, plans: list, app_cards: list, bot_link: st
         s = cfg.get("pricing", {})
         plans_by_id = {int(p["id"]): p for p in plans}
 
-        def _price_of(p):
-            grid = bypass.effective_tier_prices(p.get("price_tiers"), bypass_settings.tier_prices())
-            return bypass.plan_price_label(p.get("billing_period"), p.get("price_per_day"), grid)
-
         def _pricing_card(*, badge, price, title, desc, features, highlight):
             border = ("border-blue-500 ring-1 ring-blue-500/40" if highlight
                       else "border-gray-800")
@@ -7944,7 +7949,7 @@ def _landing_sections_html(cfg: dict, plans: list, app_cards: list, bot_link: st
                     continue          # тариф не найден/выключен → карточку пропускаем
                 cards += _pricing_card(
                     badge=it.get("badge") or "",
-                    price=_price_of(p),
+                    price=_tariff_price_label(p),
                     title=(it.get("title") or p.get("name") or ""),
                     desc=(it.get("description") or p.get("description") or ""),
                     features=it.get("features") or [],
@@ -7952,7 +7957,7 @@ def _landing_sections_html(cfg: dict, plans: list, app_cards: list, bot_link: st
         else:
             for p in plans:
                 cards += _pricing_card(
-                    badge=p.get("name") or "", price=_price_of(p),
+                    badge=p.get("name") or "", price=_tariff_price_label(p),
                     title=p.get("name") or "", desc=p.get("description") or "",
                     features=[], highlight=False)
         if not cards:
@@ -8076,8 +8081,7 @@ async def landing(request: Request):
     # Контент лендинга (редактируемый через админку) + авто-секции из БД/apps.json.
     cfg = landing_store.load()
     async with app.state.db.acquire() as conn:
-        _plans = await users_store.get_plans(conn, active_only=True)
-    _plans = [p for p in _plans if not p.get("is_private")]
+        _plans = await subscriptions.catalogue(conn)
     app_cards = _landing_app_cards()
     sections_html = _landing_sections_html(cfg, _plans, app_cards, bot_link)
     # Google-вход (GSI) — только если задан публичный Client ID.
@@ -8495,27 +8499,14 @@ async def page_terms():
 
 @app.get("/pricing", response_class=HTMLResponse)
 async def page_pricing(request: Request):
-    # Авторизованному юзеру показываем и приватные тарифы, к которым у него есть
-    # доступ (get_plans_for_user учитывает grant'ы) — как в боте. Гостю — только
-    # публичные активные.
-    user_id = await _user_id_from_request(request)
-    async with app.state.db.acquire() as conn:
-        if user_id:
-            plans = await users_store.get_plans_for_user(
-                conn, user_id, active_only=True)
-        else:
-            plans = await users_store.get_plans(conn, active_only=True)
-    if not user_id:
-        plans = [p for p in plans if not p.get("is_private")]
     import html as _html
-    default_grid = bypass_settings.tier_prices()
+    async with app.state.db.acquire() as conn:
+        plans = await subscriptions.catalogue(conn)
     desc_map: dict[str, dict] = {}
     row_list = []
     if plans:
         for p in plans:
-            grid = bypass.effective_tier_prices(p.get("price_tiers"), default_grid)
-            price_label = bypass.plan_price_label(
-                p.get("billing_period"), p.get("price_per_day"), grid)
+            price_label = _tariff_price_label(p)
             desc = (p.get("description") or "").strip()
             if desc:
                 # Ключ = plan_id (не позиционный индекс): позволяет deep-link
@@ -8536,15 +8527,9 @@ async def page_pricing(request: Request):
             )
         rows_html = "".join(row_list)
     else:
-        rows_html = (
-            f'<tr class="border-t border-gray-700">'
-            f'<td class="px-4 py-3 font-semibold whitespace-nowrap">Standard</td>'
-            f'<td class="px-4 py-3 whitespace-nowrap">{config.PRICE_PER_DEVICE:.2f} ₽/день</td>'
-            f'<td class="px-4 py-3"><span class="text-gray-500">—</span></td>'
-            f'</tr>'
-        )
+        rows_html = '<tr><td colspan="3">Тарифы скоро появятся.</td></tr>'
     body = f"""
-        <p class="mb-6">Стоимость зависит от тарифа: подневные тарифы оплачиваются ежедневно с баланса (за каждую активную подписку), месячные — разовым платежом за выбранный период.</p>
+        <p class="mb-6">Указана полная стоимость за выбранный срок и количество устройств.</p>
         <div class="overflow-x-auto bg-gray-800 rounded-2xl border border-gray-700">
             <table class="min-w-full text-sm">
                 <thead class="bg-gray-700 text-gray-200">
@@ -8559,8 +8544,7 @@ async def page_pricing(request: Request):
                 </tbody>
             </table>
         </div>
-        <p class="text-xs text-gray-400 mt-4">Если баланса недостаточно — подписка автоматически приостанавливается до пополнения. Никаких автоматических списаний картой не происходит.</p>
-    """ + _PRICING_DESC_MODAL.replace("__DESC_JSON__", json.dumps(desc_map, ensure_ascii=False))
+    """ + _PRICING_DESC_MODAL.replace("__DESC_JSON__", json.dumps(desc_map, ensure_ascii=False).replace("<", "\\u003c"))
     return HTMLResponse(_doc_page(title="Тарифы", body=body))
 
 

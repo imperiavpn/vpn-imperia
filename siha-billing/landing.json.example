@@ -33,6 +33,11 @@
     "visible": false,
     "items": []
   },
+  "pricing": {
+    "title": "Тарифы",
+    "visible": true,
+    "items": []
+  },
   "faq": {
     "title": "О стенде",
     "items": [
