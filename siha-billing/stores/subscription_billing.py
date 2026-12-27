@@ -5,6 +5,8 @@ from datetime import datetime
 from core import db
 from core.billing import Promo, Rules, integer, normalize_code
 from core.subscriptions import Order
+from core.draws import Policy
+from stores import draws
 
 
 async def rules(conn, *, lock=False) -> Rules:
@@ -19,7 +21,7 @@ async def rules(conn, *, lock=False) -> Rules:
     return Rules(**row)
 
 
-async def save_rules(conn, settings: Rules):
+async def save_rules(conn, settings: Rules, policy: Policy | None = None):
     async with conn.transaction():
         await conn.execute("SELECT FROM billing_rules WHERE singleton FOR UPDATE")
         if settings.active_draw:
@@ -28,6 +30,11 @@ async def save_rules(conn, settings: Rules):
                    ON CONFLICT (code) DO UPDATE SET allow_referral=excluded.allow_referral""",
                 settings.active_draw, settings.allow_referral,
             )
+            if policy:
+                await conn.execute(
+                    "UPDATE draw_policies SET extra_enabled=$2, step_kopecks=$3 WHERE code=$1",
+                    settings.active_draw, policy.extra_enabled, policy.step_kopecks,
+                )
         await conn.execute(
             """UPDATE billing_rules SET threshold_kopecks=$1, bonus_kopecks=$2,
                rate_bps=$3, active_draw=$4 WHERE singleton""",
@@ -138,6 +145,8 @@ async def settle(conn, order: Order, settings: Rules):
                VALUES ($1,$2,$2,'spend',$3)""",
             order.order_id, order.user_id, -order.referral_kopecks,
         )
+    if settings.active_draw:
+        await draws.award(conn, settings.active_draw, order)
     if not order.cash_kopecks:
         return
     inviter = await conn.fetchval(

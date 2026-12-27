@@ -605,11 +605,11 @@ async def save_trial(request: Request):
         return _need_login_json()
     try:
         data = await request.json()
-        if not isinstance(data, dict) or set(data) != {"enabled", "duration_days", "price_kopecks"}:
+        if not isinstance(data, dict) or set(data) != {"enabled", "duration_days", "price_kopecks", "base_tickets"}:
             raise ValueError("Incomplete trial settings")
         settings = TrialSettings(**data)
     except ValueError:
-        return JSONResponse({"status": "error", "msg": "Проверьте срок и цену пробного доступа."},
+        return JSONResponse({"status": "error", "msg": "Проверьте срок, цену и число билетов."},
                             status_code=422)
     await subscriptions.configure_trial(request.app.state.db, settings)
     return {"status": "ok", "trial": settings}

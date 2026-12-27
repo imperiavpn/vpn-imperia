@@ -121,7 +121,8 @@ async def admin_csrf_middleware(request: Request, call_next):
                      "/admin/api/config/file/save", "/admin/api/config/trial",
                      "/admin/api/config/device-policy",
                      "/admin/api/config/billing", "/admin/api/config/promos",
-                     "/admin/api/config/payments"} or path.startswith("/admin/static/")):
+                     "/admin/api/config/tariff-tickets", "/admin/api/config/draw-remind", "/admin/api/config/draw-export",
+                     "/admin/api/config/draw-phone", "/admin/api/config/payments"} or path.startswith("/admin/static/")):
         return JSONResponse({"status": "disabled", "profile": config.PROFILE}, status_code=403)
     if (
         _CSRF_ALLOWED

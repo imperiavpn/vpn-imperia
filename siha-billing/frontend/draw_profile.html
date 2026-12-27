@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Мои билеты · VPN Imperia</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:6vh 1rem;background:#141416;color:#f6f3eb;font:16px/1.5 system-ui,sans-serif}
+main{max-width:28rem;margin:auto;padding:clamp(1.25rem,5vw,2.25rem);background:#212124;border:1px solid #494034;border-radius:20px}
+header{letter-spacing:.18em;font-size:.8rem;color:#ebc685}
+h1{font-size:1.75rem;margin:.75rem 0 0}
+p{color:#d2cec6;margin-top:.35rem;overflow-wrap:anywhere}
+input,button{display:block;width:100%;padding:.9rem 1rem;border-radius:10px;font:inherit}
+input{margin:.5rem 0;background:#141416;color:inherit;border:1px solid #756952}
+button{border:none;margin-top:1.5rem;color:#191815;background:#ebc685;font-weight:650;cursor:pointer}
+output{display:block;margin-top:1rem;color:#ebc685}
+</style>
+<main>
+<header>VPN IMPERIA</header>
+<h1>Мои билеты</h1>
+<p id="summary">Загрузка…</p>
+<form hidden>
+<label>Телефон для связи
+<input name="phone" type="tel" autocomplete="tel" maxlength="48" placeholder="+7 (000) 000-00-00" required>
+</label>
+<small>Номер нужен для звонка при выигрыше. SMS не отправляем. Проверьте цифры перед сохранением.</small>
+<button>Добавить номер телефона</button>
+</form>
+<output role="status"></output>
+</main>
+<script>
+const form = document.querySelector('form');
+const statusLine = document.querySelector('output');
+const button = form.querySelector('button');
+async function profile(save) {
+  button.disabled = true;
+  statusLine.textContent = '';
+  try {
+    const options = {cache:'no-store'};
+    if (save) {
+      const csrf = await fetch('/api/csrf',options);
+      if (!csrf.ok) throw new Error('Обновите страницу.');
+      Object.assign(options, {method:'POST',
+        headers:{'Content-Type':'application/json','X-CSRF-Token':(await csrf.json()).token},
+        body:JSON.stringify({phone:form.elements.phone.value})});
+    }
+    const response = await fetch('/api/draw',options);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.msg || 'Обновите страницу.');
+    document.querySelector('#summary').textContent = data.code ?
+      data.code + ' · Билетов ' + data.tickets : 'Сейчас нет активного розыгрыша.';
+    form.elements.phone.value = data.phone || '';
+    button.textContent = data.phone ? 'Сохранить изменения' : 'Добавить номер телефона';
+    form.hidden = false;
+    if (save) statusLine.textContent = 'Номер сохранён.';
+  } catch (error) {
+    statusLine.textContent = error.message;
+  } finally { button.disabled = false; }
+}
+form.addEventListener('submit', event => {event.preventDefault(); profile(true);});
+profile(false);
+</script>
+</html>

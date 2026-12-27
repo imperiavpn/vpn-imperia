@@ -13,7 +13,9 @@ async function check(browser, { url, html, csp }) {
   const billing = {rules:{threshold_kopecks:10000, bonus_kopecks:5000, rate_bps:1000,
                           active_draw:null, allow_referral:false}, draws:[], promos:[]};
   let policy = {ttl_hours:24, update_hours:24};
-  let trial = {enabled:false, duration_days:3, price_kopecks:0};
+  let phone = null;
+  let tariffTickets = 0;
+  let trial = {enabled:false, duration_days:3, price_kopecks:0, base_tickets:0};
   await ctx.routeWebSocket("**/*", socket => {
     denied.push("WebSocket");
     return socket.close();
@@ -34,6 +36,24 @@ async function check(browser, { url, html, csp }) {
       return route.fulfill({ path: path.join(__dirname, "../frontend/static",
                                             path.basename(target.pathname)) });
     }
+    if (target.pathname === "/api/csrf") return route.fulfill({json:{token:"fixture"}});
+    if (target.pathname === "/api/draw") {
+      if (req.method() === "POST") {
+        assert.equal(req.headers()["x-csrf-token"], "fixture");
+        phone = req.postDataJSON().phone;
+      }
+      return route.fulfill({json:{code:"WINTER",tickets:3,phone}});
+    }
+    if (target.pathname === "/admin/api/config/tariff-tickets") {
+      if (req.method() === "POST") tariffTickets = req.postDataJSON().base_tickets;
+      return route.fulfill({json:{items:[{id:"1",name:"Тест",duration_days:3,is_active:true,base_tickets:tariffTickets}]}});
+    }
+    if (target.pathname === "/admin/api/config/draw-remind")
+      return route.fulfill({json:{sent:1,failed:0,simulated:true}});
+    if (target.pathname === "/admin/api/config/draw-phone")
+      return route.fulfill({json:{status:"ok"}});
+    if (target.pathname === "/admin/api/config/draw-export")
+      return route.fulfill({json:{code:"WINTER",tickets:2,csv:"MQ==",xlsx:"Mg=="}});
     if (target.pathname === "/admin/api/config/device-policy") {
       if (req.method() === "POST") policy = req.postDataJSON();
       return route.fulfill({ json:policy });
@@ -43,7 +63,12 @@ async function check(browser, { url, html, csp }) {
       return route.fulfill({ json: {status:"ok", trial} });
     }
     if (target.pathname === "/admin/api/config/billing") {
-      if (req.method() === "POST") billing.rules = req.postDataJSON();
+      if (req.method() === "POST") {
+        const {tickets,...rules} = req.postDataJSON();
+        billing.rules = rules;
+        billing.draws = [{...tickets,code:rules.active_draw,allow_referral:rules.allow_referral,
+                          tickets:3,participants:2,missing:1,eligible:2}];
+      }
       return route.fulfill({ json:billing });
     }
     if (target.pathname === "/admin/api/config/promos") {
@@ -73,6 +98,17 @@ async function check(browser, { url, html, csp }) {
       closeAuth();
     });
   }
+  if (new URL(url).pathname === "/draw") {
+    page.setDefaultTimeout(4000);
+    await page.getByText("WINTER · Билетов 3").waitFor();
+    await page.locator("input").fill("+00000000001");
+    await page.getByText("Добавить номер телефона").click();
+    await page.getByText("Номер сохранён.").waitFor();
+    await page.locator("input").fill("00000000002");
+    await page.getByText("Сохранить изменения").click();
+    await page.getByText("Номер сохранён.").waitFor();
+    assert.equal(phone, "00000000002");
+  }
   if (new URL(url).pathname === "/admin") {
     page.setDefaultTimeout(4000);
     await page.locator("#tab-sub-settings").click();
@@ -86,26 +122,52 @@ async function check(browser, { url, html, csp }) {
     const form = page.locator("#trial-form");
     await form.getByRole("checkbox").check();
     await form.locator("[name=days]").fill("7");
+    await form.locator("[name=tickets]").fill("1");
     await form.locator("[name=price]").fill("12,05");
     await form.getByRole("button").click();
     await form.getByText("Настройки сохранены.").waitFor();
-    assert.deepEqual(trial, {enabled:true, duration_days:7, price_kopecks:1205});
+    assert.deepEqual(trial, {enabled:true, duration_days:7, price_kopecks:1205, base_tickets:1});
     await page.locator("#tab-trial").click();
     await form.getByRole("checkbox").uncheck();
     await form.locator("[name=price]").fill("0");
     await form.getByRole("button").click();
     await form.getByText("Настройки сохранены.").waitFor();
-    assert.deepEqual(trial, {enabled:false, duration_days:7, price_kopecks:0});
+    assert.deepEqual(trial, {enabled:false, duration_days:7, price_kopecks:0, base_tickets:1});
+    await page.locator("#tab-plans").click();
+    await page.locator("#ticket-tariffs input").fill("6");
+    await page.locator("#ticket-tariffs button").click();
+    await page.getByText("Сохранено для новых заказов.").waitFor();
+    assert.equal(tariffTickets, 6);
     await page.locator("#tab-promo").click();
     const settings = page.locator("#referral-form");
     await settings.locator("[name=draw]").fill("WINTER");
-    assert.equal(await settings.getByRole("checkbox").isChecked(), false);
-    await settings.getByRole("checkbox").check();
+    assert.equal(await settings.locator("[name=allow]").isChecked(), false);
+    await settings.locator("[name=allow]").check();
+    assert.equal(await settings.locator("[name=extra]").isChecked(), false);
+    await settings.locator("[name=extra]").check();
+    await settings.locator("[name=stepAmount]").fill("350");
     await settings.locator("[name=rate]").fill("12,50");
     await settings.getByRole("button").click();
     await settings.getByText("Настройки сохранены.").waitFor();
     assert.deepEqual(billing.rules, {threshold_kopecks:10000, bonus_kopecks:5000,
       rate_bps:1250, active_draw:"WINTER", allow_referral:true});
+    assert.equal(billing.draws[0].step_kopecks,35000);
+    assert.equal(billing.draws[0].extra_enabled,true);
+    await page.locator("#draw-remind").click();
+    await page.getByText(/Имитатор получил 1/).waitFor();
+    await page.locator("#draw-export").click();
+    await page.getByText(/Готово · Билетов — 2/).waitFor();
+    for (const ext of ["csv","xlsx"]) {
+      const promise = page.waitForEvent("download");
+      await page.locator("[data-type="+ext+"]").click();
+      assert.equal((await promise).suggestedFilename(), "VPN-Imperia-WINTER."+ext);
+    }
+    const support = page.locator("#draw-support");
+    await support.locator("[name=user_id]").fill("1");
+    await support.locator("[name=case]").fill("2");
+    await support.locator("[name=phone]").fill("+00000000003");
+    await support.getByRole("button").click();
+    await support.getByText("Номер сохранён.").waitFor();
     const promo = page.locator("#discount-form");
     await promo.locator("[name=code]").fill("SPRING");
     await promo.locator("[name=kind]").selectOption("fixed");
@@ -140,7 +202,7 @@ async function check(browser, { url, html, csp }) {
 async function main() {
   const pages = JSON.parse(execFileSync(process.argv[2] || "python",
     ["-I", "-B", path.join(__dirname, "browser_pages.py")], {encoding: "utf8", maxBuffer: 8 << 20}));
-  assert.equal(pages.length, 3);
+  assert.equal(pages.length, 4);
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_BIN || undefined, headless: true,
     args: ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND",

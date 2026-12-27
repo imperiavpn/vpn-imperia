@@ -28,7 +28,7 @@
       <button id="tab-plans"    onclick="switchTab('plans')"    class="navbtn"><i class="fa-solid fa-tags"></i> <span>Тарифы</span></button>
       <button id="tab-payments" onclick="switchTab('payments')" class="navbtn"><i class="fa-solid fa-credit-card"></i> <span>Платежи</span></button>
       <button id="tab-events"   onclick="switchTab('events')"   class="navbtn"><i class="fa-solid fa-calendar-days"></i> <span>События</span></button>
-      <button id="tab-promo"    onclick="switchTab('promo')"    class="navbtn"><i class="fa-solid fa-ticket"></i> <span>Рефералы и промокоды</span></button>
+      <button id="tab-promo"    onclick="switchTab('promo')"    class="navbtn"><i class="fa-solid fa-ticket"></i> <span>Рефералы, розыгрыши и промокоды</span></button>
 
       <!-- Инфраструктура -->
       <div class="navsection">Инфраструктура</div>
@@ -87,6 +87,9 @@
         </label>
         <label>Цена за весь срок, ₽
           <input name="price" inputmode="decimal" pattern="[0-9]+([.,][0-9]{1,2})?" maxlength="17" required>
+        </label>
+        <label>Базовые билеты за пробный доступ
+          <input name="tickets" type="number" min="0" max="2147483647" required>
         </label>
         <small>При цене 0 ₽ доступ начнётся сразу. Изменения действуют только для новых заказов.</small>
         <button type="submit">Сохранить</button>
@@ -279,14 +282,11 @@
   </div>
 
   <!-- ТАРИФЫ -->
-  <div id="view-plans" class="hidden">
-    <div class="flex justify-between items-center mb-3">
-      <h2 class="text-lg font-bold">Тарифы</h2>
-      <button onclick="openPlanModal()" class="text-sm bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 px-3 py-1.5 rounded-lg font-semibold"><i class="fa-solid fa-plus mr-1"></i> Добавить</button>
-    </div>
-    <p class="text-xs text-gray-500 mb-4">Цена биллинга = сумма <code>price_per_day</code> по тарифам всех устройств юзера. Юзер выбирает тариф при добавлении устройства; сменить тариф — не чаще раза в 24 ч.</p>
-    <div id="plans-list" class="space-y-3"><div class="text-gray-500 text-center py-8">Загрузка...</div></div>
-  </div>
+  <section id="view-plans" class="hidden billing-panel">
+    <h2>Тарифы · Билеты</h2>
+    <p>Укажите число билетов за покупку или продление каждого тарифа. Для апгрейда учитывается только денежная доплата. Пробный доступ настраивается отдельно.</p>
+    <div id="ticket-tariffs"></div>
+  </section>
 
   <!-- СОБЫТИЯ -->
   <div id="view-events" class="hidden">
@@ -967,13 +967,47 @@
         <label>Со следующих платежей, %
           <input name="rate" inputmode="decimal" required>
         </label>
+        <h2>Розыгрыш</h2>
         <label>Код активного розыгрыша
           <input name="draw" list="billing-draws" maxlength="48" placeholder="Без розыгрыша">
         </label>
         <datalist id="billing-draws"></datalist>
         <label><input name="allow" type="checkbox"> Разрешить оплату с реферального баланса во время розыгрыша</label>
+        <label><input name="extra" type="checkbox"> Начислять дополнительные билеты за оплату</label>
+        <label>Один дополнительный билет за каждые, ₽
+          <input name="stepAmount" inputmode="decimal" value="350" required>
+        </label>
+        <small>Учитываются только реальные деньги после скидок и списания баланса. Остаток копится в акции, включая пробный доступ и доплаты за устройства. Базовые билеты задаются в разделах «Тарифы» и «Пробный доступ».</small>
         <small>Оставьте код пустым, чтобы завершить розыгрыш. Без розыгрыша списания разрешены.</small>
         <button type="submit">Сохранить настройки</button>
+      </fieldset>
+      <output role="status"></output>
+    </form>
+    <h2>Билеты для эфира</h2>
+    <form id="draw-actions">
+      <fieldset disabled>
+        <label>Активный или завершённый розыгрыш
+          <select name="campaign"></select>
+        </label>
+        <strong id="draw-counts"></strong>
+        <button type="button" id="draw-remind">Напомнить добавить номер</button>
+        <small>На стенде сообщения получают только имитаторы.</small>
+        <button type="button" id="draw-export">Подготовить XLSX и CSV</button>
+        <small>Один список для обоих файлов. Только участники с телефоном. Нумерация с 1 без пропусков.</small>
+        <div id="draw-files" hidden>
+          <button type="button" data-type="xlsx">Скачать Excel</button>
+          <button type="button" data-type="csv">Скачать CSV</button>
+        </div>
+      </fieldset>
+      <output role="status"></output>
+    </form>
+    <h2>Изменить телефон по обращению</h2>
+    <form id="draw-support">
+      <fieldset>
+        <label>ID аккаунта <input name="user_id" inputmode="numeric" required></label>
+        <label>Номер обращения <input name="case" inputmode="numeric" required></label>
+        <label>Новый телефон <input name="phone" type="tel" autocomplete="off" maxlength="48" required></label>
+        <button>Сохранить номер</button>
       </fieldset>
       <output role="status"></output>
     </form>

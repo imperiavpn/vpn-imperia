@@ -8,7 +8,7 @@ let srvInboundsCache=null;                          // кэш /api/inbounds/all 
 // C.0: карта id-таба → человекочитаемый заголовок (для mobile header'а).
 const TAB_TITLES = {
   dashboard:'Главная', users:'Пользователи', trial:'Пробный доступ', plans:'Тарифы',
-  payments:'Платежи', events:'События', promo:'Рефералы и промокоды',
+  payments:'Платежи', events:'События', promo:'Рефералы, розыгрыши и промокоды',
   servers:'Серверы', pools:'Пулы серверов', domains:'Домены', cdnfronts:'CDN-фронты', edgedomains:'Домены доступа', nodetokens:'Токены нод', conntemplates:'Шаблоны подключений', inbounds:'Inbounds',
   xrayretry:'Xray Retry', files:'Файлы', bot:'Бот',
   'sub-settings':'Подписка', landing:'Лендинг', content:'Контент сайта', system:'Система',
@@ -35,7 +35,7 @@ function switchTab(t){
   if(t==='servers') loadServers();
   if(t==='users') loadUsers();
   if(t==='trial') editTrial();
-  if(t==='plans') loadPlans();
+  if(t==='plans') loadTicketTariffs();
   if(t==='payments') loadSubscriptionPayments();
   if(t==='events') loadEvents();
   if(t==='domains') loadDomains();
@@ -5499,7 +5499,7 @@ async function editTrial(save = false) {
     options.method = 'POST';
     options.headers = {'Content-Type':'application/json'};
     options.body = JSON.stringify({enabled:fields.enabled.checked,
-      duration_days:fields.days.valueAsNumber, price_kopecks:price});
+      duration_days:fields.days.valueAsNumber, price_kopecks:price, base_tickets:fields.tickets.valueAsNumber});
   }
   form.dataset.busy = '1';
   group.disabled = true;
@@ -5511,6 +5511,7 @@ async function editTrial(save = false) {
     const trial = data.trial;
     fields.enabled.checked = trial.enabled;
     fields.days.value = trial.duration_days;
+    fields.tickets.value = trial.base_tickets;
     fields.price.value = String(trial.price_kopecks).padStart(3, '0').replace(/(..)$/, ',$1');
     output.textContent = save ? 'Настройки сохранены.' : '';
     group.disabled = false;
@@ -5576,9 +5577,18 @@ let drawPolicies = new Map();
 function selectDraw() {
   const code = drawInput.value.trim().toUpperCase();
   referralForm.elements.allow.disabled = !code;
-  referralForm.elements.allow.checked = drawPolicies.get(code) || false;
+  const d = drawPolicies.get(code);
+  const fields = referralForm.elements;
+  fields.allow.checked = d?.allow_referral || false;
+  fields.extra.disabled = !code;
+  fields.extra.checked = d?.extra_enabled || false;
+  fields.stepAmount.disabled = !fields.extra.checked;
+  fields.stepAmount.value = d?.step_kopecks ? billingDecimal(d.step_kopecks) : '350';
 }
 drawInput.addEventListener('input', selectDraw);
+referralForm.elements.extra.addEventListener('change', event => {
+  referralForm.elements.stepAmount.disabled = !event.target.checked;
+});
 
 function renderDiscounts(promos) {
   const box = document.getElementById('discount-list');
@@ -5618,7 +5628,7 @@ async function loadBilling() {
     f.bonus.value = billingDecimal(rules.bonus_kopecks);
     f.rate.value = billingDecimal(rules.rate_bps);
     f.draw.value = rules.active_draw || '';
-    drawPolicies = new Map(draws.map(d => [d.code, d.allow_referral]));
+    showCampaigns(draws, rules.active_draw);
     document.getElementById('billing-draws').replaceChildren(...draws.map(d => new Option(d.code, d.code)));
     selectDraw();
     renderDiscounts(promos);
@@ -5636,12 +5646,17 @@ for (const form of [referralForm, discountForm]) {
     output.textContent = 'Сохраняем…';
     try {
       if (form === referralForm) {
-        const {rules} = await configRequest('billing', {
+        await configRequest('billing', {
           threshold_kopecks:billingUnits(f.threshold.value), bonus_kopecks:billingUnits(f.bonus.value),
           rate_bps:billingUnits(f.rate.value), active_draw:f.draw.value.trim() || null,
-          allow_referral:f.allow.checked
+          allow_referral:f.allow.checked,
+          ...(f.draw.value.trim() ? {tickets:{extra_enabled:f.extra.checked,
+            step_kopecks:f.extra.checked ? billingUnits(f.stepAmount.value) : (drawPolicies.get(f.draw.value.trim().toUpperCase())?.step_kopecks ?? 35000)}} : {})
         });
-        if (rules.active_draw) drawPolicies.set(rules.active_draw, rules.allow_referral);
+        const current = await configRequest('billing');
+        showCampaigns(current.draws, current.rules.active_draw);
+        f.draw.value = current.rules.active_draw || '';
+        selectDraw();
         output.textContent = 'Настройки сохранены.';
       } else {
         await configRequest('promos', {code:f.code.value, kind:f.kind.value,
@@ -5654,4 +5669,113 @@ for (const form of [referralForm, discountForm]) {
     } catch (e) { output.textContent = e.message; }
     finally { group.disabled = false; }
   });
+}
+
+const drawActions = document.getElementById('draw-actions');
+const campaignSelect = drawActions.elements.campaign;
+const drawOutput = drawActions.querySelector('output');
+const drawFiles = document.getElementById('draw-files');
+let drawSnapshot = null;
+let activeCampaign = null;
+
+function showCampaigns(draws, active) {
+  drawPolicies = new Map(draws.map(d => [d.code, d]));
+  activeCampaign = active;
+  campaignSelect.replaceChildren(...draws.map(d => new Option(
+    d.code + (d.code === active ? ' · идёт' : ' · завершён'), d.code)));
+  if (active) campaignSelect.value = active;
+  displayCampaign();
+}
+
+function displayCampaign() {
+  drawSnapshot = null;
+  drawFiles.hidden = true;
+  drawOutput.textContent = '';
+  const d = drawPolicies.get(campaignSelect.value);
+  drawActions.querySelector('fieldset').disabled = !d;
+  document.getElementById('draw-counts').textContent = d ?
+    `Билетов — ${d.tickets} · Участников — ${d.participants} · Без телефона — ${d.missing} · В эфире — ${d.eligible}` :
+    'Сохраните настройки первого розыгрыша.';
+  document.getElementById('draw-remind').disabled = !d?.missing || d.code !== activeCampaign;
+  document.getElementById('draw-export').disabled = !d?.eligible;
+}
+campaignSelect.addEventListener('change', displayCampaign);
+
+async function drawAction(exporting) {
+  const code = campaignSelect.value;
+  if (exporting) {
+    drawSnapshot = null;
+    drawFiles.hidden = true;
+  }
+  const group = drawActions.querySelector('fieldset');
+  group.disabled = true;
+  drawOutput.textContent = 'Готовим список…';
+  try {
+    const data = await configRequest(exporting ? 'draw-export' : 'draw-remind', {code});
+    if (campaignSelect.value !== code) return;
+    if (exporting) {
+      drawSnapshot = data;
+      drawFiles.hidden = false;
+      drawOutput.textContent = `Готово · Билетов — ${data.tickets}. CSV открывайте с типом «Текст» для телефона.`;
+    } else {
+      drawOutput.textContent = `Имитатор получил ${data.sent} напоминаний. Ошибок — ${data.failed}.`;
+    }
+  } catch (e) { drawOutput.textContent = e.message; }
+  finally { group.disabled = !campaignSelect.value; }
+}
+
+document.getElementById('draw-export').addEventListener('click', () => drawAction(true));
+document.getElementById('draw-remind').addEventListener('click', () => drawAction(false));
+drawFiles.querySelectorAll('button').forEach(button => button.addEventListener('click', () => {
+  const ext = button.dataset.type;
+  const bytes = Uint8Array.from(atob(drawSnapshot[ext]), c => c.charCodeAt(0));
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([bytes], {type:ext === 'csv' ? 'text/csv;charset=utf-8' :
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+  link.download = 'VPN-Imperia-' + drawSnapshot.code + '.' + ext;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+}));
+
+document.getElementById('draw-support').addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = event.target;
+  const output = form.querySelector('output');
+  const body = Object.fromEntries(new FormData(form));
+  form.querySelector('fieldset').disabled = true;
+  try {
+    await configRequest('draw-phone', body);
+    form.reset();
+    output.textContent = 'Номер сохранён.';
+    const current = await configRequest('billing');
+    showCampaigns(current.draws, current.rules.active_draw);
+  } catch (e) { output.textContent = e.message; }
+  finally { form.querySelector('fieldset').disabled = false; }
+});
+
+async function loadTicketTariffs() {
+  const box = document.getElementById('ticket-tariffs');
+  box.textContent = 'Загрузка…';
+  try {
+    const {items} = await configRequest('tariff-tickets');
+    box.textContent = items.length ? '' : 'В каталоге пока нет тарифов.';
+    for (const tariff of items) {
+      const row = billingItem(box, tariff.name, `№ ${tariff.id} · Дней — ${tariff.duration_days} · ${tariff.is_active ? 'Активен' : 'Выключен'}`);
+      const form = document.createElement('form');
+      form.innerHTML = '<label>Базовые билеты <input name="tickets" type="number" min="0" max="2147483647" required></label> <button>Сохранить</button><output role="status"></output>';
+      form.elements.tickets.value = tariff.base_tickets;
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        const button = form.querySelector('button');
+        const output = form.querySelector('output');
+        button.disabled = true;
+        try {
+          await configRequest('tariff-tickets', {id:tariff.id, base_tickets:form.elements.tickets.valueAsNumber});
+          output.textContent = 'Сохранено для новых заказов.';
+        } catch (e) { output.textContent = e.message; }
+        finally { button.disabled = false; }
+      });
+      row.append(form);
+    }
+  } catch (e) { box.textContent = e.message; }
 }

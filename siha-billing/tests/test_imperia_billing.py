@@ -168,6 +168,11 @@ async def test_admin_billing_access_and_validation(monkeypatch):
         billing.save_rules.assert_not_awaited()
         assert (await client.post(path + "billing", json=data)).json()["rules"] == data
         billing.save_rules.assert_awaited_once_with(conn, settings)
+        policy = dict(extra_enabled=True, step_kopecks=35000)
+        for bad in (None, {}, dict(policy, extra_enabled=1), dict(policy, step_kopecks=0)):
+            assert (await client.post(path + "billing", json=dict(data, tickets=bad))).status_code == 422
+        assert (await client.post(path + "billing", json=dict(data, tickets=policy))).status_code == 200
+        billing.save_rules.assert_awaited_with(conn, settings, admin.Policy(True, 35000))
         for bad in ([], {}, dict(promo, expires_at="bad"), dict(promo, max_uses=False)):
             assert (await client.post(path + "promos", json=bad)).status_code == 422
         billing.issue_promo.assert_not_awaited()

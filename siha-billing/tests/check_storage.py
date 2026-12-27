@@ -20,6 +20,10 @@ import asyncpg
 import httpx
 from core import db, redis_store
 from core.billing import Payment, Promo, Rules
+from core.draws import Policy as TicketPolicy
+from core.draw_export import tickets
+from core.simulation import Simulator
+from stores import draws
 from core.device_access import BLOCKED, FULL, REMOVED, UNSUPPORTED, Policy
 from panel.imperia_local import LocalNodes
 from stores import subscription_devices as slots
@@ -51,7 +55,7 @@ async def check_redis():
     print("Redis: five isolated databases, TTL, GETDEL and Pub/Sub passed")
 
 
-async def check_pages(pool, name, with_redis):
+async def check_pages(pool, name, with_redis, user):
     from api import web
     web.app.state.db = pool
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
@@ -64,6 +68,19 @@ async def check_pages(pool, name, with_redis):
             ready = await client.get("/health/ready")
             assert ready.status_code == 200 and ready.json() == {"status": "ready"}
             print("ASGI: /health/ready 200, PostgreSQL + Redis")
+            from core import auth, config
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
+                                         base_url="https://" + imperia.HOST) as account:
+                assert (await account.get("/draw")).status_code == 401
+                account.cookies.set(config.SESSION_COOKIE_NAME, await auth.create_session_cookie(user))
+                assert (await account.get("/draw")).status_code == 200
+                csrf = (await account.get("/api/csrf")).json()["token"]
+                for phone in ("+00000000001", "00000000002"):
+                    response = await account.post("/api/draw", headers={"X-CSRF-Token": csrf},
+                                                  json={"phone": phone})
+                    assert response.status_code == 200 and response.json()["phone"] == phone
+                    assert (await account.get("/api/draw")).json()["phone"] == phone
+                print("ASGI: signed draw session, CSRF, phone entry and edit passed")
     print("Web catalogue: / and /pricing passed")
 
 
@@ -277,9 +294,13 @@ async def exercise_billing(conn, user, tariff_id, start):
         assert await billing.bind_referrer(conn, user, inviter)
         assert not await billing.bind_referrer(conn, user, second)
         assert await billing.bind_referrer(conn, second, inviter)
-        trial_id = await store.configure_trial(conn, TrialSettings(True, 1, 10_000))
+        first_draw = uuid4().hex.upper()
+        await billing.save_rules(conn, Rules(active_draw=first_draw), TicketPolicy(True))
+        await conn.execute("UPDATE tariffs SET base_tickets=3 WHERE id=$1", tariff_id)
+        trial_id = await store.configure_trial(conn, TrialSettings(True, 1, 10_000, 1))
         trial = await checkout(user, "trial", trial_id, 1)
         assert await pay(trial) == "settled"
+        assert (await draws.profile(conn, user))["tickets"] == 1
         assert await billing.balance(conn, inviter) == 0
         paid_trial_id = await store.configure_trial(conn, TrialSettings(True, 1, 10_001))
         paid_trial = await checkout(second, "trial", paid_trial_id, 1)
@@ -295,6 +316,7 @@ async def exercise_billing(conn, user, tariff_id, start):
         assert await billing.balance(conn, inviter) == 5000
         order = await checkout(user, promo_code=code)
         ref = uuid4().hex
+        await conn.execute("UPDATE tariffs SET base_tickets=12 WHERE id=$1", tariff_id)
         assert await pay(order, ref=ref) == "settled"
         assert await pay(order, ref=ref) == "duplicate"
         assert await pay(order) == "review"
@@ -315,9 +337,30 @@ async def exercise_billing(conn, user, tariff_id, start):
             )
             assert tuple(entry) == (inviter, user, kind, amount)
         print("Referral: only the inviter received the first bonus and subsequent share")
+        assert upgrade.base_tickets == 0
+        assert (await draws.profile(conn, user))["tickets"] == 7
+        assert (await draws.profile(conn, second))["tickets"] == 0
+        assert await conn.fetchval(
+            "SELECT remainder FROM draw_awards WHERE order_id=$1", upgrade.order_id,
+        ) == 16_000
+        sim = Simulator()
+        assert await draws.remind(conn, first_draw, sim.telegram) == {"sent": 1, "failed": 0}
+        assert [msg[0] for msg in sim.messages] == [user]
+        await reject(draws.snapshot(conn, first_draw), "No tickets")
+        await draws.save_phone(conn, user, "+00 (000) 000-01")
+        frozen = await draws.snapshot(conn, first_draw)
+        await draws.save_phone(conn, user, "00000000002", support_case=101)
+        assert await conn.fetchval("SELECT count(*) FROM draw_contact_events WHERE user_id=$1", user) == 2
+        assert [(n, phone) for n, _, phone in tickets(frozen)] == [
+            (n, "+0000000001") for n in range(1, 8)
+        ]
+        assert (await draws.profile(conn, user))["phone"] == "00000000002"
+        assert (await draws.remind(conn, first_draw, sim.telegram))["sent"] == 0
         custom = Rules(50, 20, 1250, draw)
         await billing.save_rules(conn, custom)
         assert await billing.rules(conn) == custom
+        await reject(draws.remind(conn, first_draw, sim.telegram), "Inactive")
+        assert not next(d for d in await draws.campaigns(conn) if d["code"] == draw)["extra_enabled"]
         await reject(checkout(inviter, referral_kopecks=100), "disabled")
         await billing.save_rules(conn, Rules(50, 20, 1250, draw, True))
         await reject(checkout(inviter, referral_kopecks=13_001), "Insufficient")
@@ -328,6 +371,7 @@ async def exercise_billing(conn, user, tariff_id, start):
         assert await billing.balance(conn, inviter) == 13_000
 
         await billing.save_rules(conn, Rules(50, 20, 1250, draw, True))
+        await billing.save_rules(conn, Rules(50, 20, 1250, draw, True), TicketPolicy(True))
         fixed = uuid4().hex
         await billing.issue_promo(conn, Promo(fixed, "fixed", 1000, 5, start + timedelta(days=90)), start)
         mixed = await checkout(inviter, referral_kopecks=10_000, promo_code=fixed)
@@ -347,6 +391,23 @@ async def exercise_billing(conn, user, tariff_id, start):
         assert await conn.fetchval(
             "SELECT paid_kopecks FROM subscription_orders WHERE order_id=$1", mixed.order_id,
         ) == 79_000
+        assert await conn.fetchval(
+            "SELECT remainder FROM draw_awards WHERE order_id=$1", mixed.order_id,
+        ) == 9000
+        assert await conn.fetchval(
+            "SELECT remainder FROM draw_awards WHERE order_id=$1", renewal.order_id,
+        ) == 19000
+        assert (await draws.profile(conn, inviter))["tickets"] == 26
+        stats = next(d for d in await draws.campaigns(conn) if d["code"] == draw)
+        assert (stats["participants"], stats["missing"], stats["tickets"], stats["eligible"]) == (2, 1, 40, 14)
+        assert (await draws.remind(conn, draw, sim.telegram))["sent"] == 1
+        assert sim.messages[-1][0] == inviter
+        eligible = list(tickets(await draws.snapshot(conn, draw)))
+        assert [(n, phone) for n, _, phone in eligible] == [(n, "00000000002") for n in range(1, 15)]
+        await billing.save_rules(conn, Rules())
+        assert (await draws.profile(conn, user))["tickets"] == 0
+        assert list(tickets(await draws.snapshot(conn, draw))) == eligible
+        print("Draws: trial, frozen tariff, upgrade carry, replay, campaign isolation, contacts and export passed")
         print("Billing: trial threshold, rewards, draw, mixed payments, promos and review passed")
     finally:
         await tx.rollback()
@@ -600,7 +661,7 @@ async def run(with_redis):
     )
     try:
         assert await owner.fetchval("SELECT current_setting('imperia.profile',true)") == "test"
-        assert await owner.fetchval("SELECT max(version) FROM imperia_meta.migrations") == 5
+        assert await owner.fetchval("SELECT max(version) FROM imperia_meta.migrations") == 6
         await check_postgres(owner)
         if with_redis:
             await check_redis()
@@ -620,7 +681,7 @@ async def run(with_redis):
                 start = datetime.now(UTC) - timedelta(days=61, minutes=1)
                 await exercise(owner, pool, user, tariff_id, start)
                 await exercise_devices(pool, user, start)
-                await check_pages(pool, name, with_redis)
+                await check_pages(pool, name, with_redis, user)
             finally:
                 # Delete only this run's unique test data, never flush a DB.
                 async with owner.transaction():
@@ -633,6 +694,8 @@ async def run(with_redis):
                     await owner.execute("DELETE FROM subscription_orders WHERE subscription_id=$1", sub)
                     await owner.execute("DELETE FROM subscription_periods WHERE subscription_id=$1", sub)
                     await owner.execute("DELETE FROM subscriptions WHERE user_id=$1", user)
+                    await owner.execute("DELETE FROM draw_contact_events WHERE user_id=$1", user)
+                    await owner.execute("DELETE FROM draw_contacts WHERE user_id=$1", user)
                     await owner.execute("DELETE FROM users WHERE user_id=$1", user)
                     await owner.execute("DELETE FROM tariffs WHERE id=$1 AND name=$2", tariff_id, name)
     finally:

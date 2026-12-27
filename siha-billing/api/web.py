@@ -28,6 +28,7 @@ from fastapi.responses import (
 from pydantic import BaseModel
 
 from core import auth
+from api.draw_profile import router as draw_router
 from core.device_access import TOKEN
 from stores import subscription_devices
 
@@ -164,10 +165,12 @@ app.middleware("http")(security_headers.security_headers_middleware)
 
 @app.middleware("http")
 async def local_preview(request, call_next):
-    """Only the signed subscription GET may mutate device bindings on this stand."""
+    """Allow only the private draw profile, signed subscription GET and local previews."""
     path = request.url.path
+    if path == "/api/draw" and request.method in {"GET", "POST"}:
+        return await call_next(request)
     if request.method not in {"GET", "HEAD"} or not (
-        path in {"/", "/pricing", "/health", "/health/ready", "/metrics", "/favicon.ico"}
+        path in {"/draw", "/api/csrf", "/", "/pricing", "/health", "/health/ready", "/metrics", "/favicon.ico"}
         or path.startswith("/api/brand/")
         or (request.method == "GET" and path.startswith("/sub/") and TOKEN.fullmatch(path[5:]))
     ):
@@ -175,6 +178,8 @@ async def local_preview(request, call_next):
     return await call_next(request)
 
 
+
+app.include_router(draw_router)
 
 # Sprint 1.A.5c: admin_router больше НЕ подключается к sihaweb.
 # Админка живёт в отдельном процессе sihaadmin (admin_app.py на :8001).

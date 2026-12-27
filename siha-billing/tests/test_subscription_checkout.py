@@ -112,8 +112,8 @@ async def test_trial_admin_access_validation_and_roundtrip(monkeypatch):
     from api.admin import dashboard
     from stores import subscriptions
 
-    settings = TrialSettings(True, 7, 1205)
-    payload = dict(enabled=True, duration_days=7, price_kopecks=1205)
+    settings = TrialSettings(True, 7, 1205, 1)
+    payload = dict(enabled=True, duration_days=7, price_kopecks=1205, base_tickets=1)
     save = AsyncMock(return_value=4)
     read = AsyncMock(return_value=(4, settings))
     monkeypatch.setattr(subscriptions, "configure_trial", save)
@@ -131,7 +131,7 @@ async def test_trial_admin_access_validation_and_roundtrip(monkeypatch):
                                   headers={"Origin": "https://other.invalid"})).status_code == 403
         for bad in ([], {}, {"enabled": False}, dict(payload, duration_days=0),
                     dict(payload, price_kopecks=True), dict(payload, enabled=1),
-                    dict(payload, device_limit=3)):
+                    dict(payload, base_tickets=True), dict(payload, device_limit=3)):
             assert (await client.post(path, json=bad)).status_code == 422
         save.assert_not_awaited()
         assert (await client.post(path, json=payload)).json()["trial"] == payload

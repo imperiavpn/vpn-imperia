@@ -31,8 +31,11 @@ class Tariff:
     name: str
     duration_days: int
     tiers: tuple[Tier, ...]
+    base_tickets: int = 0
 
     def __post_init__(self):
+        if type(self.base_tickets) is not int or not 0 <= self.base_tickets < 2**31:
+            raise ValueError("Invalid ticket count")
         if not self.name.strip() or not _positive(self.duration_days) or not self.tiers:
             raise ValueError("Tariff requires a name, duration and at least one tier")
         ordered = tuple(sorted(self.tiers, key=lambda x: x.device_limit))
@@ -102,8 +105,11 @@ class TrialSettings:
     enabled: bool = False
     duration_days: int = 3
     price_kopecks: int = 0
+    base_tickets: int = 0
 
     def __post_init__(self):
+        if type(self.base_tickets) is not int or not 0 <= self.base_tickets < 2**31:
+            raise ValueError("Invalid ticket count")
         if type(self.enabled) is not bool:
             raise ValueError("Invalid trial switch")
         if not _positive(self.duration_days) or self.duration_days > 3650:
@@ -144,6 +150,7 @@ class Order:
     discount_kopecks: int = 0
     referral_kopecks: int = 0
     draw_code: str | None = None
+    base_tickets: int = 0
 
     @property
     def cash_kopecks(self) -> int:
@@ -206,4 +213,5 @@ def quote(*, order_id: UUID, user_id: int, operation: str, tariff_id: int,
     return Order(order_id, user_id, operation, tariff_id, tariff.duration_days,
                  devices, tier.total_kopecks, due, at, expiry, period_id,
                  previous["device_limit"] if previous else None,
-                 previous["ends_at"] if previous else None)
+                 previous["ends_at"] if previous else None,
+                 base_tickets=0 if operation == "upgrade" else tariff.base_tickets)

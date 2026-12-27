@@ -12,9 +12,10 @@ async def create_tariff(conn, tariff: Tariff, *, active: bool = False, descripti
     """Owner-only creation. Publish a new version instead of repricing purchased tiers."""
     async with conn.transaction():
         tariff_id = await conn.fetchval(
-            """INSERT INTO tariffs (name, description, duration_days, base_devices, is_active)
-               VALUES ($1,$2,$3,$4,$5) RETURNING id""",
+            """INSERT INTO tariffs (name, description, duration_days, base_devices, is_active, base_tickets)
+               VALUES ($1,$2,$3,$4,$5,$6) RETURNING id""",
             tariff.name.strip(), description, tariff.duration_days, tariff.tiers[0].device_limit, active,
+            tariff.base_tickets,
         )
         await conn.executemany(
             "INSERT INTO tariff_tiers(tariff_id, device_limit, total_kopecks) VALUES ($1,$2,$3)",
@@ -41,14 +42,15 @@ async def catalogue(conn) -> list[dict]:
 
 async def _tariff(conn, tariff_id: int) -> tuple[Tariff, bool]:
     rows = await conn.fetch(
-        """SELECT t.name, t.is_trial, t.duration_days, p.device_limit, p.total_kopecks
+        """SELECT t.name, t.base_tickets, t.is_trial, t.duration_days, p.device_limit, p.total_kopecks
            FROM tariffs t JOIN tariff_tiers p ON p.tariff_id = t.id
            WHERE t.id = $1 AND t.is_active""", tariff_id,
     )
     if not rows:
         raise ValueError("Tariff unavailable")
     return Tariff(rows[0]["name"], rows[0]["duration_days"],
-                  tuple(Tier(r["device_limit"], r["total_kopecks"]) for r in rows)), rows[0]["is_trial"]
+                  tuple(Tier(r["device_limit"], r["total_kopecks"]) for r in rows),
+                  rows[0]["base_tickets"]), rows[0]["is_trial"]
 
 
 async def current_period(conn, user_id: int, at: datetime):
@@ -64,19 +66,20 @@ async def current_period(conn, user_id: int, at: datetime):
 
 async def trial_settings(conn) -> tuple[int | None, TrialSettings]:
     row = await conn.fetchrow(
-        """SELECT t.id, t.is_active, t.duration_days, p.total_kopecks
+        """SELECT t.id, t.base_tickets, t.is_active, t.duration_days, p.total_kopecks
            FROM tariffs t JOIN tariff_tiers p ON p.tariff_id=t.id AND p.device_limit=1
            WHERE t.is_trial ORDER BY t.id DESC LIMIT 1"""
     )
     if not row:
         return None, TrialSettings()
-    return row["id"], TrialSettings(row["is_active"], row["duration_days"], row["total_kopecks"])
+    return row["id"], TrialSettings(row["is_active"], row["duration_days"], row["total_kopecks"],
+                                    row["base_tickets"])
 
 
 async def configure_trial(conn, settings: TrialSettings) -> int:
     return await conn.fetchval(
-        "SELECT public.configure_trial($1,$2,$3)",
-        settings.enabled, settings.duration_days, settings.price_kopecks,
+        "SELECT public.configure_trial($1,$2,$3,$4)",
+        settings.enabled, settings.duration_days, settings.price_kopecks, settings.base_tickets,
     )
 
 
@@ -147,12 +150,12 @@ async def create_order(conn, *, order_id: UUID, user_id: int, operation: str,
                (order_id, user_id, operation, tariff_id, duration_days, device_limit,
                 total_kopecks, due_kopecks, created_at, expires_at,
                 upgrade_period_id, previous_limit, previous_end,
-                promo_code, discount_kopecks, referral_kopecks, draw_code)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)""",
+                promo_code, discount_kopecks, referral_kopecks, draw_code, base_tickets)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)""",
             order_id, user_id, operation, tariff_id, tariff.duration_days, devices,
             order.total_kopecks, order.due_kopecks, order.created_at, order.expires_at,
             order.upgrade_period_id, order.previous_limit, order.previous_end,
-            promo_code, order.discount_kopecks, referral_kopecks, order.draw_code,
+            promo_code, order.discount_kopecks, referral_kopecks, order.draw_code, order.base_tickets,
         )
         if not order.cash_kopecks:
             await _activate(conn, order, at)

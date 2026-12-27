@@ -24,11 +24,13 @@ async def render():
     web.app.state.db = pool
     admin = f"http://{imperia.HOST}:{imperia.WEB_PORT + 1}"
     for app, origin, path in [(web.app, imperia.SITE, "/"),
+                              (web.app, imperia.SITE, "/draw"),
                               (admin_app.app, admin, "/admin/login"),
                               (admin_app.app, admin, "/admin")]:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                      base_url=origin) as client:
-            with patch.object(admin_auth, "_is_authed", return_value=path == "/admin"), \
+            with patch.object(web.auth, "read_session", AsyncMock(return_value=1 if path == "/draw" else None)), \
+                    patch.object(admin_auth, "_is_authed", return_value=path == "/admin"), \
                     patch.object(admin_auth, "_admin_pwd_hash", "fixture"), \
                     patch.object(web.subscriptions, "catalogue", AsyncMock(return_value=[])):
                 response = await client.get(path)

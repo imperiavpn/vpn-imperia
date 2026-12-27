@@ -16,7 +16,7 @@ BASELINE = Path(__file__).with_name("001_imperia.sql")
 MIGRATIONS = (
     BASELINE, BASELINE.with_name("002_subscriptions.sql"),
     BASELINE.with_name("003_checkout.sql"), BASELINE.with_name("004_billing.sql"),
-    BASELINE.with_name("005_devices.sql"),
+    BASELINE.with_name("005_devices.sql"), BASELINE.with_name("006_draws.sql"),
 )
 
 
