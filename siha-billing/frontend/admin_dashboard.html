@@ -1,6 +1,6 @@
 <!DOCTYPE html><html lang="ru"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>SihaVPN | Админ-панель</title>
+<title>VPN Imperia | Админ-панель</title>
 <script src="https://cdn.tailwindcss.com"></script>
 <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
 <!-- CodeMirror 5: подсветка синтаксиса для .env и .json -->
@@ -28,7 +28,7 @@
   <aside id="sidebar" class="w-56 bg-gray-950/70 border-r border-gray-800 h-screen sticky top-0 overflow-y-auto flex flex-col shrink-0">
     <div class="px-4 py-4 border-b border-gray-800 flex items-center gap-2">
       <i class="fa-solid fa-shield-halved text-green-400"></i>
-      <h1 class="text-base font-bold text-transparent bg-clip-text bg-gradient-to-r from-green-400 to-blue-500">SihaVPN Admin</h1>
+      <h1 class="text-base font-bold text-transparent bg-clip-text bg-gradient-to-r from-green-400 to-blue-500">VPN Imperia Admin</h1>
     </div>
 
     <nav class="flex-1 overflow-y-auto py-2">
@@ -446,7 +446,7 @@
       <h2 class="text-lg font-bold">Токены заведения нод</h2>
       <div class="flex items-center gap-2 flex-wrap">
         <input id="nt-new-label" placeholder="метка нового токена" class="bg-gray-900 border border-gray-700 rounded px-2 py-1 text-xs w-40">
-        <input id="nt-new-baseurl" placeholder="BASE_URL (опц., для бека: https://hrump.cfd/appaz-deploy)" class="bg-gray-900 border border-gray-700 rounded px-2 py-1 text-xs w-72" title="Пусто = глобальный APPAZ_PUBLISH_BASE_URL. Deploy-домен (A-записи = IP зарубежных нод, проксируют на мастер) для бека с заблокированным IP.">
+        <input id="nt-new-baseurl" placeholder="BASE_URL (опц., для бека: https://deploy.invalid/appaz-deploy)" class="bg-gray-900 border border-gray-700 rounded px-2 py-1 text-xs w-72" title="Пусто = глобальный APPAZ_PUBLISH_BASE_URL. Deploy-домен (A-записи = IP зарубежных нод, проксируют на мастер) для бека с заблокированным IP.">
         <button onclick="createToken()" class="text-sm bg-blue-600/20 text-blue-300 hover:bg-blue-600/30 px-3 py-1.5 rounded-lg font-semibold"><i class="fa-solid fa-plus mr-1"></i> Добавить токен</button>
         <label class="text-xs text-gray-400 inline-flex items-center gap-1"><input type="checkbox" id="nt-pull"> git pull перед публикацией</label>
         <button onclick="publishAllTokens()" class="text-sm bg-green-600/20 text-green-300 hover:bg-green-600/30 px-3 py-1.5 rounded-lg font-semibold"><i class="fa-solid fa-upload mr-1"></i> Опубликовать все</button>
@@ -542,7 +542,7 @@
       <div class="grid grid-cols-1 md:grid-cols-4 gap-2 items-end">
         <div>
           <label class="text-xs text-gray-400">Домен фронта</label>
-          <input id="cf-domain" class="inp" placeholder="cdn.siha.one">
+          <input id="cf-domain" class="inp" placeholder="cdn.edge.invalid">
         </div>
         <div>
           <label class="text-xs text-gray-400">uplink метод</label>
@@ -567,7 +567,7 @@
       <div class="mt-2">
         <label class="text-xs text-gray-400">Роли фронта (SUB_CDN_ROLES_ENABLED)</label>
         <label class="flex items-center gap-2 text-sm"><input id="cf-role-bypass" type="checkbox" class="rounded" checked> <span title="Фронт участвует в ОБХОДЕ (АВТО-дубли/СВОБОДА). У origin с ≥2 bypass-фронтами клиенту с несколькими авто-дублями раздаются РАЗНЫЕ CDN (по одному на дубль).">Для подключений обхода (АВТО/СВОБОДА)</span></label>
-        <label class="flex items-center gap-2 text-sm mt-1"><input id="cf-role-sub" type="checkbox" class="rounded" onchange="_cfPlansWarn()"> <span title="Фронт отдаётся как ХОСТ URL подписки: домен CDN подставляется в /sub-ссылку вместо sihavpn.site (CDN фронтит origin→master). Закрепляется за устройством при создании/обновлении ключа.">Для ссылки подписки (хост /sub)</span></label>
+        <label class="flex items-center gap-2 text-sm mt-1"><input id="cf-role-sub" type="checkbox" class="rounded" onchange="_cfPlansWarn()"> <span title="Фронт отдаётся как ХОСТ URL подписки: домен CDN подставляется в /sub-ссылку вместо service.invalid (CDN фронтит origin→master). Закрепляется за устройством при создании/обновлении ключа.">Для ссылки подписки (хост /sub)</span></label>
         <p class="text-[10px] text-gray-500 mt-1">Фронт может иметь <b>обе</b> роли. «Обход» деф. вкл (как раньше). «Подписка» — хост URL <code>/sub</code> (новый путь, Часть 2). <code>testing</code> ортогонален ролям.</p>
         <div class="mt-2">
           <label class="text-xs text-gray-400">Для каких тарифов этот домен как хост подписки (пусто = для всех):</label>
@@ -1247,7 +1247,7 @@
       <div><label class="text-xs text-gray-400">Схема</label><select id="f-scheme" class="inp"><option>https</option><option>http</option></select></div>
       <div><label class="text-xs text-gray-400">Порт</label><input id="f-port" class="inp" value="2053"></div>
       <div class="col-span-2"><label class="text-xs text-gray-400">Host (IP-адрес для API)</label><input id="f-host" class="inp" placeholder="144.124.x.x"></div>
-      <div class="col-span-2"><label class="text-xs text-gray-400">Домен для клиентов (оставь пустым, чтобы использовать IP)</label><input id="f-client_host" class="inp" placeholder="media.appaz.xyz"></div>
+      <div class="col-span-2"><label class="text-xs text-gray-400">Домен для клиентов (оставь пустым, чтобы использовать IP)</label><input id="f-client_host" class="inp" placeholder="media.node.invalid"></div>
       <div class="col-span-2"><label class="text-xs text-gray-400">Base path (без слэшей)</label><input id="f-base_path" class="inp" placeholder="ac0b8e07..."></div>
       <div class="col-span-2"><label class="text-xs text-gray-400">SSH-порт ноды (оркестрация: exit / lifeline / обновление агента)</label><input id="f-ssh_port" class="inp" inputmode="numeric" placeholder="пусто → NODE_SSH_PORT из .env" title="Порт SSH, на который бэкенд ходит по forced-command ключу (make-exit / make-lifeline / обновление node-agent). Пусто → глобальный NODE_SSH_PORT. Единый источник истины — здесь; отдельный nodes.list на мастере не нужен."></div>
 
@@ -1345,7 +1345,7 @@
       <button onclick="closeModal()" class="text-gray-400 hover:text-white"><i class="fa-solid fa-xmark text-xl"></i></button></div>
     <input type="hidden" id="ed-id">
     <label class="text-xs text-gray-400">Имя домена</label>
-    <input id="ed-name" class="inp mb-3" placeholder="напр. cdn1.siha.one">
+    <input id="ed-name" class="inp mb-3" placeholder="напр. cdn1.edge.invalid">
     <label class="text-xs text-gray-400">Назначение</label>
     <select id="ed-purpose" class="inp mb-3">
       <option value="site">Сайт (лендинг + веб-ЛК)</option>
@@ -1365,7 +1365,7 @@
     <p class="text-xs text-gray-600 mb-3">Кнопка «Личный кабинет» в боте даст ссылку через этот домен (round-robin, если отмечено несколько). У sub-домена к пути подписки добавятся маршруты ЛК (<code>/auth/</code>,<code>/cabinet</code>,<code>/api/</code>) — лендинг и админка остаются недоступны. <b>После включения — «Раскатать живьём» + включить флаг <code>LK_EDGE_DOMAINS_ENABLED</code>.</b></p>
     <label class="text-xs text-gray-400">Путь серта на мастере (необязательно)</label>
     <input id="ed-mcert" class="inp mb-1" placeholder="/etc/letsencrypt/live/<domain>">
-    <p class="text-xs text-gray-600 mb-3">Каталог с <code>fullchain.pem</code>+<code>privkey.pem</code> для раздачи на ноды. Пусто → дефолт certbot. Укажи, если суффикс (напр. <code>…/sihavpn.site-0001</code>).</p>
+    <p class="text-xs text-gray-600 mb-3">Каталог с <code>fullchain.pem</code>+<code>privkey.pem</code> для раздачи на ноды. Пусто → дефолт certbot. Укажи, если суффикс (напр. <code>…/service.invalid-0001</code>).</p>
     <label class="text-xs text-gray-400">CNAME-цель (необязательно, только Cloudflare)</label>
     <input id="ed-cname" class="inp mb-1" placeholder="напр. cdn.provider.net (пусто = A-записи)">
     <p class="text-xs text-gray-600 mb-3">Задан → CF-пуш ведёт <b>один CNAME</b> на эту цель вместо A-записей (A и CNAME несовместимы — A снесутся). Для cdn-домена, фронтящего внешний CDN. Пусто → обычные A-записи по целям.</p>

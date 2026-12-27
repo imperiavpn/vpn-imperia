@@ -39,7 +39,7 @@ _BASE_URL_RE = re.compile(r"^https?://[A-Za-z0-9.\-]+(:\d+)?(/[A-Za-z0-9._~\-/]*
 
 
 def valid_base_url(u) -> bool:
-    """Пер-токен BASE_URL раздачи (полная база, напр. `https://hrump.cfd/appaz-deploy`).
+    """Пер-токен BASE_URL раздачи (полная база, напр. `https://deploy.invalid/appaz-deploy`).
     Пусто → валидно (означает «глобальный APPAZ_PUBLISH_BASE_URL»). Строгая проверка
     (схема + host + опц. путь из безопасных символов) — чтобы кривой ввод не улетел в
     команду ноды `curl <BASE_URL>/…`."""
@@ -51,7 +51,7 @@ def valid_base_url(u) -> bool:
 
 def host_of(url_base) -> str:
     """Голый host[:port] из URL-базы (без схемы/userinfo/пути) — для MASTER_API_HOST.
-    `https://hrump.cfd/appaz-deploy` → `hrump.cfd`. Пусто → пусто."""
+    `https://deploy.invalid/appaz-deploy` → `deploy.invalid`. Пусто → пусто."""
     s = str(url_base or "").strip()
     s = s.split("://", 1)[-1]        # убрать схему
     s = s.split("@", 1)[-1]          # убрать userinfo (на всякий)

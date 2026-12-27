@@ -942,7 +942,7 @@ def pick_sub_front(sub_fronts, sticky_sub_front_id, counter: int) -> tuple[dict 
     Закреплённый (devices.sub_front_id) если ещё включён; иначе round-robin по
     счётчику (ротация по клиентам). Назначается при создании ключа и при «Обновить
     ключ» (ссылка/QR всё равно меняются). Нет role_sub фронтов → (None, None) →
-    URL остаётся на мастере (sihavpn.site).
+    URL остаётся на мастере (service.invalid).
 
     Возврат (front, persist_sub_front_id): front={id, domain, ...} или None;
     persist — id для записи в devices.sub_front_id, если стики не стоял, иначе None.

@@ -378,7 +378,7 @@ def _lifeline_routing_rules(inbound_tag: str, *, allow_domains, allow_ips=None) 
     остальное → block. ВСЕ правила scoped по `inboundTag` — чтобы не задеть другие
     инбаунды ноды (иначе catch-all block уронил бы весь трафик). Порядок: whitelist
     РАНЬШЕ catch-all block (xray = первое совпадение). allow_domains — xray domain-
-    выражения (geosite:telegram, platega.io, sihavpn.site…); allow_ips — ip-
+    выражения (geosite:telegram, platega.io, service.invalid…); allow_ips — ip-
     выражения (geoip:telegram). Приходят из config.lifeline_allow_domains/ips."""
     t = str(inbound_tag)
     doms = [d for d in (allow_domains or []) if d]

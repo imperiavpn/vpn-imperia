@@ -162,7 +162,7 @@ async def api_edge_domain_save(request: Request):
     cname_target = data.get("cname_target") or ""
     serve_lk = bool(data.get("serve_lk"))
     if not ed.valid_domain(name):
-        return {"status": "error", "msg": "Неверное имя домена (пример: cdn1.siha.one)"}
+        return {"status": "error", "msg": "Неверное имя домена (пример: cdn1.edge.invalid)"}
     if not ed.valid_purpose(purpose):
         return {"status": "error", "msg": "Неверное назначение"}
     if not ed.valid_provider(provider):
@@ -364,7 +364,7 @@ async def api_edge_domain_deploy(request: Request):
     if not remove and not master_addr:
         return {"status": "error",
                 "msg": "Не задан EDGE_MASTER_ADDR (стабильный адрес мастера для proxy_pass) "
-                       "в business_settings — иначе петля. Пример: stability.sihavpn.site"}
+                       "в business_settings — иначе петля. Пример: stability.service.invalid"}
     # Серт мастера (только для раскатки). master_cert_dir (пер-домен) важнее дефолта.
     cert_pem = key_pem = ""
     if not remove:

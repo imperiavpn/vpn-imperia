@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreCompact": [
+      {
+        "matcher": "^(manual|auto)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -I -B -c \"import runpy, subprocess; root = subprocess.check_output(['git', 'rev-parse', '--show-toplevel']).decode('utf-8').strip(); runpy.run_path(root + '/.codex/precompact.py', run_name='__main__')\"",
+            "timeout": 15,
+            "statusMessage": "VPN Imperia — сохраняю SESSION_STATE.md"
+          }
+        ]
+      }
+    ]
+  }
+}

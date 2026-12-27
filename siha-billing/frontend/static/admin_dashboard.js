@@ -995,7 +995,7 @@ function openProvisionModal(id){
     <div class="text-[10px] text-gray-500">Бек — <b>поля этой карточки</b> (host+SSH-порт), не отдельный сервер. Трафик клиентов в интернет выйдет через IP бека (SNAT); VPN-вход и управление ноды — на её IP. Туннель на ОБОИХ концах по SSH (бек: MASQUERADE+ufw-lockdown; exit: connmark+policy-route). Бек поднимается скриптом ноды («Это БЕК?») и прикрепляется сам, либо вручную ниже. Сперва «План». Флаг EGRESS_BACK_ENABLED включать после живого прогона. Сейчас: ${_backNow}</div>
     <input id="bek-host" type="text" value="${esc(s.bek_host||'')}" placeholder="IP (host) бека" class="w-full bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-sm">
     <input id="bek-name" type="text" value="${esc(s.bek_name||'')}" placeholder="Имя бека (техническое, напр. bek-fin-1)" class="w-full bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-sm">
-    <input id="bek-ssh-port" type="number" min="1" max="65535" value="${s.bek_ssh_port!=null?s.bek_ssh_port:''}" placeholder="SSH-порт бека (деф. 1922)" class="w-full bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-sm">
+    <input id="bek-ssh-port" type="number" min="1" max="65535" value="${s.bek_ssh_port!=null?s.bek_ssh_port:''}" placeholder="SSH-порт бека (деф. 22)" class="w-full bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-sm">
     <button onclick="runEgressBack(${id},true)" class="bg-sky-700 hover:bg-sky-600 w-full text-left px-4 py-2.5 rounded-xl flex items-center gap-3"><i class="fa-solid fa-list-check w-4 text-center"></i><span>План (dry-run)</span></button>
     <button onclick="runEgressBack(${id},false)" class="bg-emerald-600 hover:bg-emerald-500 w-full text-left px-4 py-2.5 rounded-xl flex items-center gap-3"><i class="fa-solid fa-right-to-bracket w-4 text-center"></i><span>Привязать/Перепривязать бек (живьём)</span></button>
     <button onclick="runDetachBack(${id})" class="bg-gray-700 hover:bg-gray-600 w-full text-left px-4 py-2.5 rounded-xl flex items-center gap-3"><i class="fa-solid fa-xmark w-4 text-center"></i><span>Отвязать бек</span></button>
@@ -2272,9 +2272,9 @@ async function updateNodeAgents(){
       (j.flag_enabled===false
         ? '\n\n⚠ NODE_SSH_ENABLED выключен — включи в Админка → Файлы → business_settings.json и перезапусти sihaadmin.' : '')
     + (/NODE_DEPLOY_BASE_URL/.test(j.msg||'')
-        ? '\n\n⚠ Задай NODE_DEPLOY_BASE_URL (URL раздачи мастера, напр. https://sihavpn.site/appaz-deploy/<ТОКЕН>) в business_settings.' : '')
+        ? '\n\n⚠ Задай NODE_DEPLOY_BASE_URL (URL раздачи мастера, напр. https://deploy.invalid/appaz-deploy/<ТОКЕН>) в business_settings.' : '')
     + (bekFailed
-        ? '\n\n⚠ Бек не обновился. Агент бека обновляется РЕЛЕЕМ БАЙТОВ: exit отдаёт беку свой deploy/ по egress-ключу (бек НЕ ходит в HTTP). Если в ошибке «старый агент бека» — у бека ещё нет глагола recv-agent: задай NODE_BEK_DEPLOY_BASE_URL (deploy-домен бека) в business_settings для разового HTTP-перехода ИЛИ переподними бек (bootstrap) один раз, дальше релей заработает. Иначе проверь доступность бека с exit (ssh root@<bek>:1922) и свежесть самого exit.' : '');
+        ? '\n\n⚠ Бек не обновился. Агент бека обновляется РЕЛЕЕМ БАЙТОВ: exit отдаёт беку свой deploy/ по egress-ключу (бек НЕ ходит в HTTP). Если в ошибке «старый агент бека» — у бека ещё нет глагола recv-agent: задай NODE_BEK_DEPLOY_BASE_URL (deploy-домен бека) в business_settings для разового HTTP-перехода ИЛИ переподними бек (bootstrap) один раз, дальше релей заработает. Иначе проверь доступность бека с exit (ssh root@<bek>:22) и свежесть самого exit.' : '');
   alert(head+(lines?'\n\nНоды:\n'+lines:'')+(bek?'\n\nБеки (через exit):\n'+bek:'')+(skip?'\n\n'+skip:'')+hints);
 }
 
@@ -3334,7 +3334,7 @@ async function loadCdnFronts(){
   const box=document.getElementById('cdnfronts-list');
   const j=await(await fetch('/admin/api/cdn-fronts')).json();
   const items=j.items||[];
-  if(!items.length){box.innerHTML='<div class="text-gray-500 text-center py-8">Фронтов ещё нет. Добавьте домен CDN (напр. cdn.siha.one).</div>';return;}
+  if(!items.length){box.innerHTML='<div class="text-gray-500 text-center py-8">Фронтов ещё нет. Добавьте домен CDN (напр. cdn.edge.invalid).</div>';return;}
   window._cdnFronts=items;
   box.innerHTML=items.map(f=>{
     const dot=f.enabled?'bg-green-500':'bg-gray-600';
@@ -5787,7 +5787,7 @@ function nodeTokenCard(t){
       <button onclick="saveToken('${tok}')" class="text-xs bg-blue-500/20 text-blue-300 hover:bg-blue-500/30 px-2 py-1 rounded">Сохранить</button>
     </div>
     <div class="mt-2 flex flex-wrap items-center gap-2">
-      <input id="nt-baseurl-${tok}" value="${esc(t.base_url||'')}" placeholder="BASE_URL раздачи (напр. https://hrump.cfd/appaz-deploy)" class="bg-gray-900 border border-gray-700 rounded px-2 py-1 text-xs flex-1 min-w-[260px]">
+      <input id="nt-baseurl-${tok}" value="${esc(t.base_url||'')}" placeholder="BASE_URL раздачи (напр. https://deploy.invalid/appaz-deploy)" class="bg-gray-900 border border-gray-700 rounded px-2 py-1 text-xs flex-1 min-w-[260px]">
       <span class="text-xs text-gray-500" title="Пусто = глобальный APPAZ_PUBLISH_BASE_URL. Задай deploy-домен (A-записи = IP зарубежных нод, проксируют на мастер) для бека с заблокированным IP: команда ноды и нода→мастер API пойдут через него."><i class="fa-solid fa-circle-info"></i> для бека (deploy-домен)</span>
     </div>
     <div class="mt-2 flex flex-wrap items-center gap-2">${pwRow}</div>

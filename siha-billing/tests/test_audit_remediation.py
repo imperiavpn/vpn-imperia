@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -98,6 +99,7 @@ def test_exclusive_file_lock_is_reentrant_across_calls(tmp_path):
 
 # ── Регрессы Фазы 5 (дефекты, найденные в САМИХ исправлениях) ──
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits need a POSIX filesystem")
 def test_atomic_write_preserves_file_mode(tmp_path):
     """РЕГРЕСС: `tempfile.mkstemp` создаёт файл 0600, а `os.replace` переносит
     режим вместе с новым inode — первая же атомарная запись молча превращала
@@ -115,6 +117,7 @@ def test_atomic_write_preserves_file_mode(tmp_path):
     assert stat.S_IMODE(os.stat(target).st_mode) == 0o644
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits need a POSIX filesystem")
 def test_atomic_write_preserves_restrictive_mode(tmp_path):
     # И наоборот: если файл намеренно закрыт (0600) — не «открываем» его.
     import os
@@ -127,6 +130,7 @@ def test_atomic_write_preserves_restrictive_mode(tmp_path):
     assert stat.S_IMODE(os.stat(target).st_mode) == 0o600
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits need a POSIX filesystem")
 def test_atomic_write_new_file_is_readable(tmp_path):
     # Новый файл — как обычный open() под umask 022, а не 0600 от mkstemp.
     import os

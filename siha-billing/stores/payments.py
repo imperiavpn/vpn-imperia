@@ -691,7 +691,7 @@ def lava_invoice_payload(*, user_id: int, amount: float, shop_id: str,
         "successUrl": success_url,
         "failUrl": fail_url,
         "customFields": f"user:{int(user_id)}",
-        "comment": comment or f"Пополнение SihaVPN UserId:{int(user_id)}",
+        "comment": comment or f"Пополнение VPN Imperia UserId:{int(user_id)}",
     }
     if expire_min > 0:
         # Срок жизни счёта. Дефолт LAVA — 5 часов, а наш авто-реконсайл
@@ -955,7 +955,7 @@ async def _create_payment_call(*, user_id: int, amount: float, description: str 
                 "amount": round(float(amount), 2),
                 "currency": "RUB",
             },
-            "description": description or f"Пополнение SihaVPN UserId:{user_id}",
+            "description": description or f"Пополнение VPN Imperia UserId:{user_id}",
             "return": config.PLATEGA_RETURN_URL,
             "failedUrl": config.PLATEGA_FAILED_URL,
             "payload": payload or f"user:{user_id}",

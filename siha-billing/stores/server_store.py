@@ -42,7 +42,7 @@ _hosts_cache: tuple[float, "int | None", list[dict]] | None = None    # (ts, ver
 # мутация в админке её bump'ает (invalidate_servers), а get_active_servers опрашивает её
 # (throttled) и роняет снимок во ВСЕХ процессах в пределах _VER_POLL_SEC. Redis недоступен
 # → фолбэк на чистый TTL (поведение как раньше). Ключ — общий для всех процессов.
-_SERVERS_VER_KEY = "siha:servers:ver"
+_SERVERS_VER_KEY = "imperia:servers:ver"
 _VER_POLL_SEC = 2.0
 _ver_state: dict = {"ts": 0.0, "ver": None}   # последний опрос Redis-версии (на процесс)
 
@@ -264,11 +264,11 @@ async def get_active_servers() -> list[dict]:
             rows = await conn.fetch(
                 "SELECT * FROM servers WHERE is_active = TRUE ORDER BY sort_order, id"
             )
-        servers = [_row_to_server(r) for r in rows] if rows else list(config.SERVERS)
+        servers = [_row_to_server(r) for r in rows]
     except Exception as e:
-        log.warning("Не смог прочитать серверы из БД, использую .env: %s", e)
+        log.warning("Не смог прочитать серверы из БД, список пуст: %s", e)
         # НЕ кэшируем фолбэк на .env — чтобы при восстановлении БД сразу перечитать.
-        return list(config.SERVERS)
+        return []
     _active_cache = (now, ver, servers)
     return list(servers)
 
@@ -286,7 +286,7 @@ async def get_active_hosts() -> list[dict]:
     Кэш и инвалидация — как у `get_active_servers()`: процесс-локальный снимок на
     _ACTIVE_CACHE_TTL_SEC + Redis-версия (`_servers_version`), сброс через
     `reset_active_servers_cache()` / `invalidate_servers()`. Fail-soft тоже совпадает:
-    при ошибке БД — проекция `config.SERVERS`, и такой снимок НЕ кэшируем (чтобы при
+    при ошибке БД — возвращаем пустой список, и такой снимок НЕ кэшируем (чтобы при
     восстановлении БД перечитать сразу)."""
     global _hosts_cache
     now = time.monotonic()
@@ -300,11 +300,10 @@ async def get_active_hosts() -> list[dict]:
                 "SELECT host, is_active, is_origin FROM servers "
                 "WHERE is_active = TRUE ORDER BY sort_order, id"
             )
-        hosts = ([_row_to_host(r) for r in rows] if rows
-                 else [_row_to_host(s) for s in config.SERVERS])
+        hosts = [_row_to_host(r) for r in rows]
     except Exception as e:
-        log.warning("Не смог прочитать хосты нод из БД, использую .env: %s", e)
-        return [_row_to_host(s) for s in config.SERVERS]
+        log.warning("Не смог прочитать хосты нод из БД, список пуст: %s", e)
+        return []
     _hosts_cache = (now, ver, hosts)
     return list(hosts)
 

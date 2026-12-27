@@ -384,6 +384,7 @@ def _enable_case(monkeypatch, *, paused: bool, panel_enabled: bool):
 @pytest.mark.asyncio
 async def test_paused_but_enabled_on_node_gets_disabled(monkeypatch):
     """Подписка приостановлена, а клиент на ноде работает → DISABLE."""
+    monkeypatch.setattr(xray_reconcile.config, "RECONCILE_ENABLE_SYNC", True)
     conn, calls = _enable_case(monkeypatch, paused=True, panel_enabled=True)
     stats = await xray_reconcile.reconcile(conn)
     assert stats["to_disable"] == 1 and stats["to_enable"] == 0
@@ -394,6 +395,7 @@ async def test_paused_but_enabled_on_node_gets_disabled(monkeypatch):
 @pytest.mark.asyncio
 async def test_active_but_disabled_on_node_gets_enabled(monkeypatch):
     """Подписка активна, а клиент на ноде выключен → ENABLE (у клиента не работал VPN)."""
+    monkeypatch.setattr(xray_reconcile.config, "RECONCILE_ENABLE_SYNC", True)
     conn, calls = _enable_case(monkeypatch, paused=False, panel_enabled=False)
     stats = await xray_reconcile.reconcile(conn)
     assert stats["to_enable"] == 1 and stats["to_disable"] == 0

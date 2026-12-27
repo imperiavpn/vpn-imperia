@@ -183,13 +183,13 @@ async def _send_via_unisender(to_email: str, subject: str, body: str) -> None:
 
 
 async def send_verification_code(to_email: str, code: str) -> None:
-    subject = "Код подтверждения SihaVPN"
+    subject = "Код подтверждения VPN Imperia"
     body = (
         f"Здравствуйте!\n\n"
         f"Ваш код подтверждения: {code}\n\n"
         f"Введите его на странице регистрации в течение 15 минут.\n"
         f"Если вы не регистрировались — просто проигнорируйте это письмо.\n\n"
-        f"— Команда SihaVPN"
+        f"— Команда VPN Imperia"
     )
     _check_configured()
     backend = active_backend()
@@ -212,13 +212,13 @@ async def send_node_token_pw_confirm(to_email: str, link: str, kind: str) -> Non
         "reset": "сброс пароля токена заведения ноды",
         "remove": "СНЯТИЕ пароля с токена заведения ноды",
     }.get(kind, "смену пароля токена заведения ноды")
-    subject = "SihaVPN — подтверждение пароля токена заведения ноды"
+    subject = "VPN Imperia — подтверждение пароля токена заведения ноды"
     body = (
         f"Запрошено подтверждение: {what}.\n\n"
         f"Чтобы подтвердить, откройте ссылку (действует 24 часа):\n"
         f"{link}\n\n"
         f"Если это были не вы — просто проигнорируйте письмо, действие не применится.\n\n"
-        f"— SihaVPN admin"
+        f"— VPN Imperia admin"
     )
     _check_configured()
     backend = active_backend()
@@ -237,15 +237,15 @@ async def send_admin_login_code(to_email: str, code: str, ip: str) -> None:
     Отдельный шаблон письма чтобы было видно — это попытка входа в админку,
     а не регистрация. Если письмо приходит когда вы НЕ заходили — кто-то
     знает ваш пароль и сидит в той же подсети."""
-    subject = "Вход в админ-панель SihaVPN — код подтверждения"
+    subject = "Вход в админ-панель VPN Imperia — код подтверждения"
     body = (
-        f"Попытка входа в админ-панель SihaVPN.\n\n"
+        f"Попытка входа в админ-панель VPN Imperia.\n\n"
         f"IP-адрес: {ip}\n"
         f"Код подтверждения: {code}\n\n"
         f"Код действует 5 минут.\n\n"
         f"Если это были не вы — кто-то знает ваш ADMIN_PASSWORD\n"
         f"и подключился из подсети VAINAHTELECOM. Срочно смените пароль.\n\n"
-        f"— SihaVPN admin"
+        f"— VPN Imperia admin"
     )
     _check_configured()
     backend = active_backend()

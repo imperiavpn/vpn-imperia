@@ -141,3 +141,8 @@ siha-billing/geo/
 # core/payment_methods.json живёт на сервере и деплоем не затирается.
 # Файла нет → читается .example (три способа на Platega).
 siha-billing/core/payment_methods.json
+/.imperia/
+/.venv/
+/.local-tests/
+/siha-billing/.pytest_cache/
+/siha-billing/.ruff_cache/

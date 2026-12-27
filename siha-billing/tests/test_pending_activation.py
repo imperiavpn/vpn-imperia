@@ -274,7 +274,7 @@ def test_free_slots_texts_render():
            "cabinet_url": "https://example.org"}
     body = notifications._FREE_SLOTS_TG.format(**ctx)
     assert "2 свободных места" in body and "1 из 3" in body
-    assert notifications._FREE_SLOTS_SUBJ.format(**ctx).startswith("SihaVPN:")
+    assert notifications._FREE_SLOTS_SUBJ.format(**ctx).startswith("VPN Imperia:")
     from bot import bot_content as bc
     assert bc.DEFAULT_MESSAGES["free_slots_tg"]["text"] == notifications._FREE_SLOTS_TG
     assert bc.DEFAULT_MESSAGES["free_slots_subj"]["text"] == notifications._FREE_SLOTS_SUBJ

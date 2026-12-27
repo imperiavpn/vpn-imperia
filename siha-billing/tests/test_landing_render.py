@@ -151,6 +151,6 @@ def test_landing_shell_formats():
         support_widget="<div id='siha-sup-fab'>{js:1}</div>",
     )
     assert "<!DOCTYPE html>" in page
-    assert "SihaVPN" in page
+    assert "VPN Imperia" in page
     assert "auth {x}" in page  # auth_block вставлен как значение, скобки не парсятся
     assert "siha-sup-fab" in page and "{js:1}" in page  # виджет вставлен как значение

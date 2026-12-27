@@ -1,19 +1,4 @@
-"""arq worker для фоновых задач SihaVPN.
-
-Sprint 1.A.4: skeleton. Реальные задачи будут добавляться по мере роста:
-  - Sprint 2.A   — reset rate-limit reputation (cron)
-  - Sprint 3.C   — drain IP queue (cron, каждые 30s) ✅
-  - Sprint 3.D   — refresh_user_topup_stats (cron, раз в час) ✅
-  - Sprint 4.A   — retry_xray_ops (cron, каждые 60s) ✅
-  - Sprint 4.A.5 — reconcile_xray_state (cron, раз в 6 часов) ✅
-
-Запуск (для разработки):
-    cd /opt/vpn_billing/backend
-    venv/bin/arq workers.arq_worker.WorkerSettings
-
-В проде запускается systemd-юнитами sihaworker@1 / sihaworker@2 (HA, оба
-обрабатывают общую очередь, координация через Redis).
-"""
+"""Local worker. Only the health job is registered."""
 
 import asyncio
 import logging
@@ -22,7 +7,6 @@ import time
 from datetime import datetime, UTC
 
 from arq.connections import RedisSettings
-from arq.cron import cron
 
 from core import config
 
@@ -46,7 +30,6 @@ from panel import xray_reconcile
 
 from panel import xray_retry
 
-from prometheus_client import start_http_server
 
 log = logging.getLogger("worker")
 logging.basicConfig(
@@ -685,9 +668,7 @@ async def reconcile_pending_payments(ctx) -> dict:
 
 
 async def startup(ctx) -> None:
-    """Вызывается один раз при старте воркера. Инициализируем DB-пул
-    (он шарится между всеми задачами через ctx["db"]).
-    Также поднимаем metrics-сервер (Sprint 1.D.1)."""
+    """Start the isolated DB pool and listen for local configuration changes."""
     log.info("Worker startup: connecting to DB pool")
     ctx["db"] = await db.get_pool()
     # Hot-reload business_settings.json — cron nightly_rebalance и другие
@@ -695,17 +676,6 @@ async def startup(ctx) -> None:
     # актуальные значения без рестарта sihaworker@.
     from core import business_settings as _bs_hot
     _bs_hot.start_subscriber()
-    # METRICS_PORT передаётся systemd-юнитом: sihaworker@1 → 9092, @2 → 9093.
-    # Без env var берём дефолт (полезно для CLI-запуска `arq worker_settings`).
-    metrics_port = int(os.environ.get(
-        "METRICS_PORT", str(config.METRICS_PORT_WORKER_DEFAULT),
-    ))
-    try:
-        start_http_server(addr=config.METRICS_BIND, port=metrics_port)
-        log.info("Metrics server: %s:%s/metrics", config.METRICS_BIND, metrics_port)
-    except OSError as e:
-        log.warning("Не смог поднять metrics server на %s:%s — %s",
-                    config.METRICS_BIND, metrics_port, e)
 
 
 async def shutdown(ctx) -> None:
@@ -723,79 +693,12 @@ class WorkerSettings:
     """
     redis_settings = RedisSettings(
         host=config.REDIS_HOST,
-        port=config.REDIS_PORT,
+        port=config.REDIS_PORT, password=config.REDIS_PASSWORD,
         database=config.REDIS_DB_ARQ,
     )
-    functions = [health_check, refresh_user_topup_stats,
-                 drain_sub_ip_queue, retry_xray_ops, reconcile_xray_state,
-                 enforce_anti_share, collect_traffic, cleanup_promocodes,
-                 nightly_rebalance, nightly_node_restart,
-                 # Event-triggered (НЕ cron): enqueue при правке тарифа/пула из
-                 # admin — пропагация конфигурации в assigned (липкий резолв).
-                 resync_plan_assignments,
-                 # Event-triggered (НЕ cron): enqueue при создании платежа
-                 # из web/bot через core.arq_client. Singleton через Redis-лок.
-                 reconcile_pending_payments,
-                 # Event-triggered (НЕ cron): xray-часть резюма подписки (enable/
-                 # disable + месячный reset&carry) вне синхронного пути вебхука.
-                 provision_resume]
-    # cron-расписание:
-    #   refresh_user_topup_stats — каждый час в xx:05 (тяжёлая mview)
-    #   drain_sub_ip_queue       — каждые 30s ({0, 30})
-    #   retry_xray_ops           — каждые 30s ({0, 30}); при выкл/вкл
-    #                              сервера в админке backlog'и
-    #                              отрабатывают за ≤30с вместо 60с.
-    #   reconcile_xray_state     — раз в 6 часов на минуте 17 (смещение
-    #                              чтобы не совпадать с другими 0-min
-    #                              cron'ами биллинга/traffic_collector).
-    # При 2 sihaworker инстансах arq координирует cron через Redis-лок.
-    cron_jobs = [
-        cron(refresh_user_topup_stats, minute=5, run_at_startup=False),
-        cron(drain_sub_ip_queue, second={0, 30}, run_at_startup=True),
-        cron(retry_xray_ops, second={0, 30}, run_at_startup=True),
-        cron(reconcile_xray_state, hour={0, 6, 12, 18}, minute=17,
-             run_at_startup=False),
-        # П.12: anti-share — каждые 3 минуты. Смещение по секундам чтобы
-        # не совпадать с retry_xray_ops (у него {0, 30}). onlines-запросы
-        # дёшевые (один POST на сервер), но лишний пик нагрузки не нужен.
-        cron(enforce_anti_share,
-             minute={2, 5, 8, 11, 14, 17, 20, 23, 26, 29,
-                     32, 35, 38, 41, 44, 47, 50, 53, 56, 59},
-             second={15}, run_at_startup=False),
-        # П.10 v3: сбор трафика — каждые 2 часа (снижаем нагрузку на
-        # 3x-ui панели и БД для 50k+ юзеров). Сейчас 12 запусков/сутки
-        # вместо 48 (было каждые 30 мин) → в 4 раза меньше записей в
-        # device_traffic_snapshots. Списание в 00:00 не использует трафик
-        # (списывает по количеству устройств × price_per_day), админ
-        # видит трафик со свежестью до 2 часов — этого хватает.
-        # REFRESH MV user_traffic_total теперь в workers/cleanup.py
-        # (раз в сутки в 04:05), а не после каждого collect_traffic.
-        # Ставим на «45 сек» чтобы не пересекаться с retry_xray_ops (:00, :30)
-        # и anti-share (:15). run_at_startup=True даёт первый снапшот сразу
-        # после рестарта воркера — админ видит свежие цифры через минуту.
-        cron(collect_traffic,
-             hour={0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22},
-             minute={0}, second={45},
-             run_at_startup=True),
-        # П.13: очистка промокодов — раз в сутки в 03:20 (тихое время,
-        # смещение от других 0-min cron'ов). Освобождает 5-char namespace
-        # промокодов от exhausted/expired записей.
-        cron(cleanup_promocodes, hour={3}, minute={20},
-             run_at_startup=False),
-        # 8.3: ночной rebalance по Smart Routing — 04:15. Смещение от
-        # cleanup_promocodes (03:20), reconcile_xray_state (:17) и
-        # collect_traffic (:45), чтобы HTTP-нагрузка на 3x-ui панели
-        # разносилась во времени. Ограничен NIGHTLY_REBALANCE_BATCH
-        # устройствами за прогон (по умолчанию 500) — при 30k+ база
-        # заведомо покроется несколькими ночами через сортировку по
-        # last_rebalanced_at NULLS FIRST.
-        cron(nightly_rebalance, hour={4}, minute={15},
-             run_at_startup=False),
-        # 03:40 — до ребаланса (04:15) и до биллинга, в самый тихий час; ноды
-        # перезапускаются ПО ОЧЕРЕДИ с паузой, поэтому прогон растянут.
-        cron(nightly_node_restart, hour={3}, minute={40},
-             run_at_startup=False),
-    ]
+    # No retries, billing, node actions or external schedules on this stand.
+    functions = [health_check]
+    cron_jobs = []
     on_startup = startup
     on_shutdown = shutdown
     # Максимум одновременно выполняемых задач в одном воркере.

@@ -357,8 +357,8 @@ async def test_get_active_hosts_never_calls_crypto(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_get_active_hosts_db_failure_falls_back_to_env(monkeypatch):
-    """БД недоступна → проекция config.SERVERS, снимок НЕ кэшируется."""
+async def test_get_active_hosts_db_failure_ignores_env(monkeypatch):
+    """БД недоступна → возвращаем пустой список, снимок НЕ кэшируется."""
     from core import config, db
     from stores import server_store
 
@@ -376,7 +376,7 @@ async def test_get_active_hosts_db_failure_falls_back_to_env(monkeypatch):
     server_store.reset_active_servers_cache()
     try:
         got = await server_store.get_active_hosts()
-        assert got == [{"host": "env.x", "is_active": False, "is_origin": False}]
+        assert got == []
         assert server_store._hosts_cache is None     # фолбэк не закэширован
     finally:
         server_store.reset_active_servers_cache()

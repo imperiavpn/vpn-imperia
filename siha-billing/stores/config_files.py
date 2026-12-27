@@ -18,12 +18,12 @@ import os
 import json
 import shutil
 
-from core import utils
+from core import utils, imperia
 
 # refactor/project-structure: config_files.py в stores/, редактируемые
 # файлы — в core/ и в корне репо. REPO_ROOT — корень репо; относительные
 # пути к файлам явно перечислены в EDITABLE.
-REPO_ROOT = os.path.realpath(
+_APP_ROOT = REPO_ROOT = os.path.realpath(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 )
 
@@ -184,6 +184,11 @@ EDITABLE = {
 def _safe_path(name):
     if name not in EDITABLE:
         raise ValueError("Файл не разрешён для редактирования")
+    if name == "business_settings.json" and REPO_ROOT == _APP_ROOT:
+        target = imperia.HOME / name
+        if target.resolve() != target:
+            raise ValueError("Invalid business settings path")
+        return str(target)
     rel = EDITABLE[name]["path"]
     path = os.path.realpath(os.path.join(REPO_ROOT, rel))
     # Защита от path traversal: разрешённый путь должен быть внутри REPO_ROOT.
@@ -195,7 +200,7 @@ def _safe_path(name):
 def list_files():
     out = []
     for name, meta in EDITABLE.items():
-        path = os.path.join(REPO_ROOT, meta["path"])
+        path = _safe_path(name)
         out.append({
             "name": name,
             "label": meta["label"],
@@ -214,7 +219,7 @@ def read_file(name):
         # реальные лежат вне git). Показываем содержимое <файл>.example, чтобы
         # редактор открывался не пустым, а с готовой структурой — админ
         # заполняет и сохраняет. Читающий код игнорит лишние ключи (_comment).
-        example = path + ".example"
+        example = os.path.join(REPO_ROOT, EDITABLE[name]["path"] + ".example")
         if os.path.exists(example):
             with open(example, encoding="utf-8") as f:
                 return f.read()
@@ -236,7 +241,7 @@ def save_file(name, content):
     # Валидация JSON перед записью — чтобы не сломать routing.json
     if meta["kind"] == "json":
         try:
-            json.loads(content)
+            imperia.validate_file(name, json.loads(content))
         except Exception as e:
             raise ValueError(f"Невалидный JSON: {e}") from e
 
@@ -248,6 +253,7 @@ def save_file(name, content):
     # Redis-кэше на TTL. Для `business_settings.json` это давало обнуление всех
     # бизнес-настроек. Теперь читатель видит либо старую, либо новую ПОЛНУЮ
     # версию, а два одновременных сохранения сериализуются flock'ом.
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     with utils.exclusive_file_lock(path + ".lock"):
         # Бэкап — копированием и ДО подмены, чтобы целевой файл ни на миг не
         # исчезал из ФС (rename оставил бы окно «файла нет»).

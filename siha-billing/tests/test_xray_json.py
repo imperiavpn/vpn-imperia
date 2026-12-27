@@ -805,12 +805,9 @@ def test_decoy_config_uri_bad_falls_back_to_synthetic(monkeypatch):
     assert decoy["settings"]["vnext"][0]["address"] == "127.0.0.1"   # синтетический
 
 
-def test_hardcoded_default_decoy_uri_is_valid_reality():
-    # прод-дефолт (захардкоженный «бейдж»-endpoint) должен парситься в reality
-    ob = xray_json.uri_to_outbound(xray_json.config._DECOY_URI_DEFAULT, "t")
-    assert ob is not None
-    assert ob["streamSettings"]["security"] == "reality"
-    assert ob["settings"]["vnext"][0]["address"] == "193.164.155.58"
+def test_no_hardcoded_node():
+    assert not xray_json.config.SUB_JSON_DECOY_URI
+    assert not hasattr(xray_json.config, "_DECOY_URI_DEFAULT")
 
 
 def test_reality_parses_spiderx():

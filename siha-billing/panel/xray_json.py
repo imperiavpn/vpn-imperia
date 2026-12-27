@@ -54,7 +54,7 @@ _CONTAINER_PATH = _RU_DIRECT_PATH.parent / "container.json"
 _FAKEDNS_POOL = [{"ipPool": "198.18.0.0/15", "poolSize": 65535}]
 
 # Подпись под именем сервера (meta.serverDescription) — брендовый субтайтл.
-_SERVER_SUBTITLE = "SihaVPN Smart"
+_SERVER_SUBTITLE = "VPN Imperia Smart"
 
 # ── Косметический decoy VLESS-TCP-REALITY ──
 # Клиент берёт имя контейнера из тега первого outbound'а, а бейдж протокола —

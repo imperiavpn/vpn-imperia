@@ -1,4 +1,4 @@
-"""Telegram-бот SihaVPN.
+"""Telegram-бот VPN Imperia.
 
 Тексты и кнопки берутся из БД (bot_messages, bot_buttons) и редактируются в
 админ-панели. При недоступности БД — используются дефолты из bot_content.
@@ -1233,7 +1233,7 @@ def _build_fsm_storage():
     try:
         from aiogram.fsm.storage.redis import RedisStorage
         from redis.asyncio import Redis
-        r = Redis(host=config.REDIS_HOST, port=config.REDIS_PORT,
+        r = Redis(host=config.REDIS_HOST, port=config.REDIS_PORT, password=config.REDIS_PASSWORD,
                   db=config.REDIS_DB_BOT_FSM)
         # state_ttl/data_ttl → заброшенные flow-стейты сами протухают (не копятся).
         return RedisStorage(redis=r,
@@ -1838,7 +1838,7 @@ async def cmd_attach(message: types.Message, state: FSMContext):
     if not token:
         await message.answer(
             "Использование: <code>/attach &lt;TOKEN&gt;</code>\n\n"
-            "Команду можно получить в кабинете на sihavpn.site:\n"
+            "Команду можно получить в кабинете VPN Imperia:\n"
             "⋯ → «Привязать Telegram» → «Скопировать команду».",
             parse_mode="HTML",
         )
@@ -6124,6 +6124,9 @@ async def _setup_bot_menu(bot: Bot) -> None:
 
 # ──────────── Запуск ────────────
 async def main():
+    if config.PROFILE in {"local", "test"}:
+        log.info("Telegram polling disabled in local profiles")
+        return
     _start_metrics_server()              # Sprint 1.D.1: метрики до старта polling
     await db.get_pool()  # ранний разогрев пула — увидим ошибки подключения сразу
     # Прокси-нода берётся из пула (stores/proxy_pool): одна зашитая нода отвалится —
@@ -6142,7 +6145,7 @@ async def main():
     # BONUS_SUBSCRIBE / MIN_TOPUP_AMOUNT / SUPPORT_URL и т.п.
     from core import business_settings as _bs_hot
     _bs_hot.start_subscriber()
-    log.info("Бот SihaVPN запущен")
+    log.info("Бот VPN Imperia запущен")
     try:
         await dp.start_polling(bot)
     finally:

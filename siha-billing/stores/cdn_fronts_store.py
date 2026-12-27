@@ -1,5 +1,5 @@
 """Phase 5 — CRUD CDN-фронтов (таблица cdn_fronts): клиентские домены
-cdn*.siha.one → провайдер (Yandex/Selectel/Timeweb) + origin-сервер + метод
+cdn*.edge.invalid → провайдер (Yandex/Selectel/Timeweb) + origin-сервер + метод
 аплоада (OPTIONS/GET, per-front). Мульти-провайдер отказоустойчивость.
 
 Функции принимают `conn` первым аргументом (caller делает acquire) — как в

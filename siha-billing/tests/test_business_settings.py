@@ -109,8 +109,8 @@ def test_get_str_default(bs):
 
 
 def test_get_str_stripped(bs):
-    _write(bs, {"SUPPORT_URL": "  https://foo  "})
-    assert bs.get_str("SUPPORT_URL") == "https://foo"
+    _write(bs, {"BONUS_MODE": "  cpa  "})
+    assert bs.get_str("BONUS_MODE") == "cpa"
 
 
 # ─────────────── error handling ───────────────
@@ -128,10 +128,10 @@ def test_non_object_json_falls_back(bs):
 
 
 def test_reload_picks_up_changes(bs):
-    _write(bs, {"K": 1})
-    assert bs.get_int("K", 999) == 1
-    _write(bs, {"K": 2})
-    assert bs.get_int("K", 999) == 2
+    _write(bs, {"MIN_TOPUP_AMOUNT": 1})
+    assert bs.get_int("MIN_TOPUP_AMOUNT", 999) == 1
+    _write(bs, {"MIN_TOPUP_AMOUNT": 2})
+    assert bs.get_int("MIN_TOPUP_AMOUNT", 999) == 2
 
 
 # ─────────────── integration: config.__getattr__ hot-reload ───────────────
@@ -150,17 +150,17 @@ def test_config_getattr_missing_key_raises(bs):
         _ = config.DOES_NOT_EXIST_AT_ALL
 
 
-def test_config_sub_exempt_ips_parsed_from_csv(bs):
+def test_config_rejects_external_ip_exemptions(bs):
     from core import config
     _write(bs, {"SUB_EXEMPT_IPS": "1.1.1.1, 2.2.2.2,  3.3.3.3"})
-    assert config.SUB_EXEMPT_IPS == {"1.1.1.1", "2.2.2.2", "3.3.3.3"}
+    assert config.SUB_EXEMPT_IPS == set()
 
 
-def test_config_referral_url_template_uses_dynamic_cabinet(bs):
+def test_config_referral_stays_on_local_cabinet(bs):
     from core import config
     _write(bs, {"CABINET_BASE_URL": "https://new-domain.example"})
-    assert config.CABINET_BASE_URL == "https://new-domain.example"
-    assert config.REFERRAL_URL_TEMPLATE == "https://new-domain.example/?ref={user_short}"
+    assert config.CABINET_BASE_URL == "http://127.0.0.1:18010"
+    assert config.REFERRAL_URL_TEMPLATE == config.CABINET_BASE_URL + "/?ref={user_short}"
 
 
 def test_no_hot_key_shadowed_by_static_attr():

@@ -53,14 +53,11 @@ jobs:
       - name: Ruff lint
         run: ruff check .
 
-      - name: Pytest
-        run: pytest tests/ -v --tb=short
+      - name: Check offline package and blocked destinations
+        run: python check_package.py
+
+      - name: Pytest (offline)
+        run: python -m pytest -p pytest_asyncio.plugin tests/ -q --tb=short
         env:
-          # Placeholder'ы для config.py при импорте (тесты не должны
-          # трогать прод-креды; conftest.py повторяет то же самое, но
-          # env-переменная нужна ещё раньше, до conftest'а).
-          BOT_TOKEN: "test_bot_token_placeholder_00000000"
-          DB_PASS: "test_db_pass"
-          ADMIN_SECRET: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-          SESSION_SECRET: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-          ADMIN_PASSWORD: "xxxxxxxxxxxxxxxx"
+          IMPERIA_PROFILE: test
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"

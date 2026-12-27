@@ -36,7 +36,7 @@ def _example_defaults() -> dict:
             return data
     except Exception as e:
         log.warning("landing defaults read failed: %s", e)
-    return {"hero": {"visible": True, "title_line1": "SihaVPN",
+    return {"hero": {"visible": True, "title_line1": "VPN Imperia",
                      "title_line2": "", "subtitle": "", "marquee": [],
                      "cta_primary": "Подключиться", "cta_secondary": ""}}
 

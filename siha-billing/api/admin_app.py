@@ -84,7 +84,7 @@ except Exception as e:
     log.warning("metrics diagnose_state failed: %s", e)
 
 # Схему API наружу не отдаём — см. api/web.py (аудит дек-2026).
-app = FastAPI(title="SihaVPN Admin", lifespan=lifespan,
+app = FastAPI(title="VPN Imperia Admin", lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
 # Sprint 5.A: security headers middleware.
 app.middleware("http")(security_headers.security_headers_middleware)
@@ -106,14 +106,20 @@ app.mount(
 # уже SameSite=Strict (Sprint 2.C.2), browser cross-site запрос даже не пришлёт
 # cookie — но Origin-check ловит curl-CSRF и tooling-обход SameSite.
 # www/apex-сиблинги тоже разрешены: админку открывают на www.<MAIN_DOMAIN> (напр. www
-# в DirectSites под VPN) → браузер шлёт Origin: https://www.sihavpn.site, а в MAIN_DOMAIN
-# голый sihavpn.site → без этого наш же Origin-щит резал ЛЮБОЙ POST (откат/закрепить/…)
+# в DirectSites под VPN) → браузер шлёт Origin: https://www.service.invalid, а в MAIN_DOMAIN
+# голый service.invalid → без этого наш же Origin-щит резал ЛЮБОЙ POST (откат/закрепить/…)
 # как «cross-origin». www и apex — один сайт (один владелец/серт), безопасно.
 _CSRF_ALLOWED = security_utils.with_www_siblings((config.MAIN_DOMAIN or "").split(","))
 
 
 @app.middleware("http")
 async def admin_csrf_middleware(request: Request, call_next):
+    # No infrastructure operations or outgoing integrations on this stand.
+    path = request.url.path
+    if not (path in {"/health", "/health/ready", "/admin", "/admin/login", "/admin/logout",
+                     "/admin/api/config/files", "/admin/api/config/file",
+                     "/admin/api/config/file/save"} or path.startswith("/admin/static/")):
+        return JSONResponse({"status": "disabled", "profile": config.PROFILE}, status_code=403)
     if (
         _CSRF_ALLOWED
         and request.method in ("POST", "PUT", "DELETE", "PATCH")

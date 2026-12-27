@@ -41,16 +41,16 @@ DEFAULTS: dict[str, dict[str, str]] = {
     "landing.hero.title": {
         "title": "Заголовок лендинга",
         "placeholders": "",
-        "ru": "SihaVPN — личный кабинет",
-        "en": "SihaVPN — personal cabinet",
+        "ru": "VPN Imperia — личный кабинет",
+        "en": "VPN Imperia — personal cabinet",
     },
     "landing.hero.tagline": {
         "title": "Подзаголовок лендинга (описание)",
         "placeholders": "",
-        "ru": ("SihaVPN — личный кабинет управления VPN-подпиской. "
+        "ru": ("VPN Imperia — личный кабинет управления VPN-подпиской. "
                "Здесь можно добавить подписки, пополнить баланс и получить "
                "ссылку для подключения."),
-        "en": ("SihaVPN — personal cabinet for managing your VPN subscription. "
+        "en": ("VPN Imperia — personal cabinet for managing your VPN subscription. "
                "Add devices, top up balance, and get connection links."),
     },
     "landing.button.tg_login": {
@@ -106,8 +106,8 @@ DEFAULTS: dict[str, dict[str, str]] = {
     "footer.copyright": {
         "title": "Подпись в футере",
         "placeholders": "",
-        "ru": "© SihaVPN",
-        "en": "© SihaVPN",
+        "ru": "© VPN Imperia",
+        "en": "© VPN Imperia",
     },
     "nav.privacy": {
         "title": "Ссылка «Политика»",

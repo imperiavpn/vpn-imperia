@@ -28,7 +28,7 @@ from stores import deploy_versions
 
 _PROD_OK_GLOB = "prod-ok-*"
 _SEP = "\x1f"                       # разделитель полей git-формата (вряд ли в subject)
-_FALLBACK_ROOT = "/opt/vpn_billing/backend"
+_FALLBACK_ROOT = os.path.realpath(os.path.join(os.path.dirname(__file__), "../.."))
 _ROLLBACK_REL = os.path.join("siha-billing", "scripts", "ops", "rollback.sh")
 
 

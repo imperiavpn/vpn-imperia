@@ -1,7 +1,7 @@
 """edge_master.py — server-блок edge-домена НА МАСТЕРЕ (автозамена ручного sub-cdn-host.md).
 
 Мастер — тоже цель A-записей edge-домена (sub/tg_app/site → ноды+мастер). Но его nginx
-обслуживает только `sihavpn.site`; для НОВОГО домена (напр. `hrump.cfd`) на мастере нет
+обслуживает только `service.invalid`; для НОВОГО домена (напр. `deploy.invalid`) на мастере нет
 server-блока с его сертом → клиент, попавший на мастер напрямую (или нода, проксирующая
 по Host), получает чужой серт (SNI mismatch). Этот модуль пишет на мастере ОТДЕЛЬНЫЙ
 server-блок `/etc/nginx/conf.d/edge-master-<domain>.conf` (`server_name <domain>` + серт
@@ -38,7 +38,7 @@ def is_master_primary_domain(domain, main_domain) -> bool:
     """True, если `domain` — ГЛАВНЫЙ домен мастера (сам MAIN_DOMAIN или его `www.`-вариант).
 
     Такой домен УЖЕ обслуживается полным ручным server-блоком мастера
-    (`sites-available/sihavpn.site` с `location /admin`→:8001, `/grafana`→:3000 и т.д.).
+    (`sites-available/service.invalid` с `location /admin`→:8001, `/grafana`→:3000 и т.д.).
     edge-master-блок пишется в `conf.d/`, который подключается РАНЬШЕ `sites-enabled/`,
     поэтому дубль `server_name` → nginx берёт edge-блок (только `location /`→:8000) и
     ИГНОРИРУЕТ основной (warning «conflicting server name … ignored») → `/admin` и
@@ -105,7 +105,7 @@ def build_master_server_block(domain: str, *, purpose: str, sub_path: str,
     sihaweb. location'ы по назначению (site/tg_app → '/', sub/cdn → '/<SUB_PATH>/') +
     при serve_lk у sub/cdn — маршруты ЛК (`/auth/`,`/cabinet`,`/api/`) — как у нод-блока,
     но на 127.0.0.1 (не https-мастер). `/admin` и лендинг намеренно НЕ проксируем
-    (админка/сайт только на sihavpn.site). serve_lk=False → байт-в-байт прежний блок.
+    (админка/сайт только на service.invalid). serve_lk=False → байт-в-байт прежний блок.
     Для `purpose=site` с заданными deploy_url_path/deploy_dir добавляет СТАТИЧЕСКИЙ
     `location /appaz-deploy/` (bootstrap-тарбол для бека через deploy-домен — иначе он
     ушёл бы в `location /`→sihaweb и отдал 404). Чистая (тест=бой)."""

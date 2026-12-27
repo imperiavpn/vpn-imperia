@@ -106,11 +106,7 @@ if config.ADMIN_PASSWORD_HASH and security_utils.is_bcrypt_hash(config.ADMIN_PAS
     _admin_pwd_hash = config.ADMIN_PASSWORD_HASH.encode("utf-8")
 elif config.ADMIN_PASSWORD:
     _admin_pwd_hash = security_utils.admin_password_to_hash(config.ADMIN_PASSWORD)
-    log.warning(
-        "ADMIN_PASSWORD задан в plaintext. Рекомендую сгенерировать "
-        "ADMIN_PASSWORD_HASH в .env: "
-        "python -c 'import bcrypt; print(bcrypt.hashpw(b\"YOUR_PWD\", bcrypt.gensalt(12)).decode())'"
-    )
+    log.info("Using local VPN Imperia administrator credentials")
 else:
     _admin_pwd_hash = b""
 

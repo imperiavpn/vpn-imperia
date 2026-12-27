@@ -490,7 +490,7 @@ async def api_origin_set_sub_proxy(server_id: int, request: Request):
     remove = bool(body.get("remove", False))
     sub_path = node_cfg.SUB_PATH
     # proxy_pass → СТАБИЛЬНЫЙ адрес мастера (EDGE_MASTER_ADDR, резолвится ТОЛЬКО в мастер),
-    # как edge-блок ноды. НЕ CABINET_BASE_URL: у sihavpn.site A-записи round-robin по
+    # как edge-блок ноды. НЕ CABINET_BASE_URL: у service.invalid A-записи round-robin по
     # нодам+мастер → origin проксировал бы в ноду/сам в себя = ПЕТЛЯ и таймауты обновления
     # подписки (баг окт-2026). Design Части 2: «proxy_pass на стабильный master-only хост,
     # а НЕ на roundRobin-домен».
@@ -501,8 +501,8 @@ async def api_origin_set_sub_proxy(server_id: int, request: Request):
     if not remove and not master:
         return {"status": "error",
                 "msg": "EDGE_MASTER_ADDR не задан в business_settings (стабильный адрес "
-                       "мастера для proxy_pass, напр. stability.sihavpn.site). Без него "
-                       "origin проксировал бы на round-robin sihavpn.site — петля/таймауты."}
+                       "мастера для proxy_pass, напр. stability.service.invalid). Без него "
+                       "origin проксировал бы на round-robin service.invalid — петля/таймауты."}
     who = audit_log.admin_who(request)
     try:
         async with asyncio.timeout(node_cfg.NODE_PROVISION_TIMEOUT):
@@ -1886,7 +1886,7 @@ async def api_cdn_fronts_save(request: Request):
     data = await request.json()
     domain = (data.get("domain") or "").strip()
     if not domain:
-        return {"status": "error", "msg": "Укажите домен фронта (напр. cdn.siha.one)"}
+        return {"status": "error", "msg": "Укажите домен фронта (напр. cdn.edge.invalid)"}
     uplink = (data.get("uplink_method") or "OPTIONS").strip().upper()
     if uplink not in ("OPTIONS", "GET", "POST", "PUT", "PATCH", "HEAD"):
         uplink = "OPTIONS"

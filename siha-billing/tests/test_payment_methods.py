@@ -82,20 +82,15 @@ def test_dump_methods_roundtrip():
     assert parse_methods(body, only_enabled=False) == rows
 
 
-def test_example_file_is_valid_and_enabled():
-    """`payment_methods.json.example` — дефолт свежего инстанса (файла нет →
-    читается он). Разъехался с парсером → способы оплаты молча исчезли бы."""
+def test_example_file_disables_external_payments():
     with open(payments._METHODS_JSON + ".example", encoding="utf-8") as f:
         raw = json.load(f)
-    got = parse_methods(raw)
-    assert [m["id"] for m in got] == ["sbp", "card", "crypto"]
-    assert all(m["provider"] == "platega" for m in got)
-    assert [method_code_int(m) for m in got] == [2, 11, 13]
+    assert raw == {"methods": []}
+    assert parse_methods(raw) == []
 
 
 def test_load_methods_falls_back_to_example():
-    """В репе реального файла нет (он gitignored) → читаем .example, не падаем."""
-    assert [m["id"] for m in payments.load_methods()] == ["sbp", "card", "crypto"]
+    assert payments.load_methods() == []
 
 
 @pytest.mark.parametrize("raw", ["", "   ", "не json", None, {}, 5, ["строка"]])

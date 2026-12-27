@@ -38,4 +38,4 @@ psutil==6.1.0
 # forced-command обёртку node-agent.sh (NAT/сокеты/инбаунды, что 3x-ui API не может).
 # asyncssh под async-стек (asyncio); тянет cryptography (уже есть).
 asyncssh==2.18.0
-
+tzdata==2025.2; sys_platform == "win32"

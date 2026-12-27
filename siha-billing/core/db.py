@@ -34,6 +34,14 @@ from core import config
 _pool: asyncpg.Pool | None = None
 
 
+async def _check_profile(conn):
+    if not await conn.fetchval(
+        "SELECT current_setting('imperia.profile', true) = $1 AND current_database() = $2 "
+        "AND current_user = $3", config.PROFILE, config.DB_NAME, config.DB_USER,
+    ):
+        raise RuntimeError("Connection is not the selected VPN Imperia database")
+
+
 async def get_pool() -> asyncpg.Pool:
     """Вернуть существующий пул или создать новый."""
     global _pool
@@ -47,11 +55,13 @@ async def create_pool(
 ) -> asyncpg.Pool:
     """Создать новый пул (для случаев, когда нужен изолированный экземпляр)."""
     return await asyncpg.create_pool(
+        init=_check_profile,
         user=config.DB_USER,
         password=config.DB_PASS,
         database=config.DB_NAME,
         host=config.DB_HOST,
         port=config.DB_PORT,
+        ssl=False,
         min_size=min_size if min_size is not None else config.DB_POOL_MIN,
         max_size=max_size if max_size is not None else config.DB_POOL_MAX,
         # Sprint 1.A.3: совместимость с PgBouncer transaction mode.
@@ -78,15 +88,22 @@ async def close_pool() -> None:
 
 async def connect() -> asyncpg.Connection:
     """Одиночное подключение — для коротких скриптов (миграции, billing CLI)."""
-    return await asyncpg.connect(
+    conn = await asyncpg.connect(
         user=config.DB_USER,
         password=config.DB_PASS,
         database=config.DB_NAME,
         host=config.DB_HOST,
         port=config.DB_PORT,
+        ssl=False,
         # Sprint 1.A.3: совместимость с PgBouncer transaction mode.
         statement_cache_size=0,
     )
+    try:
+        await _check_profile(conn)
+    except BaseException:
+        await conn.close()
+        raise
+    return conn
 
 
 # ──────────── Advisory locks (Sprint 1.C) ────────────

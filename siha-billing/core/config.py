@@ -1,76 +1,53 @@
-"""Единая точка конфигурации. Все значения читаются из .env."""
-
+"""VPN Imperia. Only isolated local profiles can be loaded."""
 import os
-import sys
+import secrets
 from pathlib import Path
-from dotenv import load_dotenv
+
+from core import imperia, offline
+
+offline.install()
+imperia.validate_local_files()
+from core import business_settings as _bs
 
 BASE_DIR = Path(__file__).resolve().parent
-# .env лежит в корне Python-компонента siha-billing/ (config.py — в подпакете
-# core/, поэтому поднимаемся на уровень выше: core/ → siha-billing/). После
-# monorepo-переезда весь Python в siha-billing/, и это НЕ корень репозитория:
-# реальный путь на проде — /opt/vpn_billing/backend/siha-billing/.env
-# (рядом venv/ и business_settings.json). В prod секреты идут через
-# systemd-creds — .env остаётся только для несекретных env-переменных
-# и dev-локалки.
 REPO_ROOT = BASE_DIR.parent
-load_dotenv(REPO_ROOT / ".env")
-
-# Необязательный оверлей `.env.audit` рядом с `.env` — ИЗОЛЯЦИЯ окружения:
-# ветку с фиксами можно поднять на отдельной БД/Redis и с другими флагами, НЕ
-# правя рабочий `.env`, от которого зависит main. Файла нет (дефолт) →
-# поведение ровно как раньше. override=True: оверлей перебивает `.env`.
-_AUDIT_ENV = REPO_ROOT / ".env.audit"
-if _AUDIT_ENV.is_file():
-    load_dotenv(_AUDIT_ENV, override=True)
-
-# Бизнес-настройки (бонусы/лимиты/URL'ы) — редактируются через админку
-# в отдельном JSON, приоритет над .env. Если файла нет — все _bs.get_*
-# возвращают default = env-переменная, поведение как раньше.
-# См. core/business_settings.py.
-from core import business_settings as _bs  # noqa: E402
+PROFILE = imperia.PROFILE
+SERVICE_NAME = imperia.SERVICE
+PROCESS = os.environ.get("IMPERIA_PROCESS", "web")
+if PROCESS not in {"web", "worker", "admin", "migrate", "check-pg", "check-redis"}:
+    raise ValueError("Unknown VPN Imperia process")
+_PROCESS_KEYS = {
+    "web": {"DB_PASS", "SESSION_SECRET", "REDIS_PASSWORD"},
+    "admin": {"DB_PASS", "ADMIN_SECRET", "ADMIN_PASSWORD", "REDIS_PASSWORD"},
+    "worker": {"DB_PASS", "REDIS_PASSWORD"},
+    "check-pg": {"DB_PASS"},
+    "check-redis": {"REDIS_PASSWORD"},
+    "migrate": set(),
+}
 
 
+# Unprefixed environment variables, systemd credentials and dotenv are
+# deliberately ignored. No credentials from unrelated processes are imported.
 def _env(name: str, default: str | None = None) -> str | None:
-    val = os.getenv(name, default)
-    return val.strip() if isinstance(val, str) else val
+    if name in imperia.DISABLED:
+        return "false"
+    return imperia.ENDPOINTS.get(name, default)
 
 
 def _secret(name: str, default: str | None = None) -> str | None:
-    """Sprint 5.B: читает чувствительный секрет из systemd-credentials
-    (если задано CREDENTIALS_DIRECTORY) или из .env. systemd-credentials —
-    шифрованные файлы на диске, расшифровываются systemd при старте юнита
-    и инжектятся как файлы в /run/credentials/<unit>/<name>. Если бэкап
-    .env утечёт — секрет в нём только cipher (или вообще отсутствует
-    если полностью на creds).
-
-    Workflow на сервере:
-      1. systemd-creds setup    # генерит host key (один раз)
-      2. systemd-creds encrypt --name=BOT_TOKEN - /etc/credstore.encrypted/BOT_TOKEN <<< 'real_token'
-      3. В sihabot.service:
-           LoadCredentialEncrypted=BOT_TOKEN:/etc/credstore.encrypted/BOT_TOKEN
-      4. systemctl daemon-reload && systemctl restart sihabot
-      5. Удалить BOT_TOKEN из .env
-
-    Совместимость: если CREDENTIALS_DIRECTORY не задана (dev / процесс
-    запущен не через systemd) — falls back на _env(name). Так что dev'у
-    ничего менять не нужно.
-    """
-    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
-    if cred_dir:
-        path = os.path.join(cred_dir, name)
-        try:
-            with open(path, encoding="utf-8") as f:
-                return f.read().strip()
-        except FileNotFoundError:
-            pass  # для этого секрета creds не настроены — пробуем env
-        except Exception as e:
-            print(f"[config] _secret({name}): не смог прочитать creds: {e}", file=sys.stderr)
-    return _env(name, default)
+    if name in {"DB_PASS", "SESSION_SECRET", "ADMIN_SECRET", "ADMIN_PASSWORD", "REDIS_PASSWORD"}:
+        # Unused imports (e.g. serializers) receive disposable process-local values.
+        if name in _PROCESS_KEYS[PROCESS] and not offline.is_unit_test():
+            value = imperia.secret(name)
+            if value is None and (imperia.HOME / "secrets").exists():
+                raise RuntimeError(f"Missing VPN Imperia local secret {name}")
+            return value or secrets.token_hex(32)
+        return secrets.token_hex(32)
+    return default
 
 
 def _env_int(name: str, default: int) -> int:
-    raw = os.getenv(name)
+    raw = _env(name)
     if raw is None or raw.strip() == "":
         return default
     try:
@@ -80,7 +57,7 @@ def _env_int(name: str, default: int) -> int:
 
 
 def _env_float(name: str, default: float) -> float:
-    raw = os.getenv(name)
+    raw = _env(name)
     if raw is None or raw.strip() == "":
         return default
     try:
@@ -90,7 +67,7 @@ def _env_float(name: str, default: float) -> float:
 
 
 def _env_bool(name: str, default: bool) -> bool:
-    raw = os.getenv(name)
+    raw = _env(name)
     if raw is None or raw.strip() == "":
         return default
     return raw.strip().lower() in ("1", "true", "yes", "on", "y")
@@ -139,7 +116,7 @@ SERVERS_FERNET_KEY = _secret("SERVERS_FERNET_KEY")
 # hot-ключ → правка из админки игнорилась бы; feature-гейт `*_ENABLED` живёт в
 # business_settings, а не .env — боевой кейс ноя-2026: egress «NODE_SSH_ENABLED=false»
 # при true в файле).
-NODE_SSH_PORT = _env_int("NODE_SSH_PORT", 1922)      # sshd-порт флота
+NODE_SSH_PORT = 22
 NODE_SSH_USER = _env("NODE_SSH_USER", "root")
 NODE_SSH_TIMEOUT = _env_int("NODE_SSH_TIMEOUT", 60)  # сек на операцию (connect+команда)
 # CONNECT+негоциация отдельно и КОРОТКО: фильтрованный/недоступный sshd-порт ноды иначе
@@ -173,7 +150,7 @@ NODE_SSH_KNOWN_HOSTS = _env("NODE_SSH_KNOWN_HOSTS") or None
 # заблокирован в обе стороны), а ЕГО exit: мастер→exit→(egress-ключ)→бек (`egress-setup-bek`).
 # Путь master-nginx сниппета с real_ip нод (автосинк, см. MASTER_REAL_IP_AUTOSYNC_ENABLED).
 # Должен подключаться в http{} базового nginx (стандартный include conf.d/*.conf).
-MASTER_REAL_IP_CONF_PATH = _env("MASTER_REAL_IP_CONF_PATH", "/etc/nginx/conf.d/00-real-ip-nodes.conf")
+MASTER_REAL_IP_CONF_PATH = _env("MASTER_REAL_IP_CONF_PATH", str(imperia.HOME / "disabled-realip.conf"))
 # ── Telegram-разблокировка IP для входа в админку (stores/admin_unlock) ──
 # Владелец из любого места шлёт /unlock VPN-боту → одноразовая ссылка → открывает её
 # с нужного устройства → его IP временно в geo-include whitelist. Файрвол /admin НЕ
@@ -186,7 +163,7 @@ ADMIN_UNLOCK_TOKEN_TTL_MIN = _env_int("ADMIN_UNLOCK_TOKEN_TTL_MIN", 10)  # жи�
 ADMIN_UNLOCK_TIER = _env_int("ADMIN_UNLOCK_TIER", 2)         # 2 = сразу пароль; 1 = +email-код
 # include-файл для geo $sihavpn_access_tier (бэкенд пишет, nginx читает). Создать пустым
 # ДО добавления include в geo-блок (рунбук admin-ip-unlock.md).
-ADMIN_UNLOCK_CONF_PATH = _env("ADMIN_UNLOCK_CONF_PATH", "/etc/nginx/conf.d/admin-dynamic-allow.inc")
+ADMIN_UNLOCK_CONF_PATH = _env("ADMIN_UNLOCK_CONF_PATH", str(imperia.HOME / "disabled-admin.inc"))
 # ── Откат бэкенда ИЗ АДМИНКИ (api/admin/edge_domains + stores/deploy_ops) ──
 # Одна кнопка «Откатить» + повторный ввод пароля → запуск scripts/ops/rollback.sh
 # детачем (systemd-run). ⚠️ РАЗРУШИТЕЛЬНЫЙ гейт (рестарт прода, checkout старого
@@ -288,14 +265,14 @@ SUB_BG_REBUILD_MAX_CONCURRENCY = _env_int("SUB_BG_REBUILD_MAX_CONCURRENCY", 12)
 PARTNER_CONVERT_ENABLED = _env_bool("PARTNER_CONVERT_ENABLED", False)
 # Курс RUB→USDT с биржи Rapira. URL/символ конфигурируемы (формат вне нашего контроля,
 # парсер устойчив к shape); кэш в Redis на TTL. Прод должен иметь egress на api.rapira.net.
-RAPIRA_RATE_URL = _env("RAPIRA_RATE_URL", "https://api.rapira.net/open/market/rates")
+RAPIRA_RATE_URL = _env("RAPIRA_RATE_URL", "")
 RAPIRA_RATE_SYMBOL = _env("RAPIRA_RATE_SYMBOL", "USDT/RUB")
 RAPIRA_RATE_TTL_SEC = _env_int("RAPIRA_RATE_TTL_SEC", 60)
 RAPIRA_RATE_TIMEOUT_SEC = _env_int("RAPIRA_RATE_TIMEOUT_SEC", 15)
 
 # ──────────── Телеграм ────────────
 BOT_TOKEN = _secret("BOT_TOKEN")
-BOT_USERNAME = _env("BOT_USERNAME", "SihaVPN_bot")
+BOT_USERNAME = _env("BOT_USERNAME", "test_my_vpnbot")
 CHANNEL_ID = _env_int("CHANNEL_ID", 0)
 PROXY_URL = _env("PROXY_URL") or None
 # api.telegram.org в РФ недоступен напрямую — бот (aiogram) ходит через
@@ -326,7 +303,7 @@ PROXY_TELEGRAM_API = _env_bool("PROXY_TELEGRAM_API", True)
 # APPAZ_DEPLOY_DIR — где publish.sh/node-cmd.sh держат per-token директории
 # раздачи (PUBLISH_DIR без последнего сегмента-токена). Токен ограничен hex
 # (анти-path-traversal в os.path.join), см. stores/node_notify.valid_relay_token.
-APPAZ_DEPLOY_DIR = _env("APPAZ_DEPLOY_DIR", "/var/www/appaz-deploy")
+APPAZ_DEPLOY_DIR = _env("APPAZ_DEPLOY_DIR", "./disabled")
 
 # ──────────── Поддержка (sihasupport, эпик «Поддержка») ────────────
 # Отдельный бот поддержки «клиент ↔ форум-топики» (замена LivegramBot). Токен — в
@@ -336,7 +313,7 @@ APPAZ_DEPLOY_DIR = _env("APPAZ_DEPLOY_DIR", "/var/www/appaz-deploy")
 # владельца (Topics ON, бот — админ с Manage Topics); 0 = не настроено.
 # Бот ходит в Telegram через тот же PROXY_URL, что и основной (api.telegram.org в РФ).
 SUPPORT_BOT_TOKEN = _secret("SUPPORT_BOT_TOKEN")
-SUPPORT_BOT_USERNAME = _env("SUPPORT_BOT_USERNAME", "")
+SUPPORT_BOT_USERNAME = _env("SUPPORT_BOT_USERNAME", "test_my_supportbot")
 SUPPORT_FORUM_CHAT_ID = _env_int("SUPPORT_FORUM_CHAT_ID", 0)
 SUPPORT_TG_ENABLED = _env_bool("SUPPORT_TG_ENABLED", False)
 SUPPORT_MSG_MAX_LEN = _env_int("SUPPORT_MSG_MAX_LEN", 4000)
@@ -360,11 +337,11 @@ SUPPORT_WEB_HISTORY_LIMIT = _env_int("SUPPORT_WEB_HISTORY_LIMIT", 50)
 # restart sihasupport.
 
 # ──────────── База данных ────────────
-DB_USER = _env("DB_USER", "siha_user")
+DB_USER = imperia.APP_ROLE
 DB_PASS = _secret("DB_PASS")
-DB_NAME = _env("DB_NAME", "sihavpn")
-DB_HOST = _env("DB_HOST", "127.0.0.1")
-DB_PORT = _env_int("DB_PORT", 5432)
+DB_NAME = imperia.DATABASE
+DB_HOST = imperia.HOST
+DB_PORT = imperia.PG_PORT
 DB_POOL_MIN = _env_int("DB_POOL_MIN", 2)
 DB_POOL_MAX = _env_int("DB_POOL_MAX", 10)
 
@@ -372,8 +349,9 @@ DB_POOL_MAX = _env_int("DB_POOL_MAX", 10)
 # Sprint 1.A.1+: используется arq worker'ом (Sprint 1.A.4), позднее —
 # rate-limit (Sprint 2.A), sessions (Sprint 3.A), /sub cache (Sprint 3.C).
 # Логические БД: 0 = arq job queue; 1 = rate-limit; 2 = sessions; 3 = /sub cache.
-REDIS_HOST = _env("REDIS_HOST", "127.0.0.1")
-REDIS_PORT = _env_int("REDIS_PORT", 6379)
+REDIS_HOST = imperia.HOST
+REDIS_PORT = imperia.REDIS_PORT
+REDIS_PASSWORD = _secret("REDIS_PASSWORD")
 REDIS_DB_ARQ = _env_int("REDIS_DB_ARQ", 0)
 REDIS_DB_RATELIMIT = _env_int("REDIS_DB_RATELIMIT", 1)
 REDIS_DB_SESSIONS = _env_int("REDIS_DB_SESSIONS", 2)
@@ -400,8 +378,8 @@ METRICS_PORT_WORKER_DEFAULT = _env_int("METRICS_PORT_WORKER_DEFAULT", 9100)
 METRICS_BIND = _env("METRICS_BIND", "127.0.0.1")
 
 # ──────────── Веб-сервер ────────────
-WEB_HOST = _env("WEB_HOST", "0.0.0.0")
-WEB_PORT = _env_int("WEB_PORT", 8000)
+WEB_HOST = imperia.HOST
+WEB_PORT = imperia.WEB_PORT
 # Все URL/бонусы/лимиты/комиссии живут в _HOT_KEYS (см. конец файла) и
 # читаются через module-level __getattr__ (PEP 562). Это hot-reload:
 # при сохранении business_settings.json через админку канал Redis
@@ -454,7 +432,7 @@ SUB_TELEMETRY_MAX_ROWS = _env_int("SUB_TELEMETRY_MAX_ROWS", 50_000)
 GEO_FILES_DIR = _env("GEO_FILES_DIR") or str(BASE_DIR.parent / "geo")
 GEO_MIRROR_BASE = _env(
     "GEO_MIRROR_BASE",
-    "https://fastly.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release",
+    "",
 )
 # ВАЖНО: мастер-сервер в РФ может НЕ доставать github/зеркало напрямую. Тогда
 # тянем гео через заграничный узел. ЕДИНЫЙ ИСТОЧНИК ИСТИНЫ — PROXY_URL (бот-прокси):
@@ -550,7 +528,7 @@ NODE_LIFELINE_INBOUND_MARKER = _env("NODE_LIFELINE_INBOUND_MARKER", "lifeline")
 # routing ноды при make_lifeline (на ноде НЕ hot-reload — повторный прогон
 # обновит). CSV xray domain/ip-выражений; правится в business_settings. Дефолт —
 # Telegram + Platega + домен сайта; Lava и прочее добавляются в business_settings.
-LIFELINE_ALLOW_DOMAINS_DEFAULT = "geosite:telegram,platega.io,lava.top,lava.ru,sihavpn.site"
+LIFELINE_ALLOW_DOMAINS_DEFAULT = ""
 LIFELINE_ALLOW_IPS_DEFAULT = "geoip:telegram"
 
 
@@ -703,7 +681,7 @@ TG_WEBAPP_FRAME_ANCESTORS = _env(
 
 # Имперсонизация ЛК из админки: админ открывает ЛК юзера в iframe-модалке внутри
 # админки (или в новой вкладке) — «смотреть глазами юзера» + полный доступ.
-# ADMIN_IMPERSONATE_FRAME_ORIGIN — origin АДМИНКИ (напр. https://admin.siha.one),
+# ADMIN_IMPERSONATE_FRAME_ORIGIN — origin АДМИНКИ (напр. http://127.0.0.1:18001),
 # добавляется в CSP frame-ancestors ЛК, чтобы кросс-доменный iframe не блокировался
 # (пусто → iframe в модалке не поднимется, работает только «в новой вкладке»).
 # Инфра/bootstrap → в .env, НЕ в админку (меняет CSP, нужен рестарт sihaweb/sihaadmin).
@@ -724,7 +702,7 @@ TG_WEBAPP_INITDATA_TTL_SEC = _env_int("TG_WEBAPP_INITDATA_TTL_SEC", 86400)
 # Singleton через Redis-лок: второй запуск сразу выходит, работающий цикл
 # сам подхватит новый платёж. False = не запускать (fallback на webhook +
 # ручной admin-sync).
-PAYMENT_RECONCILE_ENABLED = _env_bool("PAYMENT_RECONCILE_ENABLED", True)
+PAYMENT_RECONCILE_ENABLED = _env_bool("PAYMENT_RECONCILE_ENABLED", False)
 # Интервал опроса Platega внутри цикла (сек).
 PAYMENT_RECONCILE_INTERVAL_SEC = _env_int("PAYMENT_RECONCILE_INTERVAL_SEC", 30)
 # Окно «свежести» pending, который активно реконсайлим (мин). Старше —
@@ -815,29 +793,7 @@ PRORATE_ROUND_STEP = _env_float("PRORATE_ROUND_STEP", 0.10)
 # косметический бейдж). HOT-reload (в _HOT_KEYS ниже): включить обратно можно из
 # админки без рестарта.
 
-# SUB_JSON_DECOY_URI — decoy строится из этого реального подписочного URI
-# (`vless://…security=reality…`), а не из синтетического 127.0.0.1. Реальный
-# reality-endpoint не даёт «received real certificate» (нода узнаёт свой
-# pbk/sid). С рабочим uid decoy пингуется (зелёный, без логов), с чужим — нода
-# отклоняет на уровне VLESS, пинг n/a. Decoy всё равно вне
-# observatory/балансировщика — трафик клиента через него не идёт.
-#
-# Значение — публичное (этот же URI уходит в каждую JSON-подписку клиентам),
-# поэтому дефолт захардкожен здесь (специальный «бейдж»-endpoint). Переопределить
-# без правки кода можно через .env (SUB_JSON_DECOY_URI=…); пустая строка в .env
-# → синтетический decoy (reality на 127.0.0.1, показывается как нерабочий).
-# Адрес = 193.164.155.58 (нода, сгенерировавшая ссылку): reality-ключи
-# pbk/sid/sni привязаны к ней, на чужой ноде рукопожатие таймаутит.
-_DECOY_URI_DEFAULT = (
-    "vless://17f06500-f5e8-4143-8a70-2a4a62fc83e6@193.164.155.58:8443"
-    "?encryption=none&fp=chrome&pbk=8cuRNQ-AkbBvOdbLnSes1ykQlugsnPH_QS9Y6r1m_gs"
-    "&security=reality&sid=576f6c507e&sni=blog.api.www.cloudflare.com"
-    "&spx=%2Fd68df571c4f3b3e&type=tcp#VLESS%20TCP%20REALITY"
-)
-# _env возвращает None если ключа нет в .env → берём дефолт; но если ключ ЗАДАН
-# пустым ("") — уважаем это (синтетический decoy). Отличаем None от "".
-_decoy_uri_env = _env("SUB_JSON_DECOY_URI")
-SUB_JSON_DECOY_URI = _DECOY_URI_DEFAULT if _decoy_uri_env is None else _decoy_uri_env
+SUB_JSON_DECOY_URI = ""
 
 # ──────────── Smart Routing (беклог 8.3 / 8.3.2) ────────────
 # Гистерезис и защита от ping-pong при ночном rebalance. Применяются ТОЛЬКО
@@ -937,7 +893,7 @@ INCY_CRYPT1_KEY_B64 = _env(
 # Ответ кэшируется в Redis (ключ стабилен для устройства), TTL ниже. При
 # недоступности API/таймауте и пустом кэше — фолбэк на сырой QR (у HAPP нет
 # plain-import-deeplink'а).
-HAPP_CRYPTO_API_URL = _env("HAPP_CRYPTO_API_URL", "https://crypto.happ.su/api-v2.php")
+HAPP_CRYPTO_API_URL = _env("HAPP_CRYPTO_API_URL", "")
 HAPP_CRYPTO_TIMEOUT_SEC = _env_int("HAPP_CRYPTO_TIMEOUT_SEC", 4)
 HAPP_CRYPTO_CACHE_TTL_SEC = _env_int("HAPP_CRYPTO_CACHE_TTL_SEC", 86400)
 
@@ -1013,9 +969,9 @@ SMTP_USE_STARTTLS = (_env("SMTP_USE_STARTTLS", "false") or "false").lower() not 
 # Если ничего из этого — обычный SMTP.
 RESEND_API_KEY = _secret("RESEND_API_KEY")
 UNISENDER_API_KEY = _secret("UNISENDER_API_KEY")
-UNISENDER_FROM_NAME = _env("UNISENDER_FROM_NAME") or "SihaVPN"
-# Имя в подписи писем («SihaVPN»)
-SMTP_FROM_NAME = _env("SMTP_FROM_NAME", "SihaVPN")
+UNISENDER_FROM_NAME = _env("UNISENDER_FROM_NAME") or SERVICE_NAME
+# Имя в подписи писем («VPN Imperia»)
+SMTP_FROM_NAME = _env("SMTP_FROM_NAME", SERVICE_NAME)
 
 # Секрет для подписи cookie-сессий (email-юзеры). itsdangerous.
 # ОБЯЗАТЕЛЕН и должен быть отдельным от ADMIN_SECRET/BOT_TOKEN — иначе
@@ -1027,7 +983,7 @@ SMTP_FROM_NAME = _env("SMTP_FROM_NAME", "SihaVPN")
 # (systemd-creds), потом env, потом .env. Инструкция по добавлению в
 # credstore — CLAUDE.md → «Секреты и креды».
 SESSION_SECRET = _secret("SESSION_SECRET")
-SESSION_COOKIE_NAME = _env("SESSION_COOKIE_NAME", "siha_session")
+SESSION_COOKIE_NAME = _env("SESSION_COOKIE_NAME", "imperia_session")
 # SESSION_TTL_DAYS, ENTRY_TOKEN_TTL_DAYS, EMAIL_CODE_RATE_LIMIT,
 # ENABLE_PROMO_EMAILS — hot-reload (см. _HOT_KEYS).
 
@@ -1067,23 +1023,7 @@ GOOGLE_CLIENT_ID = _env("GOOGLE_CLIENT_ID", "")
 # SUB_MAX_UNIQUE_IPS, SUB_IP_WINDOW_DAYS, SUB_IP_GROUP_PREFIX_V4/V6,
 # SUB_EXEMPT_IPS — hot-reload (см. _HOT_KEYS в конце файла).
 
-# ──────────── VPN-серверы из .env (используются только при первой миграции) ────────────
-SERVERS: list[dict] = []
-_server_count = _env_int("SERVER_COUNT", 0)
-for _i in range(1, _server_count + 1):
-    _host = _env(f"SERVER{_i}_HOST")
-    if _host:
-        SERVERS.append({
-            "name":      _env(f"SERVER{_i}_NAME", f"Server{_i}"),
-            "scheme":    _env(f"SERVER{_i}_SCHEME", "https"),
-            "host":      _host,
-            "port":      _env_int(f"SERVER{_i}_PORT", 2053),
-            "base_path": _env(f"SERVER{_i}_BASE_PATH", ""),
-            "login":     _env(f"SERVER{_i}_LOGIN", "admin"),
-            "password":  _env(f"SERVER{_i}_PASSWORD", "admin"),
-        })
-
-# ──────────── Bypass-адреса из .env (только для первой миграции) ────────────
+SERVERS: list[dict] = []  # Only the local DB can supply server records.
 _bypass_raw = _env("BYPASS_IPS", "") or ""
 BYPASS_IPS = [ip.strip() for ip in _bypass_raw.split(",") if ip.strip()]
 
@@ -1129,95 +1069,6 @@ METRICS_ALLOW_IPS = [
 ]
 
 
-# ──────────── Проверка обязательных переменных ────────────
-# Список (имя, значение, min_len): min_len=0 → проверка только на пустоту.
-# Секреты должны быть ≥ 32 символов случайной строки.
-# ADMIN_PASSWORD/ADMIN_PASSWORD_HASH — проверяются отдельно ниже:
-# нужно одно из двух.
-_REQUIRED = [
-    ("BOT_TOKEN",      BOT_TOKEN,       0),
-    ("DB_PASS",        DB_PASS,         0),
-    ("ADMIN_SECRET",   ADMIN_SECRET,   32),
-    ("SESSION_SECRET", SESSION_SECRET, 32),
-]
-
-# Placeholder-маркеры из .env.example, которые точно НЕ должны попасть в прод.
-_PLACEHOLDER_MARKERS = ("change_me", "your_secret_here", "siha-default")
-
-_errors: list[str] = []
-for _name, _val, _min_len in _REQUIRED:
-    if not _val:
-        _errors.append(f"  • {_name}: не задана")
-        continue
-    _val_lc = _val.lower()
-    if any(m in _val_lc for m in _PLACEHOLDER_MARKERS):
-        _errors.append(
-            f"  • {_name}: содержит placeholder из .env.example "
-            f"(найден один из {_PLACEHOLDER_MARKERS}) — задайте реальное значение"
-        )
-        continue
-    if _min_len and len(_val) < _min_len:
-        _errors.append(
-            f"  • {_name}: слишком короткая ({len(_val)} символов, нужно ≥ {_min_len})"
-        )
-
-# Sprint 2.C.1: ADMIN_PASSWORD ИЛИ ADMIN_PASSWORD_HASH (одно обязательно).
-_has_hash = bool(ADMIN_PASSWORD_HASH and (
-    ADMIN_PASSWORD_HASH.startswith("$2a$")
-    or ADMIN_PASSWORD_HASH.startswith("$2b$")
-    or ADMIN_PASSWORD_HASH.startswith("$2y$")
-))
-_has_plain = bool(ADMIN_PASSWORD and len(ADMIN_PASSWORD) >= 12)
-if not _has_hash and not _has_plain:
-    if ADMIN_PASSWORD_HASH:
-        _errors.append(
-            "  • ADMIN_PASSWORD_HASH: не похоже на bcrypt-хеш "
-            "(должен начинаться с $2a$/$2b$/$2y$)"
-        )
-    elif ADMIN_PASSWORD:
-        _errors.append(
-            f"  • ADMIN_PASSWORD: слишком короткая "
-            f"({len(ADMIN_PASSWORD)} символов, нужно ≥ 12). "
-            f"ИЛИ задайте ADMIN_PASSWORD_HASH (bcrypt)."
-        )
-    else:
-        _errors.append(
-            "  • ADMIN_PASSWORD или ADMIN_PASSWORD_HASH: ни один не задан. "
-            "Один из двух обязателен — см. .env.example."
-        )
-
-if _errors:
-    _cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
-    _cred_status = (
-        f"да (юнит запущен через systemd, creds смонтированы в {_cred_dir})"
-        if _cred_dir else
-        "нет (dev-режим или юнит без LoadCredentialEncrypted=)"
-    )
-    sys.stderr.write(
-        "\n❌ Ошибки конфигурации:\n"
-        + "\n".join(_errors)
-        + "\n\nОткуда config.py читает значения (в порядке приоритета):\n"
-        f"  1) systemd-creds: {_cred_status}\n"
-        f"  2) переменные окружения текущего процесса\n"
-        f"  3) файл .env в корне репо ({REPO_ROOT / '.env'} — "
-        f"{'существует' if (REPO_ROOT / '.env').is_file() else 'НЕ найден'})\n\n"
-        "Как починить в проде (для каждого недостающего секрета):\n"
-        "  1) Зашифровать значение в credstore (НЕ трогая остальные ключи):\n"
-        "       echo -n 'ЗНАЧЕНИЕ' | sudo systemd-creds encrypt \\\n"
-        "         --name=НАЗВАНИЕ - /etc/credstore.encrypted/НАЗВАНИЕ\n"
-        "  2) Убедиться что все юниты, которые импортируют config, имеют\n"
-        "     в drop-in (/etc/systemd/system/<unit>.service.d/credentials.conf)\n"
-        "     строку LoadCredentialEncrypted=НАЗВАНИЕ:/etc/credstore.encrypted/НАЗВАНИЕ\n"
-        "  3) sudo systemctl daemon-reload && sudo systemctl restart <unit>\n\n"
-        "Для новой инсталляции секрет можно сгенерировать так:\n"
-        "  python -c \"import secrets; print(secrets.token_urlsafe(48))\"\n\n"
-    )
-    raise OSError(
-        f"Конфигурация не прошла валидацию: {len(_errors)} ошибка(ок). "
-        f"См. вывод выше — там пошагово как добавить недостающий секрет в credstore."
-    )
-
-
 # ═════════════ Hot-reload через PEP 562 module __getattr__ ═════════════
 #
 # Бизнес-переменные (URL'ы, бонусы, лимиты, комиссии) читаются из
@@ -1253,8 +1104,7 @@ def _hot_cabinet_base_url() -> str:
 
 
 def _hot_sub_exempt_ips() -> set[str]:
-    raw = _bs.get_str("SUB_EXEMPT_IPS") or _env("SUB_EXEMPT_IPS", "") or ""
-    return set(ip.strip() for ip in raw.split(",") if ip.strip())
+    return set()
 
 
 def _valid_sub_path(s: str) -> str:
@@ -1432,10 +1282,10 @@ _HOT_KEYS = {
     "SHORT_UUID_MIGRATE_EXISTING": lambda: _bs.get_bool("SHORT_UUID_MIGRATE_EXISTING", _env_bool("SHORT_UUID_MIGRATE_EXISTING", False)),
     # URL'ы
     "CABINET_BASE_URL":       _hot_cabinet_base_url,
-    "FALLBACK_CABINET_URL":   lambda: _bs.get_str("FALLBACK_CABINET_URL", _env("FALLBACK_CABINET_URL", "https://backup.sihavpn.ru/cabinet")),
-    "CHANNEL_URL":            lambda: _bs.get_str("CHANNEL_URL", _env("CHANNEL_URL", "https://t.me/SihaVPN_news")),
-    "SUPPORT_URL":            lambda: _bs.get_str("SUPPORT_URL", _env("SUPPORT_URL", "https://t.me/@sihasupport_bot")),
-    "SUPPORT_EMAIL":          lambda: _bs.get_str("SUPPORT_EMAIL", _env("SUPPORT_EMAIL", "support@sihavpn.site")),
+    "FALLBACK_CABINET_URL": lambda: imperia.ENDPOINTS["FALLBACK_CABINET_URL"],
+    "CHANNEL_URL": lambda: imperia.ENDPOINTS["CHANNEL_URL"],
+    "SUPPORT_URL": lambda: imperia.ENDPOINTS["SUPPORT_URL"],
+    "SUPPORT_EMAIL": lambda: imperia.ENDPOINTS["SUPPORT_EMAIL"],
     # Текст подсказки-бабла над кнопкой веб-чата поддержки (Ф2). Пусто → бабл не
     # показываем (только кнопка). Правится в Админка → Файлы → business_settings.
     "SUPPORT_WEB_NUDGE_TEXT": lambda: _bs.get_str("SUPPORT_WEB_NUDGE_TEXT", _env("SUPPORT_WEB_NUDGE_TEXT", "Есть вопрос? Напишите нам 👋")),
@@ -1467,8 +1317,8 @@ _HOT_KEYS = {
     "SUPPORT_UPLOAD_MAX_IMAGE_MB":  lambda: _bs.get_int("SUPPORT_UPLOAD_MAX_IMAGE_MB", _env_int("SUPPORT_UPLOAD_MAX_IMAGE_MB", 5)),
     "SUPPORT_UPLOAD_MAX_FILE_MB":   lambda: _bs.get_int("SUPPORT_UPLOAD_MAX_FILE_MB", _env_int("SUPPORT_UPLOAD_MAX_FILE_MB", 5)),
     "SUPPORT_UPLOAD_MAX_VIDEO_MB":  lambda: _bs.get_int("SUPPORT_UPLOAD_MAX_VIDEO_MB", _env_int("SUPPORT_UPLOAD_MAX_VIDEO_MB", 20)),
-    "BOT_URL":                lambda: _bs.get_str("BOT_URL", _env("BOT_URL")) or _HOT_KEYS["SUPPORT_URL"](),
-    "SUB_WEB_PAGE_URL":       lambda: _bs.get_str("SUB_WEB_PAGE_URL", _env("SUB_WEB_PAGE_URL")) or _hot_cabinet_base_url(),
+    "BOT_URL": lambda: imperia.ENDPOINTS["BOT_URL"],
+    "SUB_WEB_PAGE_URL": lambda: imperia.ENDPOINTS["SUB_WEB_PAGE_URL"],
     "REFERRAL_URL_TEMPLATE":  lambda: f"{_hot_cabinet_base_url()}/?ref={{user_short}}",
     "PLATEGA_RETURN_URL":     lambda: _env("PLATEGA_RETURN_URL", f"{_hot_cabinet_base_url()}/payment/success"),
     "PLATEGA_FAILED_URL":     lambda: _env("PLATEGA_FAILED_URL", f"{_hot_cabinet_base_url()}/payment/failed"),
@@ -1525,8 +1375,8 @@ _HOT_KEYS = {
     "PAYMENT_FAIL_ALERT_THROTTLE_MIN": lambda: _bs.get_int("PAYMENT_FAIL_ALERT_THROTTLE_MIN", _env_int("PAYMENT_FAIL_ALERT_THROTTLE_MIN", 15)),
     # Адрес API Platega. HOT: их домены блокирует ТСПУ, резервный меняется без деплоя
     # (ноя-2026: app.platega.io → api.payplatform.cc). Менять в Админка → Файлы.
-    "PLATEGA_BASE_URL":       lambda: (_bs.get_str("PLATEGA_BASE_URL", _env("PLATEGA_BASE_URL", "https://app.platega.io")) or "").rstrip("/"),
-    "LAVA_BASE_URL":          lambda: (_bs.get_str("LAVA_BASE_URL", _env("LAVA_BASE_URL", "https://api.lava.ru")) or "").rstrip("/"),
+    "PLATEGA_BASE_URL": lambda: imperia.ENDPOINTS["PLATEGA_BASE_URL"],
+    "LAVA_BASE_URL": lambda: imperia.ENDPOINTS["LAVA_BASE_URL"],
     # Срок жизни счёта LAVA в минутах (их дефолт — 5 часов). Держим в пределах
     # окна авто-реконсайла pending (PAYMENT_RECONCILE_WINDOW_MIN=40), иначе
     # неоплаченный счёт висит pending до ручной синхронизации. 0 = их дефолт.
@@ -1544,7 +1394,7 @@ _HOT_KEYS = {
     "PROXY_POOL_ENABLED":        lambda: _bs.get_bool("PROXY_POOL_ENABLED", _env_bool("PROXY_POOL_ENABLED", False)),
     "PROXY_POOL_BAD_TTL_SEC":    lambda: _bs.get_int("PROXY_POOL_BAD_TTL_SEC", _env_int("PROXY_POOL_BAD_TTL_SEC", 600)),
     "PROXY_POOL_REFRESH_SEC":    lambda: _bs.get_int("PROXY_POOL_REFRESH_SEC", _env_int("PROXY_POOL_REFRESH_SEC", 60)),
-    "PROXY_POOL_PROBE_URL":      lambda: _bs.get_str("PROXY_POOL_PROBE_URL", _env("PROXY_POOL_PROBE_URL", "https://api.telegram.org")),
+    "PROXY_POOL_PROBE_URL": lambda: imperia.ENDPOINTS["PROXY_POOL_PROBE_URL"],
     "PROXY_POOL_PROBE_TIMEOUT_SEC": lambda: _bs.get_int("PROXY_POOL_PROBE_TIMEOUT_SEC", _env_int("PROXY_POOL_PROBE_TIMEOUT_SEC", 6)),
     "PROXY_POOL_PROBE_MAX":      lambda: _bs.get_int("PROXY_POOL_PROBE_MAX", _env_int("PROXY_POOL_PROBE_MAX", 4)),
     # Сторож прокси-ноды у ботов (bot/tg_session.py): getMe раз в N секунд, две неудачи
@@ -1747,15 +1597,15 @@ _HOT_KEYS = {
     # ── Токены заведения нод (2.2): пути мастер-раздачи appaz-vpn. Админка их читает/
     # публикует. Перекрываются через business_settings (hot) — если у тебя другие пути.
     # База каталогов раздачи nginx (внутри — <base>/<TOKEN>/):
-    "APPAZ_PUBLISH_DIR_BASE": lambda: _bs.get_str("APPAZ_PUBLISH_DIR_BASE", _env("APPAZ_PUBLISH_DIR_BASE", "/var/www/appaz-deploy")),
+    "APPAZ_PUBLISH_DIR_BASE": lambda: _bs.get_str("APPAZ_PUBLISH_DIR_BASE", _env("APPAZ_PUBLISH_DIR_BASE", "./disabled")),
     # Как ноды видят раздачу (внутри — <base>/<TOKEN>/bootstrap.sh):
-    "APPAZ_PUBLISH_BASE_URL": lambda: _bs.get_str("APPAZ_PUBLISH_BASE_URL", _env("APPAZ_PUBLISH_BASE_URL", "https://sihavpn.site/appaz-deploy")),
+    "APPAZ_PUBLISH_BASE_URL": lambda: imperia.ENDPOINTS["APPAZ_PUBLISH_BASE_URL"],
     # Клон монорепы на мастере, из которого публикуется appaz-vpn/ (REPO_DIR publish.sh):
-    "APPAZ_REPO_DIR": lambda: _bs.get_str("APPAZ_REPO_DIR", _env("APPAZ_REPO_DIR", "/opt/vpn_billing/appaz-deploy")),
+    "APPAZ_REPO_DIR": lambda: _bs.get_str("APPAZ_REPO_DIR", _env("APPAZ_REPO_DIR", "./disabled")),
     # ── Раздача edge-домена на ноды (эпик разделения доменов/IP) ──
     # EDGE_MASTER_ADDR — СТАБИЛЬНЫЙ адрес мастера для proxy_pass в edge-блоке ноды.
     # ⚠️ НЕ roundRobin-домен (иначе нода проксирует сама в себя → петля), а master-only
-    # хост/IP (напр. stability.sihavpn.site или IP мастера). Пусто → раздача запрещена.
+    # хост/IP (напр. master.invalid или IP мастера). Пусто → раздача запрещена.
     "EDGE_MASTER_ADDR": lambda: _bs.get_str("EDGE_MASTER_ADDR", _env("EDGE_MASTER_ADDR", "")),
     # Дефолт-шаблон каталога серта домена НА МАСТЕРЕ (certbot). Пер-домен можно
     # переопределить в карточке (edge_domains.master_cert_dir) — напр. суффикс -0001.
@@ -1889,7 +1739,7 @@ _HOT_KEYS = {
     # самый отказоустойчивый generate_204; реже отдаёт н/д, чем cp.cloudflare).
     # HOT-reload через business_settings — меняется в админке без деплоя, применяется
     # на следующем /sub. Пусто → фолбэк на дефолт в xray_json._ping_url.
-    "SUB_JSON_PING_URL":                  lambda: _bs.get_str("SUB_JSON_PING_URL", _env("SUB_JSON_PING_URL", "http://www.gstatic.com/generate_204")),
+    "SUB_JSON_PING_URL": lambda: imperia.ENDPOINTS["SUB_JSON_PING_URL"],
     # SUB_CDN_FINGERPRINT — uTLS-фингерпринт (tlsSettings.fingerprint) КЛИЕНТСКИХ
     # CDN-обход-outbound'ов (cdn-reserve/АВТО-резерв + cdn-svoboda/СВОБОДА). Значения
     # xray uTLS: chrome/firefox/safari/ios/android/edge/randomized/randomizednoalpn;
@@ -1936,13 +1786,15 @@ _HOT_KEYS = {
     "APP_LINK_INCY_CRYPT1_ENABLED":    lambda: _bs.get_bool("APP_LINK_INCY_CRYPT1_ENABLED", _env_bool("APP_LINK_INCY_CRYPT1_ENABLED", True)),
     "APP_LINK_HAPP_CRYPT5_ENABLED":    lambda: _bs.get_bool("APP_LINK_HAPP_CRYPT5_ENABLED", _env_bool("APP_LINK_HAPP_CRYPT5_ENABLED", True)),
     "APP_LINK_V2RAYTUN_CRYPT_ENABLED": lambda: _bs.get_bool("APP_LINK_V2RAYTUN_CRYPT_ENABLED", _env_bool("APP_LINK_V2RAYTUN_CRYPT_ENABLED", True)),
-    "APP_LINK_PROVIDER_NAME":          lambda: _bs.get_str("APP_LINK_PROVIDER_NAME", _env("APP_LINK_PROVIDER_NAME", "SihaVPN")),
+    "APP_LINK_PROVIDER_NAME":          lambda: _bs.get_str("APP_LINK_PROVIDER_NAME", _env("APP_LINK_PROVIDER_NAME", SERVICE_NAME)),
 }
 
 
 def __getattr__(name: str):
     """PEP 562: динамический lookup для бизнес-переменных.
     Вызывается только если имя не найдено в module dict."""
+    if name in imperia.DISABLED:
+        return False
     getter = _HOT_KEYS.get(name)
     if getter is None:
         raise AttributeError(f"module 'core.config' has no attribute {name!r}")

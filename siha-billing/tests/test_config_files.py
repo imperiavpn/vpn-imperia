@@ -97,15 +97,15 @@ def test_save_json_invalid_rejected(cf):
 
 def test_save_creates_backup(cf):
     config_files, tmp = cf
-    p = tmp / "routing.json"
+    p = tmp / "business_settings.json"
     p.parent.mkdir(parents=True, exist_ok=True)
-    config_files.EDITABLE["routing.json"]["path"] = "routing.json"
+    config_files.EDITABLE["business_settings.json"]["path"] = "business_settings.json"
     # Первая версия
-    config_files.save_file("routing.json", '{"v": 1}')
+    config_files.save_file("business_settings.json", '{"MIN_TOPUP_AMOUNT": 1}')
     # Вторая — должна создать .bak
-    config_files.save_file("routing.json", '{"v": 2}')
+    config_files.save_file("business_settings.json", '{"MIN_TOPUP_AMOUNT": 2}')
     assert p.with_suffix(".json.bak").exists()
-    assert p.read_text() == '{"v": 2}'
+    assert p.read_text() == '{"MIN_TOPUP_AMOUNT": 2}'
 
 
 def test_read_missing_falls_back_to_example(cf):

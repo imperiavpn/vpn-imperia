@@ -45,7 +45,7 @@ def create_pubsub_client(db: int | None = None) -> Redis:
     """
     return Redis(
         host=config.REDIS_HOST,
-        port=config.REDIS_PORT,
+        port=config.REDIS_PORT, password=config.REDIS_PASSWORD,
         db=db if db is not None else config.REDIS_DB_SESSIONS,
         decode_responses=True,
         socket_keepalive=True,
@@ -166,7 +166,7 @@ async def get_redis() -> Redis:
     if _redis is None:
         _pool = BlockingConnectionPool(
             host=config.REDIS_HOST,
-            port=config.REDIS_PORT,
+            port=config.REDIS_PORT, password=config.REDIS_PASSWORD,
             db=config.REDIS_DB_SESSIONS,
             max_connections=20,
             timeout=2,

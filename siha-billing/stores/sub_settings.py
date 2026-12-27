@@ -40,13 +40,13 @@ log = logging.getLogger("sub_settings")
 DEFAULTS: dict[str, dict] = {
     "profile_title": {
         "title": "Название профиля",
-        "placeholder": "🛡️SihaVPN",
-        "default": "🛡️SihaVPN",
+        "placeholder": "🛡️VPN Imperia",
+        "default": "🛡️VPN Imperia",
     },
     "profile_title_stopped": {
         "title": "Название при остановке подписки",
-        "placeholder": "🛡️SihaVPN — Пополните баланс",
-        "default": "🛡️SihaVPN — Пополните баланс",
+        "placeholder": "🛡️VPN Imperia — Пополните баланс",
+        "default": "🛡️VPN Imperia — Пополните баланс",
     },
     "profile_update_interval": {
         "title": "Период автообновления (часы)",
@@ -55,14 +55,14 @@ DEFAULTS: dict[str, dict] = {
     },
     "support_url": {
         "title": "Кнопка «Поддержка» в подписке (TG-бот поддержки)",
-        "placeholder": "https://t.me/sihasupport_bot",
+        "placeholder": "",
         # Пусто → fallback на config.SUPPORT_URL (бот поддержки) при
         # SUB_SUPPORT_BUTTONS_V2=True; «Канал/Бот» форков берётся из config.BOT_URL.
         "default": "",
     },
     "web_page_url": {
         "title": "Кнопка веб-кабинета",
-        "placeholder": "https://sihavpn.site",
+        "placeholder": "http://127.0.0.1:18000",
         "default": "",  # пусто → fallback на config.CABINET_BASE_URL
     },
     # ── Per-app split tunneling (INCY-Android, docs/apps/incy/app-management.md) ──

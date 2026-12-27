@@ -4,7 +4,6 @@
 """
 
 import contextlib
-import fcntl
 import ipaddress
 import os
 import secrets
@@ -134,6 +133,8 @@ def atomic_write_text(path, content: str, *, encoding: str = "utf-8") -> None:
         os.chmod(tmp, mode)            # ← режим переносим на новый inode
         os.replace(tmp, path)          # ← атомарная подмена
         tmp = None
+        if os.name == "nt":
+            return
         dir_fd = os.open(directory, os.O_DIRECTORY)
         try:
             os.fsync(dir_fd)           # rename переживёт потерю питания
@@ -158,7 +159,18 @@ def exclusive_file_lock(lock_path):
     старом inode ничего бы не защищала.
     """
     lock_path = os.fspath(lock_path)
-    with open(lock_path, "w") as lock:
+    with open(lock_path, "a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+            return
+        import fcntl
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
             yield

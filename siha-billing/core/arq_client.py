@@ -24,7 +24,7 @@ _pool = None
 def _redis_settings() -> RedisSettings:
     return RedisSettings(
         host=config.REDIS_HOST,
-        port=config.REDIS_PORT,
+        port=config.REDIS_PORT, password=config.REDIS_PASSWORD,
         database=config.REDIS_DB_ARQ,
     )
 
@@ -41,6 +41,8 @@ async def enqueue(job_name: str, *args, **kwargs):
     """Поставить задачу в очередь. Fail-soft: при любой ошибке (Redis лёг,
     сеть) логируем WARNING и возвращаем None — вызывающий поток продолжает
     работу. Возвращает arq Job или None."""
+    if job_name != "health_check":
+        return None
     try:
         pool = await get_pool()
         return await pool.enqueue_job(job_name, *args, **kwargs)

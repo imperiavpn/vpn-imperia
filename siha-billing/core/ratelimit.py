@@ -81,7 +81,7 @@ async def _get_redis() -> Redis:
     if _redis is None:
         _pool = BlockingConnectionPool(
             host=config.REDIS_HOST,
-            port=config.REDIS_PORT,
+            port=config.REDIS_PORT, password=config.REDIS_PASSWORD,
             db=config.REDIS_DB_RATELIMIT,
             max_connections=20,
             timeout=2,

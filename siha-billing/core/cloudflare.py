@@ -34,7 +34,7 @@ class CloudflareError(Exception):
 # ───────────────────────── Чистые функции (тест=бой) ─────────────────────────
 def zone_candidates(domain: str) -> list[str]:
     """Кандидаты CF-зоны для домена, от САМОЙ специфичной к общей (метки с точкой).
-    `cdn1.siha.one` → `['cdn1.siha.one', 'siha.one']`. Перебираем в CF, берём
+    `cdn1.edge.invalid` → `['cdn1.edge.invalid', 'edge.invalid']`. Перебираем в CF, берём
     первую существующую (= зону, доступную токену) — без зашитого public-suffix.
     Одну TLD-метку не возвращаем (зоной быть не может)."""
     d = (domain or "").strip().strip(".").lower()

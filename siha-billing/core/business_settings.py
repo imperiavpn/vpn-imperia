@@ -1,58 +1,16 @@
-"""Бизнес-настройки, редактируемые через админку (Файлы → business_settings.json).
-
-Бонусы, лимиты, комиссии, URL'ы — всё, что product-owner меняет чаще
-чем инфру (DB, Redis, Bot-token). Раньше жили в .env, но:
-
-  1. .env — plain-text редактируемый через админ-UI = security-риск.
-  2. .env смешивает инфраструктурные переменные, секреты и бизнес-логику;
-     нельзя дать одному человеку доступ к «настроить бонусы», не открыв
-     заодно доступ к DB_PASS и SESSION_SECRET.
-
-Теперь эти значения в отдельном JSON, а .env закрыт для редактирования
-через UI (stores/config_files.py).
-
-Формат /opt/vpn_billing/backend/business_settings.json:
-
-    {
-      "BONUS_SUBSCRIBE": 25,
-      "MIN_TOPUP_AMOUNT": 50,
-      "PROMO_MODE": true,
-      "SUB_EXEMPT_IPS": "1.2.3.4,5.6.7.8",
-      ...
-    }
-
-Загрузка: один раз при импорте (config.py). Hot-reload — при сохранении
-JSON через админку `stores/config_files.save_file` вызывает
-`invalidate_global()`, публикующий в Redis-канал; все процессы
-(sihaweb/sihabot/sihaadmin/sihaworker@) подписаны и перезагружают
-_settings.
-
-**Важно про PEP 562**: чтобы hot-reload реально долетел до
-call-site'ов, `core/config.py` не хранит бизнес-переменные в module
-scope — вместо этого модуль реализует `__getattr__`, который читает
-_settings при каждом обращении `config.BONUS_SUBSCRIBE`. Так что после
-Redis-invalidate следующее чтение `config.X` возвращает новое значение.
-
-Fallback:
-  1. Значение из business_settings.json (если есть и не None/"").
-  2. env-переменная / .env (то же поведение что до этого коммита).
-  3. Дефолт, указанный в config.py.
-
-Значит миграция бесшовная: пока business_settings.json не создан на
-проде, config.py читает всё из .env как раньше. Как только админ через
-UI создаст файл — приоритет уходит в JSON.
-"""
+"""VPN Imperia business settings. Keep the last validated snapshot on reload errors."""
 from __future__ import annotations
 
 import json
 import logging
-from pathlib import Path
 from typing import Any
+
+from core.imperia import HOME, validate_business
+from core import offline
 
 log = logging.getLogger("business_settings")
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent
-PATH = _REPO_ROOT / "business_settings.json"
+PATH = HOME / "business_settings.json"
 
 _settings: dict[str, Any] = {}
 _loaded = False
@@ -72,7 +30,7 @@ def _load() -> None:
     """
     global _settings, _loaded
     _loaded = True
-    if not PATH.is_file():
+    if not PATH.is_file() or (offline.is_unit_test() and PATH == HOME / "business_settings.json"):
         if _settings:
             log.error(
                 "business_settings.json исчез (%s) — ОСТАВЛЯЮ предыдущие "
@@ -81,15 +39,18 @@ def _load() -> None:
             return
         log.info(
             "business_settings.json не найден по %s — все бизнес-значения "
-            "будут прочитаны из .env / defaults (это нормально при первом "
+            "возьмут локальные значения по умолчанию (это нормально при первом "
             "деплое; создать файл: /admin → Файлы → business_settings.json).",
             PATH,
         )
         _settings = {}
         return
     try:
+        if PATH.is_symlink():
+            raise ValueError("Invalid local settings path")
         with open(PATH, encoding="utf-8") as f:
             data = json.load(f)
+            validate_business(data)
     except Exception as e:
         log.error(
             "business_settings.json битый (%s) — ОСТАВЛЯЮ предыдущие значения "
@@ -180,7 +141,7 @@ def reload() -> None:
 
 # ───────────────── Hot-reload через Redis pub/sub ─────────────────
 
-_INVALIDATE_CHANNEL = "business_settings.invalidate"
+_INVALIDATE_CHANNEL = "imperia.business_settings.invalidate"
 
 
 async def invalidate_global() -> None:

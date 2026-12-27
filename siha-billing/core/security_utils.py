@@ -72,7 +72,7 @@ def origin_matches(origin_header: str | None, allowed_domains: Iterable[str]) ->
 
 
 def with_www_siblings(domains: Iterable[str]) -> set[str]:
-    """Дополнить набор доменов www/apex-сиблингами: `sihavpn.site` ↔ `www.sihavpn.site`.
+    """Дополнить набор доменов www/apex-сиблингами: `service.invalid` ↔ `www.service.invalid`.
 
     www и голый apex — ОДИН сайт (один владелец, один серт, один server-блок мастера),
     поэтому для CSRF-origin это ОДИН доверенный источник. Нужно, когда админку/ЛК

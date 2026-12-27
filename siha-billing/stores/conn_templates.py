@@ -296,7 +296,7 @@ def _apply_fp_json(body: str, pick) -> str:
 # Поля host/SNI в streamSettings, ссылающиеся на СОБСТВЕННЫЙ домен ноды (не на камуфляж):
 # ws host / xhttp host / http host[] / tls serverName (TLS и hysteria) / grpc authority /
 # externalProxy[].dest+sni. При ПЕРЕНОСЕ шаблона на другую ноду в них зашит домен ИСХОДНОЙ
-# ноды (www.appaz.xyz / socket.appaz.xyz / appaz.xyz) → подставляем домен ЭТОЙ ноды, иначе
+# ноды (www.node.invalid / socket.node.invalid / node.invalid) → подставляем домен ЭТОЙ ноды, иначе
 # рукопожатие/SNI не совпадёт с сертом ноды. REALITY (`realitySettings.serverNames`/`dest`) —
 # это КАМУФЛЯЖ (внешний сайт, одинаков на всех нодах), НЕ домен ноды: НЕ трогаем, только по
 # явному reality_sni (владелец решил переопределить вручную).

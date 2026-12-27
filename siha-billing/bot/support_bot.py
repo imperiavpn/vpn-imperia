@@ -1,4 +1,4 @@
-"""Бот поддержки SihaVPN (sihasupport) — клиент ↔ форум-топики ↔ операторы.
+"""Бот поддержки VPN Imperia (sihasupport) — клиент ↔ форум-топики ↔ операторы.
 
 Отдельный Telegram-бот (НЕ основной `sihabot`, НЕ сторонний LivegramBot). Админ в
 форум-супергруппе владельца (`SUPPORT_FORUM_CHAT_ID`, Topics ON, право Manage Topics).
@@ -280,7 +280,7 @@ async def _open_thread(bot: Bot, conn, message) -> dict | None:
 async def on_start(message):
     await _safe_call(
         message.answer,
-        "👋 Это поддержка SihaVPN. Опишите ваш вопрос одним сообщением — "
+        "👋 Это поддержка VPN Imperia. Опишите ваш вопрос одним сообщением — "
         "ответ придёт сюда же.",
     )
     # Клиент открыл/разблокировал бот поддержки → он видит чат (сброс анти-спама
@@ -744,7 +744,7 @@ async def _operator_register(message) -> None:
 
 
 # ─────────── Нудж клиенту: «вам ответили» / «обращение закрыто» ───────────
-_SUP_REPLY_TG = ("📩 <b>Вам ответили в поддержке SihaVPN</b>\n\n"
+_SUP_REPLY_TG = ("📩 <b>Вам ответили в поддержке VPN Imperia</b>\n\n"
                  "Откройте чат поддержки, чтобы прочитать ответ 👇")
 _SUP_CLOSED_TG = ("✅ <b>Ваше обращение в поддержку закрыто</b>\n\n"
                   "Если вопрос остался — просто напишите снова.")
@@ -1096,6 +1096,9 @@ async def _sweep_loop(bot: Bot) -> None:
 
 # ─────────────── Запуск ───────────────
 async def main():
+    if config.PROFILE in {"local", "test"}:
+        log.info("Telegram polling disabled in local profiles")
+        return
     if not config.SUPPORT_TG_ENABLED:
         log.warning("SUPPORT_TG_ENABLED=false — бот поддержки не запускается (гейт выката).")
         return
@@ -1117,7 +1120,7 @@ async def main():
     # вебхуке). drop_pending_updates=False — НЕ терять сообщения клиентов, присланные
     # во время рестарта/переключения. No-op, если вебхука нет.
     await _safe_call(bot.delete_webhook, drop_pending_updates=False)
-    log.info("Бот поддержки SihaVPN запущен (форум=%s)", config.SUPPORT_FORUM_CHAT_ID)
+    log.info("Бот поддержки VPN Imperia запущен (форум=%s)", config.SUPPORT_FORUM_CHAT_ID)
 
     # Веб-livechat (Ф2): фоновая подписка на support.to_forum — постинг сообщений
     # из веб-виджета в топики форума. Запускается ПАРАЛЛЕЛЬНО polling'у; гейт

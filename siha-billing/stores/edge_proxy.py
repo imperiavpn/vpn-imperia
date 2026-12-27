@@ -145,7 +145,7 @@ def master_cert_paths(domain: str, master_cert_dir: str = "",
                       default_tmpl: str = "/etc/letsencrypt/live/{domain}") -> tuple[str, str]:
     """(fullchain, privkey) пути серта домена НА МАСТЕРЕ (бэкенд читает их локально
     и раздаёт на ноды). `master_cert_dir` (пер-домен, напр.
-    `/etc/letsencrypt/live/sihavpn.site-0001`) важнее дефолт-шаблона. certbot-
+    `/etc/letsencrypt/live/service.invalid-0001`) важнее дефолт-шаблона. certbot-
     конвенция: `fullchain.pem` + `privkey.pem`. ⚠️ certbot при пересоздании серта
     даёт суффикс `-0001` → дефолт-шаблон `<domain>` может не совпасть, тогда
     задаётся master_cert_dir в карточке домена."""

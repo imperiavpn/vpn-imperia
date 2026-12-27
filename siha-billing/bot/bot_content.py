@@ -127,7 +127,7 @@ DEFAULT_MESSAGES = {
         "text": (
             "Ассаламу 1алайкум — если это приветствие вам близко. "
             "И в любом случае — мир вашему дому и добро пожаловать "
-            "в <b>SihaVPN</b>, {full_name}! 🛡️\n\n"
+            "в <b>VPN Imperia</b>, {full_name}! 🛡️\n\n"
             "🚀 Высокая скорость без ограничений\n"
             "🔓 Полный доступ ко всем сайтам\n\n"
             "👇 Выбери действие в меню ниже:"
@@ -151,7 +151,7 @@ DEFAULT_MESSAGES = {
         "text": (
             "Ассаламу 1алайкум — если это приветствие вам близко. "
             "И в любом случае — мир вашему дому и добро пожаловать "
-            "в <b>SihaVPN</b>, {full_name}! 🛡️\n\n"
+            "в <b>VPN Imperia</b>, {full_name}! 🛡️\n\n"
             "Перед началом работы примите наши условия:\n"
             "📄 <a href=\"{terms_url}\">Пользовательское соглашение</a>\n"
             "🔒 <a href=\"{privacy_url}\">Политика конфиденциальности</a>\n\n"
@@ -203,7 +203,7 @@ DEFAULT_MESSAGES = {
             "скорость без потерь.\n\n"
             "🎁 <b>Дарим {bonus_subscribe} бонусных рублей на баланс!</b>\n"
             "Подпишись на канал, чтобы забрать их:\n"
-            "📣 <a href='{channel_url}'>SihaVPN_news</a>"
+            "📣 <a href='{channel_url}'>VPN Imperia</a>"
         ),
     },
     "rules": {
@@ -212,7 +212,7 @@ DEFAULT_MESSAGES = {
         "text": (
             "<b>🎁 Как получить бесплатный период</b>\n\n"
             "<b>Бонус {bonus_subscribe}₽</b>\n"
-            "Подпишитесь на канал <a href='{channel_url}'>SihaVPN_news</a> "
+            "Подпишитесь на канал <a href='{channel_url}'>VPN Imperia</a> "
             "и нажмите «🎁 Бонус».\n\n"
             "<b>🤝 Реферальная программа</b>\n\n"
             "Приглашайте друзей и получайте бонус!\n"
@@ -238,7 +238,7 @@ DEFAULT_MESSAGES = {
         "text": (
             "Чаще всего проблема решается <b>обновлением подписки</b>!\n\n"
             "1. Зайдите в приложение HAPP (или V2Box).\n"
-            "2. Нажмите 'Обновить' на профиле SihaVPN.\n"
+            "2. Нажмите 'Обновить' на профиле VPN Imperia.\n"
             "3. Переподключитесь.\n\n"
             "Если не помогло — обратитесь в поддержку.\n\n"
             "[[🏠 Главное меню|cmd:main_menu]]"
@@ -327,7 +327,7 @@ DEFAULT_MESSAGES = {
     "pending_activate_hours_subj": {
         "title": "Подписка не активирована (часы) — тема письма",
         "placeholders": "{device_short} {age} {hours}",
-        "text": "SihaVPN: подписка {device_short} ждёт подключения",
+        "text": "VPN Imperia: подписка {device_short} ждёт подключения",
     },
     # Свободные места в подписке на НЕСКОЛЬКИХ (24/36/72 ч после активации,
     # тот же почасовой воркер, ТОЛЬКО бот v2). Плейсхолдеры: {device_short},
@@ -346,7 +346,7 @@ DEFAULT_MESSAGES = {
     "free_slots_subj": {
         "title": "Свободные места в подписке — тема письма",
         "placeholders": "{device_short} {used} {cap} {free} {free_phrase}",
-        "text": "SihaVPN: в подписке {device_short} есть {free_phrase}",
+        "text": "VPN Imperia: в подписке {device_short} есть {free_phrase}",
     },
     # Добавление подписки: сперва предлагаем СУЩЕСТВУЮЩУЮ (бот v2,
     # BOT_ADD_SUGGEST_EXISTING). Плейсхолдеры: {plan_name}, {device_short},
@@ -373,7 +373,7 @@ DEFAULT_MESSAGES = {
             "до конца месяца.\nОтдельная новая подписка — <b>{new_price}₽</b> за месяц."
         ),
     },
-    "about":     {"title": "Об этом боте",   "placeholders": "",              "text": "Это информационный бот сервиса <b>SihaVPN</b>.\nВсе услуги и ключи — в Личном кабинете.\n\n[[🏠 Главное меню|cmd:main_menu]]"},
+    "about":     {"title": "Об этом боте",   "placeholders": "",              "text": "Это информационный бот сервиса <b>VPN Imperia</b>.\nВсе услуги и ключи — в Личном кабинете.\n\n[[🏠 Главное меню|cmd:main_menu]]"},
     "not_found": {"title": "Не нашёл ответ", "placeholders": "",              "text": "Ничего страшного! Наша поддержка готова помочь.\n\n[[📞 Поддержка|cmd:support_contacts]]\n[[🏠 Главное меню|cmd:main_menu]]"},
     "support":   {"title": "Чат поддержки",  "placeholders": "{support_url}", "text": "Напишите нашему специалисту: {support_url}\n\n[[🏠 Главное меню|cmd:main_menu]]"},
     # Ответ на сообщение, которое бот не ожидал (свободный текст вне меню/флоу):
@@ -397,7 +397,7 @@ DEFAULT_MESSAGES = {
         "text": (
             "🙃 <b>Это не лучшая идея</b>\n\n"
             "Реферальная программа — для друзей, не для себя. "
-            "Отправь ссылку кому-нибудь, кто ещё не пользуется SihaVPN, "
+            "Отправь ссылку кому-нибудь, кто ещё не пользуется VPN Imperia, "
             "и получи бонус за него."
         ),
     },
@@ -508,7 +508,7 @@ DEFAULT_MESSAGES = {
         "title": "Описание в подписке (announce)",
         "placeholders": "",
         "text": (
-            "                Спасибо что выбрали SihaVPN 🛡️!\\\n\n"
+            "                Спасибо что выбрали VPN Imperia 🛡️!\\\n\n"
             "            👉Пригласи друга и получи 50₽ на баланс 👈\n"
             "       🎁Когда друг пополнит баланс на 50₽ или больше 🎁\n"
             "мы зачислим вам 50₽ бонусом Дальше — 3% с каждого его пополнения"
@@ -582,7 +582,7 @@ DEFAULT_MESSAGES = {
         "title": "Nudge: есть баланс, нет устройств — TG-текст",
         "placeholders": "{balance}, {days}, {min_price}",
         "text": (
-            "👋 <b>Так и не попробовал SihaVPN?</b>\n\n"
+            "👋 <b>Так и не попробовал VPN Imperia?</b>\n\n"
             "На балансе <b>{balance}₽</b> — этого хватит на {days} дней "
             "работы самого дешёвого тарифа ({min_price}₽/день).\n\n"
             "Добавь первую подписку кнопкой ниже — займёт минуту."
@@ -591,13 +591,13 @@ DEFAULT_MESSAGES = {
     "nudge_has_balance_subj": {
         "title": "Nudge: есть баланс, нет устройств — тема email",
         "placeholders": "",
-        "text": "SihaVPN: попробуй, у тебя уже есть баланс",
+        "text": "VPN Imperia: попробуй, у тебя уже есть баланс",
     },
     "nudge_no_balance_tg": {
         "title": "Nudge: нет баланса, нет устройств — TG-текст",
         "placeholders": "{ref_bonus}, {ref_percent}",
         "text": (
-            "🎁 <b>Хочешь попробовать SihaVPN бесплатно?</b>\n\n"
+            "🎁 <b>Хочешь попробовать VPN Imperia бесплатно?</b>\n\n"
             "Позови друга по своей реферальной ссылке. За его первое "
             "пополнение тебе начислится бонус <b>{ref_bonus}₽</b>, "
             "плюс {ref_percent}% с каждого его пополнения — навсегда.\n\n"
@@ -607,7 +607,7 @@ DEFAULT_MESSAGES = {
     "nudge_no_balance_subj": {
         "title": "Nudge: нет баланса, нет устройств — тема email",
         "placeholders": "",
-        "text": "SihaVPN: получи бонус за друга или пополни баланс",
+        "text": "VPN Imperia: получи бонус за друга или пополни баланс",
     },
     "nudge_stopped_tg": {
         "title": "Nudge: подписка остановлена — TG-текст",
@@ -623,13 +623,13 @@ DEFAULT_MESSAGES = {
     "nudge_stopped_subj": {
         "title": "Nudge: подписка остановлена — тема email",
         "placeholders": "",
-        "text": "SihaVPN: подписка на паузе",
+        "text": "VPN Imperia: подписка на паузе",
     },
     "support_contacts": {
         "title": "Контакты поддержки",
         "placeholders": "{support_url}, {support_email}",
         "text": (
-            "<b>📞 Поддержка SihaVPN</b>\n\n"
+            "<b>📞 Поддержка VPN Imperia</b>\n\n"
             "По всем вопросам — оплата, технические проблемы, возврат средств — "
             "обращайтесь любым удобным способом:\n\n"
             "▫️ Telegram: {support_url}\n"

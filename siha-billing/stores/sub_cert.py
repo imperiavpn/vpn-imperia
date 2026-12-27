@@ -42,7 +42,7 @@ def nginx_server_block(domain: str, sub_path: str, web_port: int,
     """server{}-блок мастера для ОДНОГО CDN-домена: TLS по letsencrypt-серту этого
     домена + `location /<SUB_PATH>/` → sihaweb (127.0.0.1:web_port). Всё прочее → 404
     (домен обслуживает ТОЛЬКО подписку). Идентичность — по `server_name=<domain>` (SNI),
-    поэтому основной site-config (sihavpn.site) не трогается. Валидирует аргументы
+    поэтому основной site-config (service.invalid) не трогается. Валидирует аргументы
     (бросает ValueError). Чистая, тест=бой."""
     dom = valid_domain(domain)
     if not dom:
