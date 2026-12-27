@@ -3,7 +3,7 @@ from datetime import datetime
 from uuid import UUID
 
 from core import db
-from core.subscriptions import Period, Tariff, Tier, next_period
+from core.subscriptions import Order, Tariff, Tier, TrialSettings, quote, term
 
 
 async def create_tariff(conn, tariff: Tariff, *, active: bool = False, description: str = "") -> int:
@@ -25,7 +25,7 @@ async def catalogue(conn) -> list[dict]:
     rows = await conn.fetch(
         """SELECT t.id, t.name, t.description, t.duration_days, p.device_limit, p.total_kopecks
            FROM tariffs t JOIN tariff_tiers p ON p.tariff_id = t.id
-           WHERE t.is_active ORDER BY t.duration_days, t.id, p.device_limit"""
+           WHERE t.is_active AND NOT t.is_trial ORDER BY t.duration_days, t.id, p.device_limit"""
     )
     items = {}
     for row in rows:
@@ -37,94 +37,181 @@ async def catalogue(conn) -> list[dict]:
     return list(items.values())
 
 
-async def _tariff(conn, tariff_id: int) -> Tariff:
+async def _tariff(conn, tariff_id: int) -> tuple[Tariff, bool]:
     rows = await conn.fetch(
-        """SELECT t.name, t.duration_days, p.device_limit, p.total_kopecks
+        """SELECT t.name, t.is_trial, t.duration_days, p.device_limit, p.total_kopecks
            FROM tariffs t JOIN tariff_tiers p ON p.tariff_id = t.id
            WHERE t.id = $1 AND t.is_active""", tariff_id,
     )
     if not rows:
         raise ValueError("Tariff unavailable")
     return Tariff(rows[0]["name"], rows[0]["duration_days"],
-                  tuple(Tier(r["device_limit"], r["total_kopecks"]) for r in rows))
+                  tuple(Tier(r["device_limit"], r["total_kopecks"]) for r in rows)), rows[0]["is_trial"]
 
 
 async def current_period(conn, user_id: int, at: datetime):
     if at.utcoffset() is None:
         raise ValueError("An explicit time zone is required")
     return await conn.fetchrow(
-        """SELECT p.*, s.auto_renew FROM subscription_periods p
+        """SELECT p.*, s.auto_renew, t.is_trial FROM subscription_periods p
+           JOIN tariffs t ON t.id=p.tariff_id
            JOIN subscriptions s ON s.id=p.subscription_id
            WHERE s.user_id=$1 AND p.starts_at <= $2 AND p.ends_at > $2""", user_id, at,
     )
 
 
-async def apply_confirmed_order(conn, *, order_id: UUID, user_id: int, operation: str,
-                                tariff_id: int, devices: int, paid_kopecks: int,
-                                at: datetime) -> bool:
-    """Internal use after confirmation. A matching replay returns False without side effects."""
-    if operation not in {"purchase", "renew", "upgrade"}:
-        raise ValueError("Unknown operation")
-    if type(paid_kopecks) is not int or paid_kopecks < 0:
-        raise ValueError("Invalid payment amount")
+async def trial_settings(conn) -> tuple[int | None, TrialSettings]:
+    row = await conn.fetchrow(
+        """SELECT t.id, t.is_active, t.duration_days, p.total_kopecks
+           FROM tariffs t JOIN tariff_tiers p ON p.tariff_id=t.id AND p.device_limit=1
+           WHERE t.is_trial ORDER BY t.id DESC LIMIT 1"""
+    )
+    if not row:
+        return None, TrialSettings()
+    return row["id"], TrialSettings(row["is_active"], row["duration_days"], row["total_kopecks"])
+
+
+async def configure_trial(conn, settings: TrialSettings) -> int:
+    return await conn.fetchval(
+        "SELECT public.configure_trial($1,$2,$3)",
+        settings.enabled, settings.duration_days, settings.price_kopecks,
+    )
+
+
+async def get_order(conn, user_id: int, order_id: UUID) -> Order | None:
+    row = await conn.fetchrow(
+        """SELECT c.*, o.confirmed_at FROM subscription_checkouts c
+           LEFT JOIN subscription_orders o USING(order_id)
+           WHERE c.user_id=$1 AND c.order_id=$2""", user_id, order_id,
+    )
+    return Order(**row) if row else None
+
+
+async def pending_order(conn, user_id: int, at: datetime) -> Order | None:
+    """Resume the same checkout from another channel without its UUID."""
+    row = await conn.fetchrow(
+        """SELECT c.* FROM subscription_checkouts c
+           WHERE c.user_id=$1 AND c.cancelled_at IS NULL AND c.expires_at>$2
+           AND NOT EXISTS (SELECT FROM subscription_orders o WHERE o.order_id=c.order_id)
+           ORDER BY c.expires_at DESC LIMIT 1""", user_id, at,
+    )
+    return Order(**row) if row else None
+
+
+async def _tail(conn, user_id: int):
+    return await conn.fetchrow(
+        """SELECT p.ends_at, p.device_limit, t.is_trial FROM subscription_periods p
+           JOIN subscriptions s ON p.subscription_id=s.id JOIN tariffs t ON p.tariff_id=t.id
+           WHERE s.user_id=$1 ORDER BY p.ends_at DESC LIMIT 1""", user_id,
+    )
+
+
+async def create_order(conn, *, order_id: UUID, user_id: int, operation: str,
+                       tariff_id: int, devices: int, at: datetime) -> Order:
+    """Trusted service clock and account. Only a free trial activates at checkout."""
+    if type(devices) is not int or type(tariff_id) is not int:
+        raise ValueError("Invalid selection")
     async with conn.transaction():
         await db.lock_user(conn, user_id)
-        previous = await conn.fetchrow(
-            """SELECT s.user_id, o.operation, o.tariff_id, o.device_limit, o.paid_kopecks
-               FROM subscription_orders o JOIN subscriptions s ON s.id=o.subscription_id
-               WHERE o.order_id=$1""", order_id,
-        )
-        if previous:
-            if tuple(previous) != (user_id, operation, tariff_id, devices, paid_kopecks):
+        existing = await get_order(conn, user_id, order_id)
+        if existing:
+            if (existing.operation, existing.tariff_id, existing.device_limit) != (
+                    operation, tariff_id, devices):
                 raise ValueError("Order ID already used with different parameters")
-            return False
+            return existing
+        if await conn.fetchval(
+            """SELECT EXISTS (SELECT FROM subscription_orders WHERE order_id=$1)
+                   OR EXISTS (SELECT FROM subscription_checkouts WHERE order_id=$1)""", order_id,
+        ):
+            raise ValueError("Order ID unavailable")
+        if await pending_order(conn, user_id, at):
+            raise ValueError("Complete or cancel the pending order first")
 
-        tariff = await _tariff(conn, tariff_id)
-        current = await current_period(conn, user_id, at)
-        if operation == "upgrade":
-            if not current or current["tariff_id"] != tariff_id:
-                raise ValueError("No matching current tariff")
-            old = Period(current["starts_at"], current["ends_at"],
-                         Tier(current["device_limit"], current["total_kopecks"]))
-            period, expected = old.upgrade(tariff, devices, at)
-            sub_id, period_id = current["subscription_id"], current["id"]
-        else:
-            sub_id = await conn.fetchval("SELECT id FROM subscriptions WHERE user_id=$1", user_id)
-            if operation == "purchase" and sub_id is not None:
-                raise ValueError("Existing subscriptions must be renewed")
-            if operation == "renew" and sub_id is None:
-                raise ValueError("Missing subscription")
-            tail = await conn.fetchval(
-                "SELECT max(ends_at) FROM subscription_periods WHERE subscription_id=$1", sub_id,
-            )
-            period = next_period(tariff, devices, at, paid_until=tail)
-            expected = period.tier.total_kopecks
-        if paid_kopecks != expected:
-            raise ValueError("Payment amount does not match the order")
-
-        if operation == "upgrade":
-            await conn.execute(
-                "UPDATE subscription_periods SET device_limit=$2, total_kopecks=$3 WHERE id=$1",
-                period_id, devices, period.tier.total_kopecks,
-            )
-        else:
-            if sub_id is None:
-                sub_id = await conn.fetchval(
-                    "INSERT INTO subscriptions(user_id) VALUES ($1) RETURNING id", user_id,
-                )
-            period_id = await conn.fetchval(
-                """INSERT INTO subscription_periods
-                   (subscription_id, starts_at, ends_at, tariff_id, duration_days,
-                    device_limit, total_kopecks) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id""",
-                sub_id, period.starts_at, period.ends_at, tariff_id, tariff.duration_days,
-                devices, period.tier.total_kopecks,
-            )
+        tariff, is_trial = await _tariff(conn, tariff_id)
+        tail = await _tail(conn, user_id)
+        current = await current_period(conn, user_id, at) if operation == "upgrade" else None
+        order = quote(
+            order_id=order_id, user_id=user_id, operation=operation, tariff_id=tariff_id,
+            tariff=tariff, devices=devices, at=at, is_trial=is_trial,
+            tail=tail, current=current,
+        )
         await conn.execute(
-            """INSERT INTO subscription_orders
-               (order_id, subscription_id, period_id, tariff_id, operation,
-                device_limit, total_kopecks, paid_kopecks, confirmed_at)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)""",
-            order_id, sub_id, period_id, tariff_id, operation,
-            devices, period.tier.total_kopecks, paid_kopecks, at,
+            """INSERT INTO subscription_checkouts
+               (order_id, user_id, operation, tariff_id, duration_days, device_limit,
+                total_kopecks, due_kopecks, created_at, expires_at,
+                upgrade_period_id, previous_limit, previous_end)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)""",
+            order_id, user_id, operation, tariff_id, tariff.duration_days, devices,
+            order.total_kopecks, order.due_kopecks, order.created_at, order.expires_at,
+            order.upgrade_period_id, order.previous_limit, order.previous_end,
+        )
+        if not order.due_kopecks:
+            await _activate(conn, order, at)
+            return await get_order(conn, user_id, order_id)
+        return order
+
+
+async def cancel_order(conn, *, order_id: UUID, user_id: int, at: datetime) -> bool:
+    async with conn.transaction():
+        await db.lock_user(conn, user_id)
+        order = await get_order(conn, user_id, order_id)
+        if not order or at < order.created_at or order.status(at) != "pending":
+            return False
+        await conn.execute(
+            "UPDATE subscription_checkouts SET cancelled_at=$2 WHERE order_id=$1", order_id, at,
         )
         return True
+
+
+async def confirm_order(conn, *, order_id: UUID, user_id: int, paid_kopecks: int,
+                        at: datetime) -> bool:
+    """Internal settlement only. Matching replays are harmless even after expiry."""
+    async with conn.transaction():
+        await db.lock_user(conn, user_id)
+        order = await get_order(conn, user_id, order_id)
+        if not order:
+            raise ValueError("Unknown order")
+        if not order.check_confirmation(paid_kopecks, at):
+            return False
+        await _activate(conn, order, at)
+        return True
+
+
+async def _activate(conn, order: Order, at: datetime):
+    """Caller holds the account lock. Never reprice a pending order."""
+    if order.operation == "upgrade":
+        row = await current_period(conn, order.user_id, at)
+        if not row or (row["id"], row["device_limit"], row["ends_at"]) != (
+                order.upgrade_period_id, order.previous_limit, order.previous_end):
+            raise ValueError("Upgrade no longer matches the current period")
+        sub_id, period_id = row["subscription_id"], row["id"]
+        await conn.execute(
+            "UPDATE subscription_periods SET device_limit=$2, total_kopecks=$3 WHERE id=$1",
+            period_id, order.device_limit, order.total_kopecks,
+        )
+    else:
+        tail = await _tail(conn, order.user_id)
+        if (tail["ends_at"] if tail else None) != order.previous_end:
+            raise ValueError("Subscription changed since checkout")
+        sub_id = await conn.fetchval("SELECT id FROM subscriptions WHERE user_id=$1", order.user_id)
+        if sub_id is None:
+            sub_id = await conn.fetchval(
+                "INSERT INTO subscriptions(user_id) VALUES ($1) RETURNING id", order.user_id,
+            )
+        tier = Tier(order.device_limit, order.total_kopecks)
+        period = term(order.duration_days, tier, at, order.previous_end)
+        period_id = await conn.fetchval(
+            """INSERT INTO subscription_periods
+               (subscription_id, starts_at, ends_at, tariff_id, duration_days,
+                device_limit, total_kopecks) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id""",
+            sub_id, period.starts_at, period.ends_at, order.tariff_id,
+            order.duration_days, order.device_limit, order.total_kopecks,
+        )
+    await conn.execute(
+        """INSERT INTO subscription_orders
+           (order_id, subscription_id, period_id, tariff_id, operation,
+            device_limit, total_kopecks, paid_kopecks, confirmed_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)""",
+        order.order_id, sub_id, period_id, order.tariff_id, order.operation,
+        order.device_limit, order.total_kopecks, order.due_kopecks, at,
+    )

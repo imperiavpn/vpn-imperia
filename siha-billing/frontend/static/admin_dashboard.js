@@ -7,7 +7,7 @@ let srvInboundsCache=null;                          // кэш /api/inbounds/all 
 
 // C.0: карта id-таба → человекочитаемый заголовок (для mobile header'а).
 const TAB_TITLES = {
-  dashboard:'Главная', users:'Пользователи', plans:'Тарифы',
+  dashboard:'Главная', users:'Пользователи', trial:'Пробный доступ', plans:'Тарифы',
   payments:'Платежи', events:'События', promo:'Промокоды',
   servers:'Серверы', pools:'Пулы серверов', domains:'Домены', cdnfronts:'CDN-фронты', edgedomains:'Домены доступа', nodetokens:'Токены нод', conntemplates:'Шаблоны подключений', inbounds:'Inbounds',
   xrayretry:'Xray Retry', files:'Файлы', bot:'Бот',
@@ -16,7 +16,7 @@ const TAB_TITLES = {
   telemetry:'Исследование логов', debugkeys:'Debug-ключи',
 };
 function switchTab(t){
-  ['dashboard','servers','pools','users','plans','payments','events','domains','cdnfronts','edgedomains','nodetokens','conntemplates','inbounds','files','bot','sub-settings','landing','content','system','errors','audit','xrayretry','antifraud','promo','notifications','telemetry','debugkeys'].forEach(n=>{
+  ['dashboard','servers','pools','users','trial','plans','payments','events','domains','cdnfronts','edgedomains','nodetokens','conntemplates','inbounds','files','bot','sub-settings','landing','content','system','errors','audit','xrayretry','antifraud','promo','notifications','telemetry','debugkeys'].forEach(n=>{
     const v=document.getElementById('view-'+n); if(v) v.classList.toggle('hidden', n!==t);
     // C.0: новая nav-стилизация. active — с левым акцентом + белый текст;
     // остальные — базовый navbtn (класс задан в HTML, тут только toggle).
@@ -34,6 +34,7 @@ function switchTab(t){
   else { stopSysMetricsPoll(); }
   if(t==='servers') loadServers();
   if(t==='users') loadUsers();
+  if(t==='trial') editTrial();
   if(t==='plans') loadPlans();
   if(t==='payments'){ loadPayments(); loadPayMethods(); }
   if(t==='events') loadEvents();
@@ -3626,7 +3627,7 @@ async function saveInboundPortHop(serverId, inboundId, phrId, hopId){
 /* ---- ФАЙЛЫ ---- */
 let filesMeta=[];
 // Кастомный mode для .env: подсветка комментариев, имён переменных и значений
-CodeMirror.defineSimpleMode('envFile', {
+window.CodeMirror?.defineSimpleMode?.('envFile', {
   start: [
     {regex: /#.*/, token: 'comment'},
     {regex: /^([A-Za-z_][A-Za-z0-9_]*)(?==)/, token: 'variable-2'},
@@ -6062,3 +6063,48 @@ async function ctSaveFallback(){
 function _clearUserSearch(){ try{ const el=document.getElementById('u-search'); if(el) el.value=''; }catch(e){} }
 window.addEventListener('pageshow', _clearUserSearch);
 _clearUserSearch();
+
+async function editTrial(save = false) {
+  const form = document.getElementById('trial-form');
+  const fields = form.elements;
+  const output = form.querySelector('output');
+  const group = form.querySelector('fieldset');
+  if (form.dataset.busy) return;
+  const options = {cache:'no-store'};
+  if (save) {
+    const [rub, fraction = ''] = fields.price.value.split(/[.,]/);
+    const price = Number(rub + fraction.padEnd(2, '0'));
+    if (!Number.isSafeInteger(price)) {
+      output.textContent = 'Проверьте цену.';
+      return;
+    }
+    options.method = 'POST';
+    options.headers = {'Content-Type':'application/json'};
+    options.body = JSON.stringify({enabled:fields.enabled.checked,
+      duration_days:fields.days.valueAsNumber, price_kopecks:price});
+  }
+  form.dataset.busy = '1';
+  group.disabled = true;
+  output.textContent = save ? 'Сохраняем…' : 'Загружаем…';
+  try {
+    const response = await fetch('/admin/api/config/trial', options);
+    const data = await response.json();
+    if (!response.ok || data.status !== 'ok') throw new Error();
+    const trial = data.trial;
+    fields.enabled.checked = trial.enabled;
+    fields.days.value = trial.duration_days;
+    fields.price.value = String(trial.price_kopecks).padStart(3, '0').replace(/(..)$/, ',$1');
+    output.textContent = save ? 'Настройки сохранены.' : '';
+    group.disabled = false;
+  } catch {
+    output.textContent = save ? 'Не удалось сохранить. Проверьте данные и повторите попытку.'
+                              : 'Не удалось загрузить настройки. Откройте раздел ещё раз.';
+    group.disabled = !save;
+  } finally {
+    delete form.dataset.busy;
+  }
+}
+document.getElementById('trial-form').addEventListener('submit', event => {
+  event.preventDefault();
+  editTrial(true);
+});

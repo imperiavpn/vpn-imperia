@@ -81,7 +81,8 @@ def test_offline_process_boundary(expected_denials):
 
 def test_no_inherited_files_in_bundle():
     paths = {p.relative_to(check_package.BASE).as_posix() for p in check_package.package_paths()}
-    assert {"scripts/001_imperia.sql", "scripts/002_subscriptions.sql", "local.py", "core/imperia.py"} <= paths
+    assert {"scripts/001_imperia.sql", "scripts/002_subscriptions.sql",
+            "scripts/003_checkout.sql", "local.py", "core/imperia.py"} <= paths
     assert not any(p.startswith(("scripts/systemd/", "tests/", "scripts/ops/", ".env"))
                    or p.endswith(".md") for p in paths)
     with pytest.raises(ValueError):

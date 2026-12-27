@@ -11,7 +11,8 @@ BUNDLE = BASE.parent / ".imperia" / "vpn-imperia-local.zip"
 COMPONENTS = ("api", "bot", "core", "frontend", "panel", "stores", "workers")
 FIXED = {
     "local.py", "requirements.txt", "scripts/__init__.py",
-    "scripts/001_imperia.sql", "scripts/002_subscriptions.sql", "scripts/migrate.py", "scripts/system_control.py", "core/email_rules.json",
+    "scripts/001_imperia.sql", "scripts/002_subscriptions.sql", "scripts/003_checkout.sql",
+    "scripts/migrate.py", "scripts/system_control.py", "core/email_rules.json",
 }
 # No token-bearing URLs or real device details in diagnostics.
 FORBIDDEN = re.compile(

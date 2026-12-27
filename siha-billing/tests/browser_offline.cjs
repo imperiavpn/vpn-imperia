@@ -10,6 +10,7 @@ async function check(browser, { url, html, csp }) {
   const ctx = await browser.newContext({ offline: true, serviceWorkers: "block" });
   const denied = [];
   let requests = 0;
+  let trial = {enabled:false, duration_days:3, price_kopecks:0};
   await ctx.routeWebSocket("**/*", socket => {
     denied.push("WebSocket");
     return socket.close();
@@ -30,6 +31,10 @@ async function check(browser, { url, html, csp }) {
       return route.fulfill({ path: path.join(__dirname, "../frontend/static",
                                             path.basename(target.pathname)) });
     }
+    if (target.pathname === "/admin/api/config/trial") {
+      if (req.method() === "POST") trial = req.postDataJSON();
+      return route.fulfill({ json: {status:"ok", trial} });
+    }
     // Local calls which require a session or live storage remain unavailable.
     return route.fulfill({ status: 403, json: { status: "disabled" } });
   });
@@ -45,6 +50,23 @@ async function check(browser, { url, html, csp }) {
       document.querySelector("#atab-reg").click();
       closeAuth();
     });
+  }
+  if (new URL(url).pathname === "/admin") {
+    page.setDefaultTimeout(4000);
+    await page.locator("#tab-trial").click();
+    const form = page.locator("#trial-form");
+    await form.getByRole("checkbox").check();
+    await form.locator("[name=days]").fill("7");
+    await form.locator("[name=price]").fill("12,05");
+    await form.getByRole("button").click();
+    await form.getByText("Настройки сохранены.").waitFor();
+    assert.deepEqual(trial, {enabled:true, duration_days:7, price_kopecks:1205});
+    await page.locator("#tab-trial").click();
+    await form.getByRole("checkbox").uncheck();
+    await form.locator("[name=price]").fill("0");
+    await form.getByRole("button").click();
+    await form.getByText("Настройки сохранены.").waitFor();
+    assert.deepEqual(trial, {enabled:false, duration_days:7, price_kopecks:0});
   }
   await page.waitForLoadState("networkidle", { timeout: 10000 });
   const foreign = await page.evaluate(() => {

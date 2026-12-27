@@ -96,7 +96,8 @@ def test_invalid_instant_or_period():
 
 def test_real_sql_files_and_baseline_digest():
     scripts = list(migrate.migration_scripts())
-    assert [v for v, _, _ in scripts] == [1, 2]
+    assert [v for v, _, _ in scripts] == [1, 2, 3]
+    assert scripts[1][2] == "ca4f185df66ce9429e909e007e402bf2571fa571fb687a1a5eb05b620e3e9a55"
     assert scripts[0][2] == "eb0cc018ca07fcc946dc93c98701c6233ee0e5a3378fee2e1bd78989dddca9be"
 
 
@@ -105,7 +106,7 @@ def test_real_sql_files_and_baseline_digest():
     [{"version": 1, "digest": "tampered"}],
     [{"version": 2, "digest": "gap"}],
     [{"version": i, "digest": d} for i, _, d in migrate.migration_scripts()]
-    + [{"version": 3, "digest": "newer"}],
+    + [{"version": 4, "digest": "newer"}],
 ])
 async def test_migration_aborts_on_drift(history):
     conn = MagicMock()

@@ -1,6 +1,7 @@
 """Shared term pricing. All amounts are whole kopecks, all instants are UTC."""
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 
 def _positive(value: int) -> bool:
@@ -86,7 +87,102 @@ class Period:
 def next_period(tariff: Tariff, devices: int, at: datetime,
                 *, paid_until: datetime | None = None) -> Period:
     """Append a renewal to the paid tail. A lapsed subscription starts at confirmation."""
+    return term(tariff.duration_days, tariff.tier(devices), at, paid_until)
+
+
+def term(days: int, tier: Tier, at: datetime, paid_until: datetime | None) -> Period:
     start = _utc(at)
     if paid_until is not None:
         start = max(start, _utc(paid_until))
-    return Period(start, start + timedelta(days=tariff.duration_days), tariff.tier(devices))
+    return Period(start, start + timedelta(days=days), tier)
+
+
+@dataclass(frozen=True)
+class TrialSettings:
+    enabled: bool = False
+    duration_days: int = 3
+    price_kopecks: int = 0
+
+    def __post_init__(self):
+        if type(self.enabled) is not bool:
+            raise ValueError("Invalid trial switch")
+        if not _positive(self.duration_days) or self.duration_days > 3650:
+            raise ValueError("Invalid trial duration")
+        if type(self.price_kopecks) is not int or not 0 <= self.price_kopecks <= 2**53 - 1:
+            raise ValueError("Invalid trial price")
+
+
+QUOTE_TTL = timedelta(minutes=15)
+
+
+@dataclass(frozen=True)
+class Order:
+    order_id: UUID
+    user_id: int
+    operation: str
+    tariff_id: int
+    duration_days: int
+    device_limit: int
+    total_kopecks: int
+    due_kopecks: int
+    created_at: datetime
+    expires_at: datetime
+    upgrade_period_id: int | None = None
+    previous_limit: int | None = None
+    previous_end: datetime | None = None
+    cancelled_at: datetime | None = None
+    confirmed_at: datetime | None = None
+
+    def status(self, at: datetime) -> str:
+        if self.confirmed_at is not None:
+            return "confirmed"
+        if self.cancelled_at is not None:
+            return "cancelled"
+        return "expired" if _utc(at) >= self.expires_at else "pending"
+
+    def check_confirmation(self, paid_kopecks: int, at: datetime) -> bool:
+        if type(paid_kopecks) is not int or paid_kopecks != self.due_kopecks:
+            raise ValueError("Payment amount does not match the order")
+        if self.confirmed_at is not None:
+            return False
+        if _utc(at) < self.created_at or self.status(at) != "pending":
+            raise ValueError("Order is no longer payable")
+        return True
+
+
+def quote(*, order_id: UUID, user_id: int, operation: str, tariff_id: int,
+          tariff: Tariff, devices: int, at: datetime, is_trial: bool,
+          tail=None, current=None) -> Order:
+    """Price a request against locked account state and a published tariff version."""
+    at = _utc(at)
+    if operation not in {"trial", "purchase", "renew", "upgrade"}:
+        raise ValueError("Unknown operation")
+    if is_trial != (operation == "trial"):
+        raise ValueError("Wrong offer type")
+    has_regular_term = tail is not None and not tail["is_trial"]
+    if operation == "trial" and (tail is not None or devices != 1):
+        raise ValueError("Trial only available to new subscribers on one device")
+    if operation == "purchase" and has_regular_term:
+        raise ValueError("Existing subscriptions must be renewed")
+    if operation == "renew" and not has_regular_term:
+        raise ValueError("No previous purchase")
+    tier = tariff.tier(devices)
+    due = tier.total_kopecks
+    expiry = at + QUOTE_TTL
+    period_id = None
+    previous = tail
+    if operation == "upgrade":
+        if not current or current["tariff_id"] != tariff_id:
+            raise ValueError("No matching current tariff")
+        old = Period(current["starts_at"], current["ends_at"],
+                     Tier(current["device_limit"], current["total_kopecks"]))
+        _, due = old.upgrade(tariff, devices, at)
+        expiry = min(expiry, old.ends_at)
+        period_id = current["id"]
+        previous = current
+    if not is_trial and not due:
+        raise ValueError("Only trials can be free")
+    return Order(order_id, user_id, operation, tariff_id, tariff.duration_days,
+                 devices, tier.total_kopecks, due, at, expiry, period_id,
+                 previous["device_limit"] if previous else None,
+                 previous["ends_at"] if previous else None)

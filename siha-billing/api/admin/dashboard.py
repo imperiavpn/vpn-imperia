@@ -8,7 +8,10 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Request
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
+
+from core.subscriptions import TrialSettings
+from stores import subscriptions
 
 from core.utils import msk
 
@@ -564,6 +567,30 @@ async def api_traffic(request: Request, scope: str = "user",
                      "total_human": users_store.format_bytes(int(r["up"]) + int(r["down"]))}
                     for r in rows
                 ]}
+
+@router.get("/api/config/trial")
+async def read_trial(request: Request):
+    if not _is_authed(request):
+        return _need_login_json()
+    _, settings = await subscriptions.trial_settings(request.app.state.db)
+    return {"status": "ok", "trial": settings}
+
+
+@router.post("/api/config/trial")
+async def save_trial(request: Request):
+    if not _is_authed(request):
+        return _need_login_json()
+    try:
+        data = await request.json()
+        if not isinstance(data, dict) or set(data) != {"enabled", "duration_days", "price_kopecks"}:
+            raise ValueError("Incomplete trial settings")
+        settings = TrialSettings(**data)
+    except ValueError:
+        return JSONResponse({"status": "error", "msg": "Проверьте срок и цену пробного доступа."},
+                            status_code=422)
+    await subscriptions.configure_trial(request.app.state.db, settings)
+    return {"status": "ok", "trial": settings}
+
 
 @router.get("/api/config/files")
 async def api_config_files(request: Request):

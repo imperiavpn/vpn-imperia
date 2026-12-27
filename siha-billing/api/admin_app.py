@@ -118,7 +118,7 @@ async def admin_csrf_middleware(request: Request, call_next):
     path = request.url.path
     if not (path in {"/health", "/health/ready", "/admin", "/admin/login", "/admin/logout",
                      "/admin/api/config/files", "/admin/api/config/file",
-                     "/admin/api/config/file/save"} or path.startswith("/admin/static/")):
+                     "/admin/api/config/file/save", "/admin/api/config/trial"} or path.startswith("/admin/static/")):
         return JSONResponse({"status": "disabled", "profile": config.PROFILE}, status_code=403)
     if (
         _CSRF_ALLOWED
