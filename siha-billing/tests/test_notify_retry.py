@@ -7,7 +7,7 @@ notify_personal (колокольчик+push) и notify_devices_paused.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -150,7 +150,7 @@ async def test_notify_personal_writes_bell():
     assert ckw["dedup_key"] == "⏸️ Устройства приостановлены"   # default = title
     # TTL по умолчанию — колокольчик не висит вечно (уйдёт из ЛК и потом cleanup).
     assert ckw["expires_at"] is not None
-    assert ckw["expires_at"] > datetime.utcnow()
+    assert ckw["expires_at"] > datetime.now(UTC).replace(tzinfo=None)
     assert fake_user.await_count == 1
 
 
@@ -159,7 +159,7 @@ async def test_notify_personal_explicit_expiry_respected():
     # Явный inapp_expires_at не перетирается дефолтным TTL.
     fake_user = AsyncMock(return_value={"status": "ok"})
     create = AsyncMock(return_value=1)
-    exp = datetime.utcnow() + timedelta(days=99)
+    exp = datetime.now(UTC).replace(tzinfo=None) + timedelta(days=99)
     with patch.object(notifications, "notify_user", fake_user), \
          patch.object(notifications.db, "get_pool",
                       AsyncMock(return_value=_FakePool(object()))), \
@@ -182,46 +182,6 @@ async def test_notify_personal_bell_failure_still_pushes():
 
 
 # ═════════ notify_devices_paused (пауза устройств из billing) ═════════
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("n,word", [
-    (1, "подписка"), (2, "подписки"), (5, "подписок"),
-    (21, "подписка"), (11, "подписок"),
-])
-async def test_notify_devices_paused_plural(n, word):
-    fake = AsyncMock(return_value={"status": "ok"})
-    with patch.object(notifications, "notify_personal", fake):
-        await notifications.notify_devices_paused(9, n, "2026-09-01")
-    kw = fake.await_args.kwargs
-    assert kw["kind"] == "devices_paused"
-    assert kw["ref_key"] == "2026-09-01"
-    assert f"{n} {word}" in kw["tg_text"]
-    assert f"{n} {word}" in kw["body"]
-    assert "автоматически" in kw["tg_text"]      # ключевой UX: возобновится сам
-
-
-# ═════════ notify_balance_low теперь роняет и колокольчик (через personal) ═══
-
-
-@pytest.mark.asyncio
-async def test_notify_balance_low_routes_through_personal_with_bell():
-    fake = AsyncMock(return_value={"status": "ok"})
-    with patch.object(notifications, "notify_personal", fake):
-        await notifications.notify_balance_low(
-            9, 0, 6.68, 13.32, ref_date="2026-08-31",
-        )
-    kw = fake.await_args.kwargs
-    assert kw["kind"] == "balance_stopped"
-    assert kw["title"] == "❌ Подписка остановлена"     # колокольчик
-    assert kw["ref_key"] == "2026-08-31"
-    assert "6.68₽" in kw["body"]
-    assert "Подписка остановлена" in kw["tg_text"]      # push
-
-
-# ═════════ classify_tg_send_error: единая health-модель доставки ═════════
-# Регресс на боевой баг рассылки: 'chat not found' больше НЕ 'fatal' (иначе
-# рассылка с неверным chat_id выкашивала живых юзеров в is_inactive).
 
 
 def test_classify_chat_not_found_is_unreachable_not_blocked():

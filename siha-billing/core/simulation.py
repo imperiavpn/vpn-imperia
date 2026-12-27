@@ -5,9 +5,7 @@ from decimal import Decimal
 from email.message import EmailMessage
 
 from core import cloudflare, imperia, mail, offline
-from panel import xray_json
-from stores import payments
-from stores.checkout import Checkout, Integrations
+from stores.checkout import Checkout, Integrations, PaymentError
 
 
 def local_link(kind: str) -> str:
@@ -37,7 +35,7 @@ class Simulator:
 
     async def invoice(self, *, user_id: int, amount: float, method: dict | None) -> dict:
         if self.refuse_payment or method is not None:
-            raise payments.PaymentError("Локальный провайдер отклонил заказ.")
+            raise PaymentError("Локальный провайдер отклонил заказ.")
         ref = f"local-{len(self.invoices) + 1}"
         self.invoices[ref] = user_id, amount
         return {"transactionId": ref, "status": "PENDING", "url": local_link("payment") + "-" + ref}
@@ -74,12 +72,8 @@ def preview_profile(services: Integrations) -> dict:
     host = services.resolve()
     if host != imperia.HOST:
         raise ValueError("Non-local preview host")
-    # Reserved test UUID and discard port. This profile never reaches a node.
-    uri = "vless://00000000-0000-0000-0000-000000000000@127.0.0.1:9?type=tcp&security=none"
-    profile = xray_json.build_connection_profile(imperia.SERVICE, uri, "generic")
-    if not profile:
-        raise ValueError("Cannot render local profile")
-    return profile
+    return {"remarks": imperia.SERVICE, "dns": {"servers": [host]},
+            "outbounds": [{"protocol": "blackhole", "tag": "offline"}]}
 
 
 async def exercise():
@@ -89,23 +83,23 @@ async def exercise():
     amount = Decimal("100.00")
     invoice = await account.order(amount)
     for _ in range(2):
-        account.payment_event(invoice.reference, amount, payments.STATUS_CONFIRMED)
+        account.payment_event(invoice.reference, amount, "confirmed")
     simulator.fail_once.add("email")
     try:
         await account.deliver()
     except TimeoutError:
         await account.deliver()
-    if account.balance != amount or len(simulator.messages) != 1 or len(simulator.mailbox) != 1:
-        raise RuntimeError("Unexpected credit or notification count")
+    if invoice.status != "confirmed" or len(simulator.messages) != 1 or len(simulator.mailbox) != 1:
+        raise RuntimeError("Unexpected payment or notification count")
     simulator.refuse_payment = True
     try:
         await account.order(amount)
-    except payments.PaymentError:
+    except PaymentError:
         pass
     else:
         raise RuntimeError("Provider refusal ignored")
     end = datetime(2030, 1, 1, tzinfo=UTC)
-    await account.activate(amount, end)
+    await account.activate(invoice.reference, end)
     preview_profile(services)
     for name in ("geoip.dat", "geosite.dat"):
         services.geodata(name)
@@ -115,4 +109,4 @@ async def exercise():
         raise RuntimeError("Expiry failed")
     if offline.denied:
         raise RuntimeError(f"Unexpected outbound attempts: {dict(offline.denied)}")
-    print("VPN Imperia: one credit, two receipts, refusal, retry and expiry verified offline.")
+    print("VPN Imperia: one direct payment, two receipts, refusal, retry and expiry verified offline.")

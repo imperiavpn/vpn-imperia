@@ -22,7 +22,7 @@ offline.install(unit_tests=True)
 import http.client
 import smtplib
 from collections import Counter
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import aiohttp
 import aiosmtplib
@@ -50,12 +50,6 @@ aiohttp.TCPConnector._create_connection = _block("http")
 asyncssh.connect = _block("ssh")
 smtplib.SMTP.connect = _block("smtp")
 aiosmtplib.SMTP.connect = _block("smtp")
-
-
-@pytest.fixture
-def default_bot_messages(monkeypatch):
-    from bot import bot_content
-    monkeypatch.setattr(bot_content, "get_message", AsyncMock(return_value=None))
 
 
 @pytest.fixture(autouse=True)

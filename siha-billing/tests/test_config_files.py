@@ -77,7 +77,7 @@ def test_no_path_traversal_via_dotdot(cf):
 
 def test_save_and_read_business_settings(cf):
     config_files, tmp = cf
-    payload = '{"BONUS_SUBSCRIBE": 42}'
+    payload = '{"SUPPORT_ARCHIVE_TTL_DAYS": 42}'
     res = config_files.save_file("business_settings.json", payload)
     assert res["saved"] is True
     assert res["restart"] is False  # hot-reload
@@ -101,11 +101,11 @@ def test_save_creates_backup(cf):
     p.parent.mkdir(parents=True, exist_ok=True)
     config_files.EDITABLE["business_settings.json"]["path"] = "business_settings.json"
     # Первая версия
-    config_files.save_file("business_settings.json", '{"MIN_TOPUP_AMOUNT": 1}')
+    config_files.save_file("business_settings.json", '{"SESSION_TTL_DAYS": 1}')
     # Вторая — должна создать .bak
-    config_files.save_file("business_settings.json", '{"MIN_TOPUP_AMOUNT": 2}')
+    config_files.save_file("business_settings.json", '{"SESSION_TTL_DAYS": 2}')
     assert p.with_suffix(".json.bak").exists()
-    assert p.read_text() == '{"MIN_TOPUP_AMOUNT": 2}'
+    assert p.read_text() == '{"SESSION_TTL_DAYS": 2}'
 
 
 def test_read_missing_falls_back_to_example(cf):

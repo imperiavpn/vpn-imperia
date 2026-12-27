@@ -51,7 +51,7 @@ from stores import admin_access
 
 from core.utils import real_ip as _real_ip
 
-from api.admin_panel import router as admin_router
+from api.admin import router as admin_router
 from prometheus_fastapi_instrumentator import Instrumentator
 
 logging.basicConfig(

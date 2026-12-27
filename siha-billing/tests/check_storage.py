@@ -72,14 +72,19 @@ async def check_pages(pool, name, with_redis, user):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
                                          base_url="https://" + imperia.HOST) as account:
                 assert (await account.get("/draw")).status_code == 401
-                account.cookies.set(config.SESSION_COOKIE_NAME, await auth.create_session_cookie(user))
-                assert (await account.get("/draw")).status_code == 200
-                csrf = (await account.get("/api/csrf")).json()["token"]
-                for phone in ("+00000000001", "00000000002"):
-                    response = await account.post("/api/draw", headers={"X-CSRF-Token": csrf},
-                                                  json={"phone": phone})
-                    assert response.status_code == 200 and response.json()["phone"] == phone
-                    assert (await account.get("/api/draw")).json()["phone"] == phone
+                token = await auth.create_session_cookie(user)
+                account.cookies.set(config.SESSION_COOKIE_NAME, token)
+                try:
+                    assert (await account.get("/draw")).status_code == 200
+                    csrf = (await account.get("/api/csrf")).json()["token"]
+                    for phone in ("+00000000001", "00000000002"):
+                        response = await account.post("/api/draw", headers={"X-CSRF-Token": csrf},
+                                                      json={"phone": phone})
+                        assert response.status_code == 200 and response.json()["phone"] == phone
+                        assert (await account.get("/api/draw")).json()["phone"] == phone
+                finally:
+                    await auth.revoke_session(token)
+                assert (await account.get("/draw")).status_code == 401
                 print("ASGI: signed draw session, CSRF, phone entry and edit passed")
     print("Web catalogue: / and /pricing passed")
 
@@ -742,7 +747,10 @@ async def run(with_redis):
     )
     try:
         assert await owner.fetchval("SELECT current_setting('imperia.profile',true)") == "test"
-        assert await owner.fetchval("SELECT max(version) FROM imperia_meta.migrations") == 8
+        assert await owner.fetchval("SELECT max(version) FROM imperia_meta.migrations") == 9
+        assert not await owner.fetchval("SELECT EXISTS (SELECT FROM plans WHERE is_active)")
+        for table in ("payments", "devices", "transactions"):
+            assert not await owner.fetchval(f"SELECT EXISTS (SELECT FROM {table})")
         await check_postgres(owner)
         if with_redis:
             await check_redis()
@@ -757,6 +765,15 @@ async def run(with_redis):
             try:
                 async with pool.acquire() as conn:
                     from tests.check_customer_api import exercise as exercise_api
+                    for column in ("balance_main", "balance_bonus"):
+                        try:
+                            async with conn.transaction():
+                                await conn.execute(f"UPDATE users SET {column}=1 WHERE user_id=$1", user)
+                        except asyncpg.CheckViolationError as exc:
+                            assert exc.constraint_name == "imperia_no_wallet"
+                        else:
+                            raise AssertionError("A retired wallet accepted a credit")
+                    print("Legacy billing: access revoked and both wallet columns locked at zero")
                     await exercise_admin(conn)
                     await exercise_api(conn, tariff_id, with_redis)
                     await exercise_billing(conn, user, tariff_id, datetime(2030, 1, 1, tzinfo=UTC))

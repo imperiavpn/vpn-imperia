@@ -122,8 +122,8 @@ async def verify_pg():
         """)
         if tuple(row) != (env.APP_ROLE, env.DATABASE, env.PROFILE, False, False, False, False):
             raise RuntimeError("Wrong application role or permissions")
-        for table in ("users", "devices", "servers", "master_ips", "domain_pool",
-                      "edge_domains", "cdn_fronts", "node_tokens", "payments",
+        for table in ("users", "servers", "master_ips", "domain_pool",
+                      "edge_domains", "cdn_fronts", "node_tokens",
                       "subscriptions", "subscription_periods", "subscription_orders", "subscription_checkouts",
                       "subscription_payments", "referral_entries", "subscription_access",
                       "subscription_devices", "simulated_device_clients",
@@ -133,19 +133,20 @@ async def verify_pg():
                       "support_messages", "support_sessions"):
             if await conn.fetchval(f"SELECT EXISTS (SELECT FROM {table})"):
                 raise RuntimeError(f"Expected an empty table: {table}")
-        if await conn.fetchval("SELECT EXISTS (SELECT FROM plans WHERE is_active)"):
-            raise RuntimeError("Legacy plan still active")
+        for name in ("plans", "devices", "payments", "transactions", "user_topup_stats", "promo_codes"):
+            if await conn.fetchval("SELECT has_table_privilege($1::text, 'SELECT,INSERT,UPDATE,DELETE')", name):
+                raise RuntimeError(f"Unexpected access to retired table: {name}")
         if await conn.fetchval("SELECT has_table_privilege('tariffs', 'INSERT')"):
             raise RuntimeError("Application role can publish tariffs")
         tx = conn.transaction()
         await tx.start()
         try:
             await conn.execute("INSERT INTO users (user_id) VALUES (123456)")
-            await conn.execute("UPDATE users SET balance_main = 1 WHERE user_id = 123456")
+            await conn.execute("UPDATE users SET is_frozen = true WHERE user_id = 123456")
             await conn.execute("DELETE FROM users WHERE user_id = 123456")
         finally:
             await tx.rollback()
-        print("Verified local PostgreSQL role, grants, empty registries and disabled legacy plans.")
+        print("Verified local PostgreSQL role, grants, empty registries and retired billing permissions.")
     finally:
         await conn.close()
 

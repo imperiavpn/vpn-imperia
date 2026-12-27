@@ -33,7 +33,7 @@ ENDPOINTS = {
     "SUB_JSON_DECOY_URI": "", "PROXY_URL": "", "GEO_MIRROR_BASE": "",
     "GEO_FETCH_PROXY": "", "RAPIRA_RATE_URL": "", "PROXY_POOL_PROBE_URL": "",
     "PLATEGA_BASE_URL": "", "LAVA_BASE_URL": "", "PAYMENT_WEBHOOK_BASE_URL": "",
-    "SUB_JSON_PING_URL": "", "HAPP_CRYPTO_API_URL": "",
+    "SUB_JSON_PING_URL": "",
 }
 DISABLED = {
     "NODE_SSH_ENABLED", "NODE_NIGHTLY_RESTART_ENABLED", "PANEL_PROXY_ENABLED",
@@ -45,13 +45,9 @@ DISABLED = {
     "ENABLE_PROMO_EMAILS", "SUB_JSON_DECOY_REALITY", "SUB_LIFELINE_ENABLED",
 }
 # This is intentionally a small list. Extend it only for non-network product options.
-BUSINESS = {
-    "PRICE_PER_DEVICE", "MIN_TOPUP_AMOUNT", "BONUS_SUBSCRIBE", "BONUS_SUBSCRIBE_PROMO",
-    "PROMO_MODE", "WITHDRAW_COMMISSION_TON", "BONUS_MODE", "SUB_PROFILE_UPDATE_INTERVAL",
-    "DEFAULT_DEVICE_IP_LIMIT", "SESSION_TTL_DAYS", "ENTRY_TOKEN_TTL_DAYS",
-    "EMAIL_CODE_RATE_LIMIT", "SUB_MAX_UNIQUE_IPS", "SUB_IP_WINDOW_DAYS",
-    "SUB_IP_GROUP_PREFIX_V4", "SUB_IP_GROUP_PREFIX_V6", "sub_cache_ttl_sec",
-}
+BUSINESS = {"SESSION_TTL_DAYS", "EMAIL_CODE_RATE_LIMIT", "SUPPORT_ARCHIVE_TTL_DAYS"}
+
+
 # Only local, generated files are eligible sources. A missing credential never
 # falls back to inherited env, .env.audit or /run/credentials.
 def secret(name: str) -> str | None:
@@ -74,6 +70,8 @@ def validate_business(data):
             continue
         if key in DISABLED and value is False:
             continue
+        if key == "SESSION_TTL_DAYS" and (type(value) is not int or value < 1):
+            raise ValueError("Invalid session lifetime")
         if key in BUSINESS and not isinstance(value, dict | list):
             if isinstance(value, float) and not math.isfinite(value):
                 raise ValueError("Non-finite number")

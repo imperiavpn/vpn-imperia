@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import sys
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -180,43 +179,43 @@ def test_business_settings_keeps_previous_on_broken_json(tmp_path, monkeypatch):
     from core import business_settings as bs
 
     cfg = tmp_path / "business_settings.json"
-    cfg.write_text('{"BONUS_SUBSCRIBE": 25}', encoding="utf-8")
+    cfg.write_text('{"SUPPORT_ARCHIVE_TTL_DAYS": 25}', encoding="utf-8")
     monkeypatch.setattr(bs, "PATH", cfg)
     monkeypatch.setattr(bs, "_settings", {}, raising=False)
 
     bs._load()
-    assert bs.get_int("BONUS_SUBSCRIBE", 0) == 25
+    assert bs.get_int("SUPPORT_ARCHIVE_TTL_DAYS", 0) == 25
 
-    cfg.write_text('{"BONUS_SUBSCRIBE": 25', encoding="utf-8")   # оборванный JSON
+    cfg.write_text('{"SUPPORT_ARCHIVE_TTL_DAYS": 25', encoding="utf-8")   # оборванный JSON
     bs._load()
     # Раньше здесь было {} → все бизнес-значения молча уезжали в дефолты.
-    assert bs.get_int("BONUS_SUBSCRIBE", 0) == 25
+    assert bs.get_int("SUPPORT_ARCHIVE_TTL_DAYS", 0) == 25
 
 
 def test_business_settings_keeps_previous_when_file_vanishes(tmp_path, monkeypatch):
     from core import business_settings as bs
 
     cfg = tmp_path / "business_settings.json"
-    cfg.write_text('{"MIN_TOPUP_AMOUNT": 70}', encoding="utf-8")
+    cfg.write_text('{"SESSION_TTL_DAYS": 70}', encoding="utf-8")
     monkeypatch.setattr(bs, "PATH", cfg)
     monkeypatch.setattr(bs, "_settings", {}, raising=False)
     bs._load()
     cfg.unlink()
     bs._load()
-    assert bs.get_int("MIN_TOPUP_AMOUNT", 0) == 70
+    assert bs.get_int("SESSION_TTL_DAYS", 0) == 70
 
 
 def test_business_settings_rejects_non_object(tmp_path, monkeypatch):
     from core import business_settings as bs
 
     cfg = tmp_path / "business_settings.json"
-    cfg.write_text('{"MIN_TOPUP_AMOUNT": 70}', encoding="utf-8")
+    cfg.write_text('{"SESSION_TTL_DAYS": 70}', encoding="utf-8")
     monkeypatch.setattr(bs, "PATH", cfg)
     monkeypatch.setattr(bs, "_settings", {}, raising=False)
     bs._load()
     cfg.write_text("[1, 2, 3]", encoding="utf-8")   # массив вместо объекта
     bs._load()
-    assert bs.get_int("MIN_TOPUP_AMOUNT", 0) == 70
+    assert bs.get_int("SESSION_TTL_DAYS", 0) == 70
 
 
 def test_load_if_changed_reloads_only_on_mtime_change(tmp_path, monkeypatch):
@@ -257,43 +256,6 @@ class _FakePipe:
         return [1, True]
 
 
-@pytest.mark.asyncio
-async def test_enqueue_ip_write_caps_queue(monkeypatch):
-    """LPUSH+LTRIM: очередь не растёт безгранично при деградации воркера.
-    Иначе список копился в памяти Redis → OOM валил rate-limit (а он на auth
-    fail-open → открывался brute-force), sub_cache и arq разом."""
-    from core import config
-    from stores import sub_cache
-
-    pipe = _FakePipe()
-    redis = MagicMock()
-    redis.pipeline = MagicMock(return_value=pipe)
-    monkeypatch.setattr(sub_cache, "_get_redis", AsyncMock(return_value=redis))
-    monkeypatch.setattr(config, "SUB_IPQ_MAX_LEN", 1000, raising=False)
-
-    await sub_cache.enqueue_ip_write("dev-1", "203.0.113.9")
-
-    assert [o[0] for o in pipe.ops] == ["lpush", "ltrim"]
-    assert pipe.ops[1][2:] == (0, 999)          # LTRIM 0 max_len-1
-
-
-@pytest.mark.asyncio
-async def test_enqueue_ip_write_unlimited_when_zero(monkeypatch):
-    from core import config
-    from stores import sub_cache
-
-    redis = MagicMock()
-    redis.lpush = AsyncMock(return_value=1)
-    redis.pipeline = MagicMock(side_effect=AssertionError("pipeline не нужен"))
-    monkeypatch.setattr(sub_cache, "_get_redis", AsyncMock(return_value=redis))
-    monkeypatch.setattr(config, "SUB_IPQ_MAX_LEN", 0, raising=False)
-
-    await sub_cache.enqueue_ip_write("dev-1", "203.0.113.9")
-    redis.lpush.assert_awaited_once()
-
-
-# ═════════════ L6: доступ к /metrics ═════════════
-
 def test_metrics_allowlist_disabled_by_default(monkeypatch):
     from core import config
 
@@ -311,60 +273,3 @@ def test_metrics_allowlist_filters(monkeypatch):
 
 
 # ═════════════ L7: рассылка — ссылка на task и защита от двойного запуска ═════════════
-
-@pytest.mark.asyncio
-async def test_broadcast_start_sets_running_synchronously(monkeypatch):
-    """TOCTOU: раньше `running` выставлялся ВНУТРИ _run (после первого await),
-    поэтому два быстрых клика запускали ДВЕ параллельные рассылки — каждый
-    юзер получал сообщение дважды, а суммарный rate превышал лимит Telegram."""
-    import asyncio
-
-    from workers import broadcast
-
-    started = asyncio.Event()
-
-    async def _fake_run(text, buttons=None):
-        started.set()
-        await asyncio.sleep(0.05)
-
-    monkeypatch.setattr(broadcast, "_run", _fake_run)
-    monkeypatch.setattr(broadcast, "_task", None, raising=False)
-    broadcast._state["running"] = False
-
-    ok, _ = broadcast.start("привет")
-    assert ok is True
-    # Флаг виден СРАЗУ, до передачи управления в event loop.
-    assert broadcast._state["running"] is True
-    ok2, msg2 = broadcast.start("второй раз")
-    assert ok2 is False and "уже идёт" in msg2
-
-    # Ссылка на задачу удержана в module-scope (иначе GC мог её собрать).
-    assert broadcast._task is not None
-    await asyncio.wait_for(started.wait(), timeout=1)
-    await broadcast._task
-    assert broadcast._state["running"] is False      # снято done-callback'ом
-
-
-@pytest.mark.asyncio
-async def test_broadcast_clears_running_on_crash(monkeypatch):
-    """Крах `_run` не должен оставлять running=True навсегда — иначе start()
-    вечно отвечает «Рассылка уже идёт» и рассылки мертвы до рестарта."""
-    import asyncio
-
-    from workers import broadcast
-
-    async def _boom(text, buttons=None):
-        raise RuntimeError("bang")
-
-    monkeypatch.setattr(broadcast, "_run", _boom)
-    monkeypatch.setattr(broadcast, "_task", None, raising=False)
-    broadcast._state["running"] = False
-
-    ok, _ = broadcast.start("текст")
-    assert ok is True
-    task = broadcast._task
-    with pytest.raises(RuntimeError):
-        await task
-    await asyncio.sleep(0)               # даём done-callback отработать
-    assert broadcast._state["running"] is False
-    assert "RuntimeError" in (broadcast._state["last_error"] or "")

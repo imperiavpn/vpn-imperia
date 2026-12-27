@@ -30,52 +30,52 @@ def test_get_int_fallback_when_no_file(bs):
 
 
 def test_get_int_from_json(bs):
-    _write(bs, {"BONUS_SUBSCRIBE": 100})
-    assert bs.get_int("BONUS_SUBSCRIBE", 25) == 100
+    _write(bs, {"SUPPORT_ARCHIVE_TTL_DAYS": 100})
+    assert bs.get_int("SUPPORT_ARCHIVE_TTL_DAYS", 25) == 100
 
 
 def test_get_int_string_value_is_parsed(bs):
-    _write(bs, {"BONUS_SUBSCRIBE": "77"})
-    assert bs.get_int("BONUS_SUBSCRIBE", 25) == 77
+    _write(bs, {"SUPPORT_ARCHIVE_TTL_DAYS": "77"})
+    assert bs.get_int("SUPPORT_ARCHIVE_TTL_DAYS", 25) == 77
 
 
 def test_get_int_bad_type_falls_back(bs):
-    _write(bs, {"BONUS_SUBSCRIBE": "not-a-number"})
-    assert bs.get_int("BONUS_SUBSCRIBE", 25) == 25
+    _write(bs, {"SUPPORT_ARCHIVE_TTL_DAYS": "not-a-number"})
+    assert bs.get_int("SUPPORT_ARCHIVE_TTL_DAYS", 25) == 25
 
 
 def test_get_int_empty_string_falls_back(bs):
-    _write(bs, {"BONUS_SUBSCRIBE": ""})
-    assert bs.get_int("BONUS_SUBSCRIBE", 25) == 25
+    _write(bs, {"SUPPORT_ARCHIVE_TTL_DAYS": ""})
+    assert bs.get_int("SUPPORT_ARCHIVE_TTL_DAYS", 25) == 25
 
 
 def test_get_int_null_falls_back(bs):
-    _write(bs, {"BONUS_SUBSCRIBE": None})
-    assert bs.get_int("BONUS_SUBSCRIBE", 25) == 25
+    _write(bs, {"SUPPORT_ARCHIVE_TTL_DAYS": None})
+    assert bs.get_int("SUPPORT_ARCHIVE_TTL_DAYS", 25) == 25
 
 
 # ─────────────── get_float ───────────────
 
 def test_get_float_from_json(bs):
-    _write(bs, {"PRICE_PER_DEVICE": 4.99})
-    assert bs.get_float("PRICE_PER_DEVICE", 3.33) == pytest.approx(4.99)
+    _write(bs, {"EMAIL_CODE_RATE_LIMIT": 4.99})
+    assert bs.get_float("EMAIL_CODE_RATE_LIMIT", 3.33) == pytest.approx(4.99)
 
 
 def test_get_float_int_coerced(bs):
-    _write(bs, {"PRICE_PER_DEVICE": 5})
-    assert bs.get_float("PRICE_PER_DEVICE", 3.33) == pytest.approx(5.0)
+    _write(bs, {"EMAIL_CODE_RATE_LIMIT": 5})
+    assert bs.get_float("EMAIL_CODE_RATE_LIMIT", 3.33) == pytest.approx(5.0)
 
 
 def test_get_float_russian_comma_decimal(bs):
     """Русская запятая («0,5») НЕ должна тихо падать в default (боевой баг: комиссия
     вывода 0,5 читалась как дефолт 1.0). Нормализуем «,»→«.»."""
-    _write(bs, {"WITHDRAW_COMMISSION_TON": "0,5"})
-    assert bs.get_float("WITHDRAW_COMMISSION_TON", 1.0) == pytest.approx(0.5)
+    _write(bs, {"EMAIL_CODE_RATE_LIMIT": "0,5"})
+    assert bs.get_float("EMAIL_CODE_RATE_LIMIT", 1.0) == pytest.approx(0.5)
 
 
 def test_get_float_still_falls_back_on_garbage(bs):
-    _write(bs, {"PRICE_PER_DEVICE": "не число"})
-    assert bs.get_float("PRICE_PER_DEVICE", 3.33) == pytest.approx(3.33)
+    _write(bs, {"EMAIL_CODE_RATE_LIMIT": "не число"})
+    assert bs.get_float("EMAIL_CODE_RATE_LIMIT", 3.33) == pytest.approx(3.33)
 
 
 # ─────────────── get_bool ───────────────
@@ -93,13 +93,13 @@ def test_get_float_still_falls_back_on_garbage(bs):
     (0, False),
 ])
 def test_get_bool_variants(bs, raw, expected):
-    _write(bs, {"PROMO_MODE": raw})
-    assert bs.get_bool("PROMO_MODE", not expected) is expected
+    _write(bs, {"EMAIL_CODE_RATE_LIMIT": raw})
+    assert bs.get_bool("EMAIL_CODE_RATE_LIMIT", not expected) is expected
 
 
 def test_get_bool_default_on_bad_type(bs):
-    _write(bs, {"PROMO_MODE": {"nested": "object"}})
-    assert bs.get_bool("PROMO_MODE", False) is False
+    _write(bs, {"EMAIL_CODE_RATE_LIMIT": {"nested": "object"}})
+    assert bs.get_bool("EMAIL_CODE_RATE_LIMIT", False) is False
 
 
 # ─────────────── get_str ───────────────
@@ -109,8 +109,8 @@ def test_get_str_default(bs):
 
 
 def test_get_str_stripped(bs):
-    _write(bs, {"BONUS_MODE": "  cpa  "})
-    assert bs.get_str("BONUS_MODE") == "cpa"
+    _write(bs, {"EMAIL_CODE_RATE_LIMIT": "  cpa  "})
+    assert bs.get_str("EMAIL_CODE_RATE_LIMIT") == "cpa"
 
 
 # ─────────────── error handling ───────────────
@@ -128,20 +128,20 @@ def test_non_object_json_falls_back(bs):
 
 
 def test_reload_picks_up_changes(bs):
-    _write(bs, {"MIN_TOPUP_AMOUNT": 1})
-    assert bs.get_int("MIN_TOPUP_AMOUNT", 999) == 1
-    _write(bs, {"MIN_TOPUP_AMOUNT": 2})
-    assert bs.get_int("MIN_TOPUP_AMOUNT", 999) == 2
+    _write(bs, {"SESSION_TTL_DAYS": 1})
+    assert bs.get_int("SESSION_TTL_DAYS", 999) == 1
+    _write(bs, {"SESSION_TTL_DAYS": 2})
+    assert bs.get_int("SESSION_TTL_DAYS", 999) == 2
 
 
 # ─────────────── integration: config.__getattr__ hot-reload ───────────────
 
 def test_config_getattr_hot_reload(bs):
     from core import config
-    _write(bs, {"BONUS_SUBSCRIBE": 100})
-    assert config.BONUS_SUBSCRIBE == pytest.approx(100.0)
-    _write(bs, {"BONUS_SUBSCRIBE": 200})
-    assert config.BONUS_SUBSCRIBE == pytest.approx(200.0)
+    _write(bs, {"SUPPORT_ARCHIVE_TTL_DAYS": 100})
+    assert config.SUPPORT_ARCHIVE_TTL_DAYS == pytest.approx(100.0)
+    _write(bs, {"SUPPORT_ARCHIVE_TTL_DAYS": 200})
+    assert config.SUPPORT_ARCHIVE_TTL_DAYS == pytest.approx(200.0)
 
 
 def test_config_getattr_missing_key_raises(bs):
@@ -160,7 +160,7 @@ def test_config_referral_stays_on_local_cabinet(bs):
     from core import config
     _write(bs, {"CABINET_BASE_URL": "https://new-domain.example"})
     assert config.CABINET_BASE_URL == "http://127.0.0.1:18010"
-    assert config.REFERRAL_URL_TEMPLATE == config.CABINET_BASE_URL + "/?ref={user_short}"
+    assert not hasattr(config, "REFERRAL_URL_TEMPLATE")
 
 
 def test_no_hot_key_shadowed_by_static_attr():

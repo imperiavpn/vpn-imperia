@@ -24,10 +24,10 @@ def test_operator_header_redacts_contacts():
     assert "Иван" not in h
     assert "ivan" not in h and "@" not in h
     assert "42" not in h          # tg_id скрыт
-    # Разрешено: номер сессии, внутренний user_short, баланс:
+    # Разрешено: номер сессии, внутренний user_short.
     assert "Сессия #7" in h
     assert "A1B2C3D" in h
-    assert "150.50₽" in h
+    assert "150.50₽" not in h
     assert "скрыт" in h.lower()
 
 

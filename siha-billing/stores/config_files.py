@@ -35,11 +35,7 @@ EDITABLE = {
         "label": "Бизнес-настройки (business_settings.json)",
         "kind": "json",
         "restart": False,
-        "hint": "Бонусы, лимиты, комиссии, URL'ы. Подхватывается сразу "
-                "через Redis pub/sub — все процессы (sihaweb/sihabot/"
-                "sihaadmin/sihaworker@) перечитают значения без "
-                "рестарта. Должен быть валидным JSON. Пример структуры "
-                "— business_settings.json.example в корне репо.",
+        "hint": "Настройки локального профиля. Тарифы и бонусы хранятся отдельно в PostgreSQL.",
     },
     "routing.json": {
         "path": "core/routing.json",
@@ -328,24 +324,4 @@ async def save_file_and_invalidate(name, content):
                 "business_settings.invalidate_global fail: %s (файл записан, "
                 "процессы подхватят при рестарте)", e,
             )
-    # ⚠️ Правка конфиг-файла, влияющего на РЕНДЕР /sub (routing.json, cdn_templates.json,
-    # ru_direct.json, container.json + sub-флаги в business_settings), ОБЯЗАНА сбросить
-    # кэш подписок. Иначе при длинном SUB_CACHE_TTL_SEC (деф. 3600с) клиенты получают
-    # СТАРЫЙ конфиг до истечения TTL — до ЧАСА, и анти-ТСПУ правка (CDN-шаблон/роутинг/
-    # ru_direct) не долетает → «конфиг не работает». До длинного TTL (60с) это
-    # само-лечилось за минуту и было незаметно. МЯГКИЙ флаш (mark_all_stale → serve-stale,
-    # БЕЗ thundering herd и без простоя: держим last-good, устройства пересобираются по
-    # одному на рефреше): правка КОНФИГА, не статуса. Делаем на ЛЮБОЙ editable-файл —
-    # редкое админ-действие, дешевле перестраховаться, чем забыть новый sub-влияющий файл
-    # (landing/email не влияют на /sub, лишний soft-флаш безвреден). fail-soft: сбой
-    # флаша НЕ мешает сохранению (клиенты подхватят по TTL).
-    try:
-        from stores import sub_cache
-        result["sub_cache_staled"] = await sub_cache.mark_all_stale_response()
-    except Exception as e:
-        import logging
-        logging.getLogger("config_files").warning(
-            "mark_all_stale_response fail после save %s: %s "
-            "(файл записан; клиенты подхватят по истечении TTL)", name, e,
-        )
     return result

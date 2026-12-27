@@ -46,15 +46,15 @@ def test_admin_and_reload_reject_foreign_targets(tmp_path, monkeypatch, data):
     monkeypatch.setattr(bs, "PATH", path)
     monkeypatch.setattr(bs, "_settings", {})
     monkeypatch.setattr(bs, "_loaded", True)
-    previous = '{"MIN_TOPUP_AMOUNT": 17}'
+    previous = '{"SESSION_TTL_DAYS": 17}'
     config_files.save_file(path.name, previous)
     bs.reload()
     with pytest.raises(ValueError):
         config_files.save_file(path.name, json.dumps(data))
     assert path.read_text() == previous
-    path.write_text(json.dumps({**data, "MIN_TOPUP_AMOUNT": 99}))
+    path.write_text(json.dumps({**data, "SESSION_TTL_DAYS": 99}))
     bs.reload()
-    assert bs.get_int("MIN_TOPUP_AMOUNT", 0) == 17
+    assert bs.get_int("SESSION_TTL_DAYS", 0) == 17
 
 
 def test_startup_rejects_foreign_routing(tmp_path, monkeypatch):
@@ -82,7 +82,7 @@ def test_offline_process_boundary(expected_denials):
 def test_no_inherited_files_in_bundle():
     paths = {p.relative_to(check_package.BASE).as_posix() for p in check_package.package_paths()}
     assert {"scripts/001_imperia.sql", "scripts/002_subscriptions.sql",
-            "scripts/003_checkout.sql", "scripts/004_billing.sql", "scripts/005_devices.sql", "scripts/006_draws.sql", "scripts/007_admin_access.sql", "scripts/008_api.sql", "local.py", "core/imperia.py"} <= paths
+            "scripts/003_checkout.sql", "scripts/004_billing.sql", "scripts/005_devices.sql", "scripts/006_draws.sql", "scripts/007_admin_access.sql", "scripts/008_api.sql", "scripts/009_retire_billing.sql", "local.py", "core/imperia.py"} <= paths
     assert not any(p.startswith(("scripts/systemd/", "tests/", "scripts/ops/", ".env"))
                    or p.endswith(".md") for p in paths)
     with pytest.raises(ValueError):
@@ -147,9 +147,7 @@ async def test_web_and_worker_lifetimes_with_synthetic_data(monkeypatch):
     pool = AsyncMock()
     monkeypatch.setattr(db, "create_pool", AsyncMock(return_value=pool))
     monkeypatch.setattr(db, "get_pool", AsyncMock(return_value=pool))
-    for module in (web.bc, web.sub_settings, bs):
-        monkeypatch.setattr(module, "start_subscriber", lambda: None)
-    monkeypatch.setattr(web.site_content_store, "start_invalidation_listener", AsyncMock())
+    monkeypatch.setattr(bs, "start_subscriber", lambda: None)
     ctx = {}
     async with web.lifespan(web.app):
         await arq_worker.startup(ctx)

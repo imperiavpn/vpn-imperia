@@ -140,7 +140,7 @@ async def _recreate_forum_topic(bot: Bot, conn, thread: dict) -> int | None:
         header = ss.thread_header({
             "name": name, "username": profile.get("username"),
             "tg_user_id": thread["tg_user_id"],
-            "user_short": profile.get("user_short"), "balance": profile.get("balance"),
+            "user_short": profile.get("user_short"),
         })
     else:
         header = ss.web_intro_header(name)
@@ -270,7 +270,6 @@ async def _open_thread(bot: Bot, conn, message) -> dict | None:
     await _post_to_topic(bot, topic.message_thread_id, ss.thread_header({
         "name": name, "username": message.from_user.username, "tg_user_id": tg_id,
         "user_short": (profile or {}).get("user_short"),
-        "balance": (profile or {}).get("balance"),
     }))
     return thread
 
@@ -1001,7 +1000,7 @@ async def _on_accept(callback, session_id: int) -> None:
         profile = await _profile_for_thread(conn, thread) if thread else {}
         await _safe_call(bot.send_message, int(op["group_chat_id"]),
             ss.thread_header_operator(
-                {"user_short": profile.get("user_short"), "balance": profile.get("balance")},
+                {"user_short": profile.get("user_short")},
                 session_id=session_id),
             message_thread_id=topic.message_thread_id, parse_mode="HTML")
         if thread:                                           # реплей ТЕКУЩЕЙ сессии
@@ -1114,7 +1113,6 @@ async def main():
     # Прокси-нода из пула + сторож переключения (см. bot/tg_session.py).
     from bot import tg_session
     bot, _proxy = await tg_session.make_bot(token, label="бот поддержки")
-    tg_session.start_proxy_watch(bot, _proxy, label="бот поддержки")
     # Снять вебхук, если бот раньше работал через вебхук-сервис (напр. LivegramBot):
     # polling и webhook взаимоисключающи (getUpdates → 409 Conflict при активном
     # вебхуке). drop_pending_updates=False — НЕ терять сообщения клиентов, присланные

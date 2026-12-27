@@ -1,6 +1,5 @@
 """Versioned private account endpoints. Authenticated identity is never part of a business DTO."""
 from hashlib import sha256
-import secrets
 import time
 from typing import Annotated
 from uuid import UUID
@@ -13,7 +12,7 @@ from fastapi.routing import APIRoute
 from pydantic import Field, SecretStr
 from redis.exceptions import RedisError
 
-from core import admin_access, auth, config, ratelimit, redis_store
+from core import admin_access, auth, config, ratelimit
 from core.cabinet import Checkout, DeviceAction, Input, Invitation, Phone, Question, Renewal, Selection
 from core.utils import real_ip
 from stores import cabinet
@@ -87,13 +86,9 @@ class Telegram(Input):
 
 
 async def issue_session(uid: int):
-    # The opaque nonce can be invalidated without invalidating the user's other devices.
-    nonce = "v1-" + secrets.token_hex(32)
-    ttl = min(config.SESSION_TTL_DAYS * 86400, 86400)
-    await redis_store.setex("entry:tg:" + nonce, str(uid), ttl)
     response = JSONResponse({"status": "ok"})
-    response.set_cookie(config.SESSION_COOKIE_NAME, await auth.create_session_cookie(uid, nonce),
-                        secure=True, httponly=True, samesite="lax", max_age=ttl, path="/")
+    response.set_cookie(config.SESSION_COOKIE_NAME, await auth.create_session_cookie(uid),
+                        secure=True, httponly=True, samesite="lax", max_age=auth.session_ttl(), path="/")
     return response
 
 
@@ -137,9 +132,7 @@ async def telegram(data: Telegram, request: Request):
 
 @router.post("/auth/logout")
 async def logout(request: Request):
-    data = await auth.peek_session_data(request)
-    if data and data.get("et", "").startswith("v1-"):
-        await redis_store.delete("entry:tg:" + data["et"])
+    await auth.revoke_session(request.cookies.get(config.SESSION_COOKIE_NAME, ""))
     response = JSONResponse({"status": "ok"})
     response.delete_cookie(config.SESSION_COOKIE_NAME, path="/")
     return response

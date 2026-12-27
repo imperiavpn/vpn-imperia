@@ -13,7 +13,6 @@ import re
 
 import api.web as w
 from core import brand
-from stores import edge_proxy
 
 
 def test_all_assets_present_in_repo():
@@ -28,13 +27,6 @@ def test_asset_whitelist_blocks_unknown_and_traversal():
         assert brand.asset_path(bad) is None
     # Неизвестное имя → URL без версии (fail-soft, страница не падает).
     assert brand.asset_url("nope.png") == "/api/brand/nope.png"
-
-
-def test_brand_urls_reachable_via_edge_lk_domains():
-    # serve_lk edge-домены проксируют только /auth/, /cabinet, /api/ — ассеты
-    # обязаны жить под одним из них, иначе на edge лого/фавикон пропадут.
-    assert any(brand.URL_PREFIX.startswith(p) for p in edge_proxy._LK_LOCATIONS)
-    assert brand.asset_url("favicon-32.png").startswith("/api/brand/favicon-32.png?v=")
 
 
 def test_cache_headers_immutable_only_for_current_version():
@@ -190,9 +182,6 @@ def test_pages_use_brand():
     assert "/api/brand/favicon-32.png?v=" in page
     assert "@keyframes siha-brandSec" in page
     assert "/logo.png?v=3" not in page and "sihaGlow" not in page
-    assert "/api/brand/favicon-32.png?v=" in w._TGAPP_LOADER_HTML
-    assert "__FAVICON_LINKS__" not in w._TGAPP_LOADER_HTML
-
 
 def test_brand_routes():
     ok = w._brand_file_response("logo-sec.webp")
@@ -200,10 +189,6 @@ def test_brand_routes():
     assert w._brand_file_response("../core/config.py").status_code == 404
     ico = asyncio.run(w.favicon_ico())
     assert ico.status_code == 200 and ico.media_type == "image/x-icon"
-    logo = asyncio.run(w.site_logo())
-    assert logo.status_code == 200 and str(logo.path).endswith("logo-256.png")
-    svg = asyncio.run(w.favicon_svg())
-    assert svg.status_code == 200 and svg.media_type == "image/svg+xml"
 
 
 def test_landing_phone_mock_brand_and_servers():
@@ -245,22 +230,6 @@ def test_phone_logo_starts_half_period_later():
     from stores import landing_store
     hero = w._landing_sections_html(landing_store.load(), [], [], "https://t.me/bot")
     assert "--sb-dl:16s" in hero
-
-
-def test_tgapp_loader_logo_centered_with_text():
-    # Лоадер Mini App: тот же анимированный лого, что в шапке, над «Открываем личный
-    # кабинет…»; лого+текст — один блок, его центр (верх лого … низ текста) по центру экрана.
-    html = w._TGAPP_LOADER_HTML
-    assert "__LOGO_STYLE__" not in html and "__LOADER_LOGO__" not in html
-    assert w._LOGO_STYLE in html                                    # стиль лого подключён
-    logo = brand.loader_logo_html()
-    assert logo == brand.logo_html(72, stretch=brand.HEADER_STRETCH, delay=0.2)
-    assert ";--sb-dl:0.2s" in logo and 'class="siha-brand"' in logo
-    block = ('<div style="display:flex;flex-direction:column;align-items:center;'
-             'justify-content:center;gap:16px;min-height:100vh;min-height:100dvh;')
-    assert block in html
-    i = html.index(block)
-    assert html.index(logo, i) < html.index("Открываем личный кабинет…", i)   # лого НАД текстом
 
 
 def test_header_logo_is_single_source():

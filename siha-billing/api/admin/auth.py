@@ -12,7 +12,7 @@ from pathlib import Path
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from core import imperia
+from core import imperia, metrics, ratelimit
 from core.admin_access import READ_ONLY
 from stores import admin_access
 
@@ -33,8 +33,6 @@ from api.admin._common import (
     _verify_2fa_code,
     log,
     mail,
-    metrics,
-    ratelimit,
     security_utils,
 )
 

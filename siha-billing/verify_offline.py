@@ -23,7 +23,8 @@ def main():
         [*python, "check_package.py"],
         [*python, "tests/check_node_deploy.py"],
         [*python, "local.py", "simulate"],
-        [*python, "-m", "pytest", "-p", "pytest_asyncio.plugin", "tests", "-q", "--tb=short", "-ra"],
+        [*python, "-m", "pytest", "-p", "pytest_asyncio.plugin", "-o", "asyncio_default_fixture_loop_scope=function",
+         "tests", "-q", "--tb=short", "-ra"],
     ]:
         subprocess.run(args, cwd=BASE, env=env, check=True)
     env["NODE_PATH"] = str(BASE.parent / ".venv/browser/node_modules")

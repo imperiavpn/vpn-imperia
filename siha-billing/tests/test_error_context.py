@@ -8,27 +8,6 @@
 from __future__ import annotations
 
 from core import error_log
-from panel import xray_api
-
-SRV = {"id": 7, "name": "Amsterdam-VDSina-1-Zona-1", "host": "1.2.3.4"}
-ERR = ("flow-sync-failed: flow sync: HTTP 200 'Something went wrong "
-       "(json: cannot unmarshal string into Go struct field .allowedIPs of type []string)'")
-
-
-def test_sync_err_context_captures_who_and_full_response():
-    ctx = xray_api._sync_err_context(SRV, "dev-abc", (3, 2, 5), ERR)
-    assert ctx["email"] == "dev-abc"
-    assert ctx["server_id"] == 7
-    assert ctx["server_host"] == "1.2.3.4"
-    assert ctx["panel_version"] == "3.2.5"
-    assert ctx["panel_response"] == ERR          # полный ответ панели — для диагностики
-
-
-def test_sync_err_context_version_unknown():
-    ctx = xray_api._sync_err_context(SRV, "e", None, "boom")
-    assert ctx["panel_version"] == "unknown"
-
-
 def test_sanitize_context_drops_none_and_caps_values():
     raw = {"email": "e", "empty": None, "big": "x" * 5000}
     out = error_log._sanitize_context(raw)

@@ -60,7 +60,7 @@ def test_thread_header_full():
     assert "@ivan" in h
     assert "tg:<code>42</code>" in h
     assert "#A1B2C3D" in h
-    assert "150.50₽" in h
+    assert "150.50₽" not in h
 
 
 def test_thread_header_minimal_no_balance_line():
@@ -146,7 +146,7 @@ def test_web_intro_header_full():
                             {"user_short": "A1B2C3D", "balance": 99.0})
     assert "Иван" in h and "веб-чат" in h
     assert "@ivan" in h  # контакт-строка (владельцу видно)
-    assert "#A1B2C3D" in h and "99.00₽" in h
+    assert "#A1B2C3D" in h and "99.00₽" not in h
 
 
 def test_web_intro_header_escapes():

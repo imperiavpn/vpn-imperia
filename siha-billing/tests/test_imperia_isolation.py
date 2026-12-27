@@ -11,7 +11,6 @@ import subprocess
 from decimal import Decimal
 from email import policy
 from email.parser import BytesParser
-from unittest.mock import AsyncMock, MagicMock
 
 import aiosmtplib
 import asyncssh
@@ -23,12 +22,10 @@ from qrcode import base, util
 
 import check_package
 from api import web
-from api.admin import dashboard, users
+from core.draw_export import Batch, export_pair
 from bot import bot, support_bot
 from core import imperia, offline
 from core.simulation import Simulator, local_link, preview_profile
-from panel import xray_json
-from stores import notifications
 from stores.checkout import Checkout
 from workers import arq_worker
 
@@ -108,38 +105,20 @@ async def test_receipt_mime_and_bot_buttons(monkeypatch):
     buttons = bot._pay_kb(order.url, 100).model_dump(exclude_none=True)
     assert buttons["inline_keyboard"][0][0]["url"] == imperia.SITE + "/#payment-local-1"
     assert sim.messages[0][2]["inline_keyboard"][-1][0]["url"] == local_link("support")
-    activation = notifications.pending_activation_keyboard("sample", local_link("support"))
-    check_artifact(json.dumps([buttons, activation, sim.messages, support_bot._support_open_kb()]))
+    check_artifact(json.dumps([buttons, sim.messages, support_bot._support_open_kb()]))
 
 
-@pytest.mark.asyncio
-async def test_csv_exports(monkeypatch):
-    req = MagicMock()
-    for module in (users, dashboard):
-        monkeypatch.setattr(module, "_is_authed", lambda request: True)
-    row = dict(user_id=1, email="user1@imperia.invalid", balance_main=100, balance_bonus=0,
-               balance=100, topup_total=100, topup_count=1, topup_streak=1,
-               device_count=0, created="2030-01-01")
-    telemetry = dict(ts=row["created"], sub_id="sample", ip=imperia.HOST,
-                     url=local_link("cabinet"))
-    monkeypatch.setattr(users.users_store, "export_users", AsyncMock(return_value=[row]))
-    monkeypatch.setattr(dashboard.telemetry_store, "export_rows", AsyncMock(return_value=[telemetry]))
-    for export, expected in ((users.api_users_export, row["email"]),
-                             (dashboard.api_telemetry_export, telemetry["url"])):
-        response = await export(req)
-        text = response.body.decode("utf-8-sig")
-        header, data = list(csv.reader(io.StringIO(text), delimiter=";"))
-        assert len(data) == len(header) and expected in data
-        assert "filename=vpn_imperia_" in response.headers["content-disposition"]
-        check_artifact(text)
+def test_csv_exports():
+    raw, _ = export_pair((Batch(42, 2, "+00000000001"),))
+    text = raw.decode("utf-8-sig")
+    assert list(csv.reader(io.StringIO(text), delimiter=";")) == [["1", "+00000000001"], ["2", "+00000000001"]]
+    check_artifact(text)
 
 
 def test_xray_artifacts():
-    one = preview_profile(Simulator().adapters())
-    uri = "vless://00000000-0000-0000-0000-000000000000@127.0.0.1:9?type=tcp&security=none"
-    for profile in [one, xray_json.build_profile(imperia.SERVICE, [uri], "generic")]:
-        assert profile and profile["dns"]["servers"] == [imperia.HOST]
-        check_artifact(json.dumps(profile))
+    profile = preview_profile(Simulator().adapters())
+    assert profile["dns"]["servers"] == [imperia.HOST]
+    check_artifact(json.dumps(profile))
 
 
 @pytest.mark.asyncio
@@ -179,7 +158,7 @@ async def test_interception_controls(expected_denials):
 
 @pytest.mark.asyncio
 async def test_simulation_never_enables_public_side_effects():
-    assert not web.config.HAPP_CRYPTO_API_URL
+    assert not hasattr(web.config, "HAPP_CRYPTO_API_URL")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
                                  base_url=imperia.SITE) as client:
         for path in ("/sub/sample", "/geo/geoip.dat", "/connect/sample"):

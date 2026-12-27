@@ -21,14 +21,14 @@ inbox query.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 
 def _naive_utc_now() -> datetime:
     """Naive UTC-время для колонок notifications.*.expires_at (TIMESTAMP,
     без TZ — asyncpg отвергает aware datetime в такой колонке с ошибкой
     «can't subtract offset-naive and offset-aware datetimes»)."""
-    return datetime.utcnow()
+    return datetime.now(UTC).replace(tzinfo=None)
 from typing import Any
 
 log = logging.getLogger(__name__)
@@ -385,29 +385,4 @@ async def notify_nudge_inapp(conn, user_id: int, kind: str,
         # Naive UTC — колонка notifications.expires_at объявлена TIMESTAMP
         # (не TIMESTAMPTZ), asyncpg отвергает aware datetime в такой колонке.
         expires_at=_naive_utc_now() + timedelta(days=14),
-    )
-
-
-async def notify_balance_low_inapp(conn, user_id: int, days_left: int,
-                                    balance: float) -> int | None:
-    """Кросс-функция с П.2: параллельно с TG/email push (notifications.
-    notify_balance_low) заводим personal-уведомление в ЛК с dedup_key
-    вида 'balance_low_1d' — юзер увидит колокольчик даже если TG отключен
-    и промо-email заблокированы флагом ENABLE_PROMO_EMAILS.
-
-    Text короткий (в ЛК полный кабинет и так виден); повторный вызов в
-    тот же день noop через dedup_key.
-    """
-    kinds = {7: "🕐 До конца подписки 7 дней",
-             3: "⚠️ До конца подписки 3 дня",
-             1: "🚨 Подписка закончится завтра",
-             0: "❌ Подписка остановлена"}
-    title = kinds.get(days_left)
-    if not title:
-        return None
-    body = (f"Остаток: {balance:.2f}₽. "
-            f"Пополните баланс через кнопку «Пополнить» выше.")
-    return await create_personal(
-        conn, user_id, title=title, body=body,
-        dedup_key=title,  # заголовок сам служит ключом дедупа
     )

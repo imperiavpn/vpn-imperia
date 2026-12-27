@@ -72,8 +72,7 @@ def test_denial_never_contains_access(title):
 
 @pytest.mark.asyncio
 async def test_http_does_not_fall_back_to_legacy_or_trust_debug_headers(monkeypatch):
-    legacy = AsyncMock()
-    monkeypatch.setattr(web, "_get_subscription_impl", legacy)
+    assert not hasattr(web, "_get_subscription_impl")
     pool = MagicMock()
     monkeypatch.setattr(web.app.state, "db", pool, raising=False)
     fetch = AsyncMock(side_effect=[(placeholder(UNSUPPORTED), 12), (placeholder(FULL), 24),
@@ -97,7 +96,6 @@ async def test_http_does_not_fall_back_to_legacy_or_trust_debug_headers(monkeypa
         for status in (404, 503, 503):
             res = await client.get(path)
             assert res.status_code == status and res.json() == []
-    legacy.assert_not_awaited()
 
 
 @pytest.mark.asyncio

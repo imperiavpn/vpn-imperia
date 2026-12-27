@@ -73,7 +73,7 @@ def safe_tg_text(raw, limit: int = _MSG_MAX) -> str:
 
 def thread_header(profile: dict) -> str:
     """HTML-шапка первого поста в топике (кто написал). profile — dict с любыми из
-    ключей name/username/tg_user_id/user_short/balance. Строим только из
+    ключей name/username/tg_user_id/user_short. Строим только из
     присутствующих. Чистая (тест=бой)."""
     p = profile or {}
     nm = display_name(p.get("name"), p.get("username"),
@@ -88,11 +88,6 @@ def thread_header(profile: dict) -> str:
         meta.append(f"#{_html.escape(str(p['user_short']))}")
     if meta:
         lines.append(" · ".join(meta))
-    if p.get("balance") is not None:
-        try:
-            lines.append(f"Баланс: <b>{float(p['balance']):.2f}₽</b>")
-        except (TypeError, ValueError):
-            pass
     return "\n".join(lines)
 
 
@@ -119,7 +114,7 @@ def clean_web_intro(name, contact) -> tuple[bool, str, str, str]:
 
 def web_intro_header(name: str, contact: str = "", profile: dict | None = None) -> str:
     """HTML-шапка первого поста веб-треда в форуме владельца. Показывает имя,
-    контакт и (если залогинен) профиль+баланс + бейдж «веб-чат». ВЛАДЕЛЕЦ видит
+    контакт и (если залогинен) профиль + бейдж «веб-чат». ВЛАДЕЛЕЦ видит
     всё — редакция контактов для операторов делается отдельно в Ф3. Чистая."""
     p = profile or {}
     nm = name or display_name(p.get("name"), p.get("username"),
@@ -134,11 +129,6 @@ def web_intro_header(name: str, contact: str = "", profile: dict | None = None) 
         meta.append(f"@{_html.escape(str(p['username']))}")
     if meta:
         lines.append(" · ".join(meta))
-    if p.get("balance") is not None:
-        try:
-            lines.append(f"Баланс: <b>{float(p['balance']):.2f}₽</b>")
-        except (TypeError, ValueError):
-            pass
     return "\n".join(lines)
 
 
@@ -386,7 +376,7 @@ def session_topic_title(session_id: int) -> str:
 def thread_header_operator(profile: dict | None, session_id: int | None = None) -> str:
     """РЕДАКТИРОВАННАЯ шапка для группы оператора. Приватность (жёсткое требование):
     БЕЗ имени / @username / tg_id / почты — по ним оператор мог бы связаться с
-    клиентом в обход (увод/продажа данных). Показываем только номер сессии, баланс
+    клиентом в обход (увод/продажа данных). Показываем только номер сессии
     и внутренний НЕ-контактный `user_short`. Полная шапка (с контактами) — только в
     форуме владельца (`web_intro_header`/`thread_header`). Чистая (тест=бой)."""
     p = profile or {}
@@ -395,11 +385,6 @@ def thread_header_operator(profile: dict | None, session_id: int | None = None) 
         lines.append(f"🎫 <b>Сессия #{int(session_id)}</b>")
     if p.get("user_short"):
         lines.append(f"Клиент <code>#{_html.escape(str(p['user_short']))}</code>")
-    if p.get("balance") is not None:
-        try:
-            lines.append(f"Баланс: <b>{float(p['balance']):.2f}₽</b>")
-        except (TypeError, ValueError):
-            pass
     lines.append("<i>Контактные данные клиента скрыты</i>")
     return "\n".join(lines)
 
@@ -477,9 +462,7 @@ async def profile_by_tg(conn, tg_user_id: int) -> dict | None:
     """Профиль платформенного юзера по Telegram ID — для шапки + привязки user_id.
     None = незарегистрированный (пишет боту, но в users его нет — это ок)."""
     r = await conn.fetchrow(
-        """SELECT user_id, user_short, username,
-                  (COALESCE(balance_main, 0) + COALESCE(balance_bonus, 0))::float8
-                      AS balance
+        """SELECT user_id, user_short, username
              FROM users WHERE tg_id = $1""",
         int(tg_user_id),
     )
@@ -488,11 +471,9 @@ async def profile_by_tg(conn, tg_user_id: int) -> dict | None:
 
 async def profile_by_user_id(conn, user_id: int) -> dict | None:
     """Профиль платформенного юзера по user_id — для редакт-шапки оператора
-    (user_short + баланс), когда клиент пришёл из веба и tg_id неизвестен."""
+    (user_short), когда клиент пришёл из веба и tg_id неизвестен."""
     r = await conn.fetchrow(
-        """SELECT user_short, username,
-                  (COALESCE(balance_main, 0) + COALESCE(balance_bonus, 0))::float8
-                      AS balance
+        """SELECT user_short, username
              FROM users WHERE user_id = $1""",
         int(user_id),
     )

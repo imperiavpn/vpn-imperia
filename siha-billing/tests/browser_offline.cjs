@@ -63,6 +63,14 @@ async function check(browser, { url, html, csp }) {
       }
       return route.fulfill({json:{code:"WINTER",tickets:3,phone}});
     }
+    if (target.pathname === "/admin/api/config/files")
+      return route.fulfill({json:{status:"ok",files:[{name:"business_settings.json"}]}});
+    if (target.pathname === "/admin/api/config/file")
+      return route.fulfill({json:{status:"ok",content:"{}"}});
+    if (target.pathname === "/admin/api/config/file/save") {
+      assert.deepEqual(req.postDataJSON(), {name:"business_settings.json",content:'{"SESSION_TTL_DAYS":1}'});
+      return route.fulfill({json:{status:"ok"}});
+    }
     if (target.pathname === "/admin/api/config/tariff-tickets") {
       if (req.method() === "POST") tariffTickets = req.postDataJSON().base_tickets;
       return route.fulfill({json:{items:[{id:"1",name:"Тест",duration_days:3,is_active:true,base_tickets:tariffTickets}]}});
@@ -137,11 +145,9 @@ async function check(browser, { url, html, csp }) {
     ]);
   }
   if (new URL(url).pathname === "/") {
-    await page.evaluate(() => {
-      openAuth("login");
-      document.querySelector("#atab-reg").click();
-      closeAuth();
-    });
+    await page.evaluate(() => openAuth("login"));
+    await page.locator("#login-preview button").click();
+    assert.equal(await page.locator("#login-preview").isVisible(), false);
   }
   if (new URL(url).pathname === "/draw") {
     page.setDefaultTimeout(4000);
@@ -160,6 +166,12 @@ async function check(browser, { url, html, csp }) {
     assert.equal(await page.locator('[href="/admin/access"]').count(),0);
   } else if (new URL(url).pathname === "/admin") {
     page.setDefaultTimeout(4000);
+    await page.locator("#tab-files").click();
+    const editor = page.locator("#file-editor");
+    await page.waitForFunction(() => document.querySelector("#file-editor textarea").value === "{}");
+    await editor.locator("textarea").fill('{"SESSION_TTL_DAYS":1}');
+    await editor.getByRole("button").click();
+    await editor.getByText("Сохранено.", {exact:true}).waitFor();
     await page.locator("#tab-sub-settings").click();
     const settingsForm = page.locator("#device-policy");
     await settingsForm.locator("[name=ttl_hours]").fill("48");
