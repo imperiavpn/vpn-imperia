@@ -158,7 +158,8 @@ async def test_admin_billing_access_and_validation(monkeypatch):
             assert (await client.get(path + endpoint)).status_code == 401
         for endpoint in ("billing", "promos"):
             assert (await client.post(path + endpoint, json={})).status_code == 401
-        monkeypatch.setattr(admin, "_is_authed", lambda _: True)
+        from api.admin import _common
+        client.cookies.set(_common.COOKIE_NAME, _common._session_token("127.0.0.1"))
         assert (await client.get(path + "billing")).json()["rules"] == asdict(Rules())
         assert (await client.get(path + "payments")).json() == {"items": []}
         assert (await client.post(path + "billing", headers={"Origin": "https://other.invalid"},

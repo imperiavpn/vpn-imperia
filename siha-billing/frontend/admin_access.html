@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Доступы · VPN Imperia</title>
+<link rel="stylesheet" href="/admin/static/admin_access.css">
+</head><body>
+<main>
+<header><strong>VPN IMPERIA</strong><span>Администрирование</span></header>
+<nav><a href="/admin">← Админка</a><a href="/admin/logout">Выйти</a></nav>
+<h1>Доступ по Telegram ID</h1>
+<p>Полный доступ позволяет менять настройки и управлять администраторами. В режиме просмотра доступны только сводки и списки без телефонов.</p>
+<form>
+  <label>Telegram ID
+    <input required name="telegram_id" inputmode="numeric" pattern="[1-9][0-9]{0,15}" maxlength="16" autocomplete="off" placeholder="Числовой ID пользователя">
+  </label>
+  <label>Роль
+    <select name="role"><option value="read_only">Только чтение</option><option value="full">Полный доступ</option></select>
+  </label>
+  <button class="primary" disabled>Выдать доступ</button>
+</form>
+<output role="status"></output>
+<section>
+  <h2>Администраторы</h2>
+  <div id="members"></div>
+</section>
+<script>
+const form = document.querySelector('form');
+const statusLine = document.querySelector('output');
+const members = document.querySelector('#members');
+const label = role => role === 'full' ? 'Полный доступ' : 'Только чтение';
+let busy = false;
+async function request(body) {
+  const options = {cache:'no-store'};
+  if (body) Object.assign(options, {method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(body)});
+  const res = await fetch('/admin/api/access', options);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.msg || 'Доступ изменился. Откройте Mini App заново.');
+  return data;
+}
+async function load() {
+  const {items, self} = await request();
+  members.textContent = items.length ? '' : 'Доступ по Telegram ID пока никому не выдан.';
+  for (const {telegram_id:id, role} of items) {
+    const row = document.createElement('article');
+    const info = document.createElement('div');
+    info.textContent = id + (self === id ? ' · Вы' : '');
+    const current = document.createElement('small');
+    current.textContent = label(role);
+    info.append(current);
+    row.append(info);
+    if (self !== id) {
+      for (const next of [role === 'full' ? 'read_only' : 'full', null]) {
+        const button = document.createElement('button');
+        button.textContent = next ? label(next) : 'Отозвать';
+        if (!next) button.className = 'danger';
+        button.addEventListener('click', () => change(id, role, next));
+        row.append(button);
+      }
+    }
+    members.append(row);
+  }
+  form.querySelector('button').disabled = false;
+}
+async function change(id, previous, role) {
+  if (busy) return;
+  const text = role ? 'Назначить «' + label(role) + '» для ' + id : 'Отозвать доступ у ' + id;
+  if (!confirm(text + '?')) return;
+  busy = true;
+  statusLine.textContent = 'Сохраняем…';
+  try {
+    await request({telegram_id:id, old_role:previous, role});
+    form.reset();
+    statusLine.textContent = role ? 'Роль сохранена. Для повышения прав нужен новый вход.' : 'Доступ отозван.';
+    await load();
+  } catch (e) {
+    statusLine.textContent = e.message;
+    await load().catch(() => { members.replaceChildren(); form.querySelector('button').disabled = true; });
+  } finally {busy = false;}
+}
+form.addEventListener('submit', event => {
+  event.preventDefault();
+  change(form.elements.telegram_id.value, null, form.elements.role.value);
+});
+load().catch(e => {statusLine.textContent = e.message;});
+</script>
+</main>
+</body></html>

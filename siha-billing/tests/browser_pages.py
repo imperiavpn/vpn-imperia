@@ -13,7 +13,7 @@ from core import imperia, offline
 offline.install(isolated=True)
 import httpx
 from api import admin_app, web
-from api.admin import auth as admin_auth
+from core.admin_access import FULL, READ_ONLY, Principal
 from check_package import check_text
 
 
@@ -26,12 +26,17 @@ async def render():
     for app, origin, path in [(web.app, imperia.SITE, "/"),
                               (web.app, imperia.SITE, "/draw"),
                               (admin_app.app, admin, "/admin/login"),
+                              (admin_app.app, admin, "/admin/mini"),
+                              (admin_app.app, admin, "/admin/access"),
+                              (admin_app.app, admin, "/admin?viewer"),
                               (admin_app.app, admin, "/admin")]:
+        actor = Principal(123, READ_ONLY if path == "/admin?viewer" else FULL)
+        if path == "/admin/login":
+            actor = None
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                      base_url=origin) as client:
             with patch.object(web.auth, "read_session", AsyncMock(return_value=1 if path == "/draw" else None)), \
-                    patch.object(admin_auth, "_is_authed", return_value=path == "/admin"), \
-                    patch.object(admin_auth, "_admin_pwd_hash", "fixture"), \
+                    patch.object(admin_app, "principal", AsyncMock(return_value=actor)), \
                     patch.object(web.subscriptions, "catalogue", AsyncMock(return_value=[])):
                 response = await client.get(path)
             response.raise_for_status()

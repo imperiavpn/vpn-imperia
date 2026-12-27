@@ -6,7 +6,6 @@ import httpx
 import pytest
 
 from api import admin_app, web
-from api.admin import dashboard
 from core import imperia
 from core.device_access import (
     BLOCKED, FULL, REMOVED, TOKEN, UNSUPPORTED, Policy, client_spec, hwid_hash, placeholder, sign_link,
@@ -129,7 +128,8 @@ async def test_admin_requires_auth_and_checks_hours(monkeypatch):
         assert (await client.get(path)).status_code == 401
         assert (await client.post(path, json=payload)).status_code == 401
         read.assert_not_awaited()
-        monkeypatch.setattr(dashboard, "_is_authed", lambda _: True)
+        from api.admin import _common
+        client.cookies.set(_common.COOKIE_NAME, _common._session_token("127.0.0.1"))
         assert (await client.get(path)).json() == {"ttl_hours": 24, "update_hours": 24}
         for bad in ([], {}, dict(payload, force=500), dict(payload, ttl_hours=73),
                     dict(payload, update_hours=False)):

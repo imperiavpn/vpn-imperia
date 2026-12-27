@@ -131,7 +131,6 @@ async def test_profile_signed_session_only_and_csrf(monkeypatch):
 @pytest.mark.asyncio
 async def test_admin_session_and_support(monkeypatch):
     from api import admin_app
-    from api.admin import billing as admin
 
     pool = MagicMock()
     conn = pool.acquire.return_value.__aenter__.return_value
@@ -147,7 +146,8 @@ async def test_admin_session_and_support(monkeypatch):
         for path in paths:
             assert (await client.post(path, json={})).status_code == 401
         assert (await client.get("tariff-tickets")).status_code == 401
-        monkeypatch.setattr(admin, "_is_authed", lambda _: True)
+        from api.admin import _common
+        client.cookies.set(_common.COOKIE_NAME, _common._session_token("127.0.0.1"))
         for path in paths:
             assert (await client.post(path, json={}, headers={"Origin": "https://other.invalid"})).status_code == 403
             assert (await client.post(path, json={})).status_code == 422

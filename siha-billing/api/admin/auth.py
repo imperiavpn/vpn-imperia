@@ -7,8 +7,14 @@
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+
+from core import imperia
+from core.admin_access import READ_ONLY
+from stores import admin_access
 
 from api.admin._common import (
     ADMIN_2FA_TTL_SECONDS,
@@ -42,6 +48,9 @@ async def admin_home(request: Request):
         return HTMLResponse(NO_PASSWORD_HTML, status_code=500)
     if not _is_authed(request):
         return RedirectResponse(url="/admin/login", status_code=302)
+    if request.state.admin.role == READ_ONLY:
+        page = Path(__file__).resolve().parents[2] / "frontend/admin_reader.html"
+        return HTMLResponse(page.read_text(encoding="utf-8"))
     return HTMLResponse(DASHBOARD_HTML)
 
 @router.get("/login", response_class=HTMLResponse)
@@ -113,7 +122,8 @@ async def admin_login(request: Request):
     metrics.login_attempts_total.labels(source="admin", result="ok").inc()
     resp = JSONResponse({"status": "ok"})
     resp.set_cookie(COOKIE_NAME, _session_token(ip),
-                    httponly=True, samesite="strict", path="/admin", max_age=60 * 60 * 24 * 14)
+                    httponly=True, samesite="strict", path="/admin", max_age=8 * 3600,
+                    secure=request.url.scheme == "https" or request.url.hostname != imperia.HOST)
     return resp
 
 @router.get("/verify-code", response_class=HTMLResponse)
@@ -163,12 +173,16 @@ async def admin_verify_code(request: Request):
     await ratelimit.reward("admin_login", ip)
     resp = JSONResponse({"status": "ok"})
     resp.set_cookie(COOKIE_NAME, _session_token(ip),
-                    httponly=True, samesite="strict", path="/admin", max_age=60 * 60 * 24 * 14)
+                    httponly=True, samesite="strict", path="/admin", max_age=8 * 3600,
+                    secure=request.url.scheme == "https" or request.url.hostname != imperia.HOST)
     resp.delete_cookie(PENDING_COOKIE_NAME, path="/admin")
     return resp
 
 @router.get("/logout")
-async def admin_logout():
+async def admin_logout(request: Request):
+    token = request.cookies.get(COOKIE_NAME, "")
+    if token.startswith("tg."):
+        await admin_access.logout(request.app.state.db, token)
     resp = RedirectResponse(url="/admin/login", status_code=302)
     resp.delete_cookie(COOKIE_NAME, path="/admin")
     resp.delete_cookie(PENDING_COOKIE_NAME, path="/admin")

@@ -109,7 +109,6 @@ def test_strict_trial_settings(values):
 @pytest.mark.asyncio
 async def test_trial_admin_access_validation_and_roundtrip(monkeypatch):
     from api import admin_app
-    from api.admin import dashboard
     from stores import subscriptions
 
     settings = TrialSettings(True, 7, 1205, 1)
@@ -126,7 +125,8 @@ async def test_trial_admin_access_validation_and_roundtrip(monkeypatch):
         assert (await client.get(path)).status_code == 401
         assert (await client.post(path, json=payload)).status_code == 401
         read.assert_not_awaited()
-        monkeypatch.setattr(dashboard, "_is_authed", lambda _: True)
+        from api.admin import _common
+        client.cookies.set(_common.COOKIE_NAME, _common._session_token("127.0.0.1"))
         assert (await client.post(path, json=payload,
                                   headers={"Origin": "https://other.invalid"})).status_code == 403
         for bad in ([], {}, {"enabled": False}, dict(payload, duration_days=0),

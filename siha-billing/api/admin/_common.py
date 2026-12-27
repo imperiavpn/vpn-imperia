@@ -37,6 +37,9 @@ from decimal import Decimal
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from itsdangerous import BadData, URLSafeTimedSerializer
+
+from core.admin_access import Principal
 
 from core import audit_log
 
@@ -95,7 +98,9 @@ log = logging.getLogger("admin")
 # задан и достаточной длины. Никаких fallback'ов на BOT_TOKEN: компрометация
 # одного секрета не должна валить аутентификацию админки.
 _SECRET = config.ADMIN_SECRET.encode()
-COOKIE_NAME = "siha_admin"
+_owner_signer = URLSafeTimedSerializer(_SECRET, salt="imperia-owner-v1",
+                                       signer_kwargs={"digest_method": hashlib.sha256})
+COOKIE_NAME = "imperia_admin"
 PENDING_COOKIE_NAME = "siha_admin_pending_2fa"
 
 # Sprint 2.C.1: bcrypt-хеш ADMIN_PASSWORD. Приоритет:
@@ -131,22 +136,21 @@ _real_ip = utils.real_ip
 
 
 def _session_token(ip: str) -> str:
-    """Токен сессии включает IP клиента — при его смене кука инвалидируется
-    и нужен повторный логин. v2 в названии — чтобы старые куки v1
-    автоматически перестали работать после обновления."""
-    payload = f"siha-admin-session-v2:{ip}".encode()
-    return hmac.new(_SECRET, payload, hashlib.sha256).hexdigest()
+    return _owner_signer.dumps(ip)
+
+
+def password_session(request: Request) -> bool:
+    token = request.cookies.get(COOKIE_NAME, "")
+    if not token or not _admin_pwd_hash:
+        return False
+    try:
+        return _owner_signer.loads(token, max_age=8 * 3600) == _real_ip(request)
+    except BadData:
+        return False
 
 
 def _is_authed(request: Request) -> bool:
-    # Sprint 2.C.1: проверяем _admin_pwd_hash (заполнен из либо ADMIN_PASSWORD_HASH,
-    # либо ADMIN_PASSWORD plaintext). ADMIN_PASSWORD сам по себе может быть пуст
-    # если юзер задал только HASH — это нормально.
-    if not _admin_pwd_hash:
-        return False
-    token = request.cookies.get(COOKIE_NAME, "")
-    expected = _session_token(_real_ip(request))
-    return bool(token) and hmac.compare_digest(token, expected)
+    return isinstance(getattr(request.state, "admin", None), Principal)
 
 
 def verify_admin_password(plaintext: str) -> bool:

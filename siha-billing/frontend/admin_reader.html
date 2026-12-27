@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Только чтение · VPN Imperia</title>
+<link rel="stylesheet" href="/admin/static/admin_access.css">
+</head><body>
+<main>
+<header><strong>VPN IMPERIA</strong><span>Администрирование</span></header>
+<nav><strong>Только чтение</strong><a href="/admin/logout">Выйти</a></nav>
+<h1>Обзор сервиса</h1>
+<p>Настройки, начисления и последние оплаты. Для обновления данных перезагрузите страницу.</p>
+<output role="status">Загрузка…</output>
+<div id="summary"></div>
+<script>
+const statusLine = document.querySelector('output');
+const summary = document.querySelector('#summary');
+const rub = value => (Number(value) / 100).toLocaleString('ru-RU', {style:'currency',currency:'RUB'});
+function section(title, rows) {
+  const block = document.createElement('section');
+  const heading = document.createElement('h2');
+  heading.textContent = title;
+  block.append(heading);
+  for (const [name, detail] of rows.length ? rows : [['Пока нет данных', '']]) {
+    const row = document.createElement('article');
+    const text = document.createElement('div');
+    text.textContent = name;
+    const hint = document.createElement('small');
+    hint.textContent = detail;
+    text.append(hint);
+    row.append(text);
+    block.append(row);
+  }
+  summary.append(block);
+}
+async function overview() {
+  const [{trial}, device, plans, billing, payments] = await Promise.all(
+    ['trial','device-policy','tariff-tickets','billing','payments'].map(async path => {
+      const response = await fetch('/admin/api/config/' + path, {cache:'no-store'});
+      if (!response.ok) throw new Error('Проверьте доступ и откройте Mini App заново.');
+      return response.json();
+    }));
+  const r = billing.rules;
+  section('Подписка', [
+    ['Пробный доступ · ' + (trial.enabled ? 'включён' : 'выключен'),
+     `Дней — ${trial.duration_days} · ${rub(trial.price_kopecks)} · Билетов — ${trial.base_tickets}`],
+    ['Ключи устройств', `TTL — ${device.ttl_hours} ч · Обновление — ${device.update_hours} ч`],
+    ['Реферальные начисления', `Свыше ${rub(r.threshold_kopecks)} — ${rub(r.bonus_kopecks)}, далее ${r.rate_bps/100}%`]
+  ]);
+  section('Тарифы', plans.items.map(t => [t.name + (t.is_active ? '' : ' · выключен'),
+    `Дней — ${t.duration_days} · Билетов — ${t.base_tickets}`]));
+  section('Розыгрыши', billing.draws.map(d => [
+    d.code + (r.active_draw === d.code ? ' · идёт' : ' · завершён'),
+    `Участников — ${d.participants} · Без номера — ${d.missing} · Билетов — ${d.tickets} · В эфире — ${d.eligible} · ` +
+    (d.allow_referral ? 'Баланс разрешён' : 'Баланс запрещён') +
+    (d.extra_enabled ? ' · Билет за каждые ' + rub(d.step_kopecks) : '')]));
+  section('Промокоды', billing.promos.map(p => [p.code + (p.enabled ? '' : ' · отключён'),
+    (p.kind === 'percent' ? p.value/100 + '%' : rub(p.value)) + ` · Использовано ${p.redeemed} из ${p.max_uses}`]));
+  const states = {settled:'Зачислен', failed:'Отказ', review:'Нужна сверка'};
+  section('Последние платежи', payments.items.map(p => [rub(p.amount_kopecks) + ' · ' + states[p.result],
+    new Date(p.received_at).toLocaleString('ru-RU') + ' · Аккаунт ' + p.user_id]));
+  statusLine.textContent = '';
+}
+overview().catch(e => {statusLine.textContent = e.message;});
+</script>
+</main>
+</body></html>

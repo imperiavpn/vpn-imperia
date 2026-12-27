@@ -15,6 +15,7 @@ sub-модули импортируем ПОД АЛИАСАМИ (`_r_auth`, `_r_
 """
 from fastapi import APIRouter
 
+from api.admin import access as _r_access
 from api.admin import auth as _r_auth
 from api.admin import billing as _r_billing
 from api.admin import content as _r_content
@@ -29,7 +30,7 @@ from api.admin import conn_templates as _r_conn_templates
 from api.admin import server_flags as _r_server_flags
 
 router = APIRouter()
-for _sub in (_r_auth, _r_billing, _r_users, _r_servers, _r_payments, _r_dashboard,
+for _sub in (_r_access, _r_auth, _r_billing, _r_users, _r_servers, _r_payments, _r_dashboard,
              _r_content, _r_debug_keys, _r_edge_domains, _r_node_tokens,
              _r_conn_templates, _r_server_flags):
     router.include_router(_sub.router)

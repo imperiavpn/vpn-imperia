@@ -654,6 +654,87 @@ async def exercise_devices(pool, user, start):
     print("Devices: signed GET, concurrent slots, per-node rotation, retry, downgrade and expiry passed")
 
 
+async def exercise_admin(conn):
+    """Use one real application transaction for HTTP + SQL and roll back all access records."""
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from api import admin_app
+    from api.admin import _common
+    from stores import admin_access as grants
+
+    @asynccontextmanager
+    async def acquire():
+        yield conn
+
+    db = SimpleNamespace(acquire=acquire, fetchrow=conn.fetchrow, fetchval=conn.fetchval,
+                         fetch=conn.fetch, execute=conn.execute)
+    manager, viewer = (secrets.randbelow(2**50) + 1 for _ in range(2))
+    origin = "https://" + admin_app.LOCAL_ADMIN
+    path = "/admin/api/access"
+    cookie = _common.COOKIE_NAME
+
+    def browser():
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=admin_app.app),
+                                 base_url=origin, headers={"Origin": origin})
+
+    async def edit(client, uid, old, role, expected=200):
+        response = await client.post(path, json={"telegram_id": str(uid), "old_role": old, "role": role})
+        assert response.status_code == expected, response.status_code
+
+    tx = conn.transaction()
+    await tx.start()
+    try:
+        assert not await conn.fetchval("SELECT has_table_privilege('imperia_admin_events','DELETE')")
+        async with browser() as owner, browser() as admin, browser() as reader:
+            owner.cookies.set(cookie, _common._session_token("127.0.0.1"))
+            launch = secrets.token_bytes(32)
+            assert await grants.open_session(conn, manager, launch) is None
+            with patch.object(admin_app.app.state, "db", db, create=True):
+                await edit(owner, manager, None, "full")
+                token, role = await grants.open_session(conn, manager, launch)
+                assert role == "full" and await grants.open_session(conn, manager, launch) is None
+                admin.cookies.set(cookie, token)
+                assert (await admin.get("/admin/access")).status_code == 200
+                await edit(admin, manager, "full", None, 403)
+                await edit(admin, viewer, None, "read_only")
+                await edit(admin, viewer, None, "full", 422)
+                assert len((await admin.get(path)).json()["items"]) == 2
+                first, role = await grants.open_session(conn, viewer, secrets.token_bytes(32))
+                assert role == "read_only"
+                reader.cookies.set(cookie, first)
+                for method, url in admin_app.READ:
+                    assert (await reader.request(method, url)).status_code == 200, url
+                for method, url in admin_app.FULL_ONLY:
+                    assert (await reader.request(method, url)).status_code == 403, url
+                await edit(reader, manager, "full", None, 403)
+                await edit(admin, viewer, "read_only", "full")
+                assert (await reader.get(path)).status_code == 401
+                second, role = await grants.open_session(conn, viewer, secrets.token_bytes(32))
+                assert role == "full"
+                reader.cookies.set(cookie, second)
+                assert (await reader.get(path)).status_code == 200
+                await edit(admin, viewer, "full", "read_only")
+                assert (await reader.get(path)).status_code == 403
+                assert (await reader.get("/admin/api/config/billing")).status_code == 200
+                assert (await reader.post("/admin/api/config/draw-remind")).status_code == 403
+                await edit(admin, viewer, "read_only", None)
+                assert (await reader.get("/admin/api/config/billing")).status_code == 401
+                await edit(admin, viewer, None, "full")
+                assert await grants.identify(conn, second) is None
+                assert await conn.fetchval(
+                    "SELECT count(*) FROM imperia_admin_events WHERE actor_id=$1 AND telegram_id=$2",
+                    manager, viewer,
+                ) == 5
+                assert (await admin.get("/admin/logout")).status_code == 302
+                assert await grants.identify(conn, token) is None
+                assert await grants.open_session(conn, manager, launch) is None
+        print("Admin: full/read-only HTTP matrix, audit, replay, promotion, downgrade and revocation passed")
+    finally:
+        await tx.rollback()
+
+
 async def run(with_redis):
     owner = await asyncpg.connect(
         host=imperia.HOST, port=imperia.PG_PORT, database=imperia.DATABASE,
@@ -661,7 +742,7 @@ async def run(with_redis):
     )
     try:
         assert await owner.fetchval("SELECT current_setting('imperia.profile',true)") == "test"
-        assert await owner.fetchval("SELECT max(version) FROM imperia_meta.migrations") == 6
+        assert await owner.fetchval("SELECT max(version) FROM imperia_meta.migrations") == 7
         await check_postgres(owner)
         if with_redis:
             await check_redis()
@@ -675,6 +756,7 @@ async def run(with_redis):
                 )
             try:
                 async with pool.acquire() as conn:
+                    await exercise_admin(conn)
                     await exercise_billing(conn, user, tariff_id, datetime(2030, 1, 1, tzinfo=UTC))
                 await exercise_last_promo(owner, pool, tariff_id, datetime(2030, 1, 1, tzinfo=UTC))
                 await exercise_trial(pool, user, tariff_id, datetime(2030, 1, 1, tzinfo=UTC))

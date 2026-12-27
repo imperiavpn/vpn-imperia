@@ -8,6 +8,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from api.admin._common import _is_authed, _need_login_json
+from core.admin_access import READ_ONLY
 from core.billing import Promo, Rules, integer, normalize_code
 from core.draw_export import export_pair
 from core.draws import Policy
@@ -40,6 +41,9 @@ async def payments(request: Request):
            FROM subscription_payments p JOIN subscription_checkouts c USING(order_id)
            ORDER BY p.received_at DESC, p.payment_id LIMIT 100"""
     )
+    if request.state.admin.role == READ_ONLY:
+        fields = ("received_at", "result", "user_id", "amount_kopecks")
+        return {"items": [{key: row[key] for key in fields} for row in rows]}
     return {"items": [dict(row) for row in rows]}
 
 

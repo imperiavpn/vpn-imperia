@@ -14,6 +14,8 @@ async function check(browser, { url, html, csp }) {
                           active_draw:null, allow_referral:false}, draws:[], promos:[]};
   let policy = {ttl_hours:24, update_hours:24};
   let phone = null;
+  let members = [{telegram_id:"123", role:"full"}];
+  const edits = [];
   let tariffTickets = 0;
   let trial = {enabled:false, duration_days:3, price_kopecks:0, base_tickets:0};
   await ctx.routeWebSocket("**/*", socket => {
@@ -35,6 +37,23 @@ async function check(browser, { url, html, csp }) {
     if (/^\/admin\/static\/admin_dashboard\.(js|css)$/.test(target.pathname)) {
       return route.fulfill({ path: path.join(__dirname, "../frontend/static",
                                             path.basename(target.pathname)) });
+    }
+    if (target.pathname === "/admin/static/admin_access.css")
+      return route.fulfill({path:path.join(__dirname, "../frontend/static/admin_access.css")});
+    if (target.pathname === "/admin/api/telegram") {
+      assert.deepEqual(req.postDataJSON(), {initData:"signed=fixture&user=example"});
+      return route.fulfill({json:{status:"ok",role:"full"}});
+    }
+    if (target.pathname === "/admin/access" && req.isNavigationRequest())
+      return route.fulfill({contentType:"text/html",body:"<h1>Права</h1>"});
+    if (target.pathname === "/admin/api/access") {
+      if (req.method() === "POST") {
+        const change = req.postDataJSON();
+        edits.push(change);
+        members = members.filter(m => m.telegram_id !== change.telegram_id);
+        if (change.role) members.push(change);
+      }
+      return route.fulfill({json:{self:"123",items:members}});
     }
     if (target.pathname === "/api/csrf") return route.fulfill({json:{token:"fixture"}});
     if (target.pathname === "/api/draw") {
@@ -90,7 +109,33 @@ async function check(browser, { url, html, csp }) {
     document.addEventListener("securitypolicyviolation", () => window.reportViolation());
   });
   const page = await ctx.newPage();
-  await page.goto(url, { waitUntil: "load", timeout: 10000 });
+  const mini = new URL(url).pathname === "/admin/mini";
+  const hash = mini ? "#tgWebAppData=" + encodeURIComponent("signed=fixture&user=example") : "";
+  await page.goto(url + hash, { waitUntil: "domcontentloaded", timeout: 10000 });
+  if (mini) {
+    await page.waitForURL(origin + "/admin/access", {timeout:5000});
+    assert.equal(new URL(page.url()).hash,"");
+  }
+  if (new URL(url).pathname === "/admin/access") {
+    page.setDefaultTimeout(4000);
+    page.on("dialog", dialog => dialog.accept());
+    await page.getByText("123 · Вы").waitFor();
+    assert.equal(await page.locator("article button").count(),0);
+    const telegram_id = "1234567890123456";
+    await page.locator("input").fill(telegram_id);
+    await page.getByText("Выдать доступ").click();
+    await page.locator("article button").filter({hasText:"Полный доступ"}).click();
+    await page.locator("article button").filter({hasText:"Только чтение"}).click();
+    await page.locator("article button").filter({hasText:"Полный доступ"}).waitFor();
+    await page.getByText("Отозвать",{exact:true}).click();
+    await page.getByText("Доступ отозван.").waitFor();
+    assert.deepEqual(edits,[
+      {telegram_id, old_role:null, role:"read_only"},
+      {telegram_id, old_role:"read_only", role:"full"},
+      {telegram_id, old_role:"full", role:"read_only"},
+      {telegram_id, old_role:"read_only", role:null}
+    ]);
+  }
   if (new URL(url).pathname === "/") {
     await page.evaluate(() => {
       openAuth("login");
@@ -109,7 +154,11 @@ async function check(browser, { url, html, csp }) {
     await page.getByText("Номер сохранён.").waitFor();
     assert.equal(phone, "00000000002");
   }
-  if (new URL(url).pathname === "/admin") {
+  if (new URL(url).search === "?viewer") {
+    await page.getByText("Последние платежи").waitFor({timeout:5000});
+    assert.equal(await page.locator("button,input,form,select").count(),0);
+    assert.equal(await page.locator('[href="/admin/access"]').count(),0);
+  } else if (new URL(url).pathname === "/admin") {
     page.setDefaultTimeout(4000);
     await page.locator("#tab-sub-settings").click();
     const settingsForm = page.locator("#device-policy");
@@ -202,7 +251,7 @@ async function check(browser, { url, html, csp }) {
 async function main() {
   const pages = JSON.parse(execFileSync(process.argv[2] || "python",
     ["-I", "-B", path.join(__dirname, "browser_pages.py")], {encoding: "utf8", maxBuffer: 8 << 20}));
-  assert.equal(pages.length, 4);
+  assert.equal(pages.length, 7);
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_BIN || undefined, headless: true,
     args: ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND",

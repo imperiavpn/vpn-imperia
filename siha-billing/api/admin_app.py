@@ -26,11 +26,12 @@ sihaweb пока ТОЖЕ обслуживает /admin (как раньше), n
 """
 
 import logging
+import re
 from contextlib import asynccontextmanager
 
 import uvicorn
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path as _Path
 
@@ -42,7 +43,10 @@ from core import metrics
 
 from core import security_headers
 
-from core import security_utils
+from api.admin import _common as common
+from core import imperia
+from core.admin_access import FULL, READ_ONLY, Principal
+from stores import admin_access
 
 from core.utils import real_ip as _real_ip
 
@@ -100,54 +104,64 @@ app.mount(
     name="admin_static",
 )
 
-# Sprint 2.C.3: CSRF-щит на state-changing запросы к /admin/api/*.
-# Браузер CSRF выставит Origin отличный от MAIN_DOMAIN. Легитимный JS из
-# /admin шлёт Origin = https://<MAIN_DOMAIN>. Дополнительно — admin cookie
-# уже SameSite=Strict (Sprint 2.C.2), browser cross-site запрос даже не пришлёт
-# cookie — но Origin-check ловит curl-CSRF и tooling-обход SameSite.
-# www/apex-сиблинги тоже разрешены: админку открывают на www.<MAIN_DOMAIN> (напр. www
-# в DirectSites под VPN) → браузер шлёт Origin: https://www.service.invalid, а в MAIN_DOMAIN
-# голый service.invalid → без этого наш же Origin-щит резал ЛЮБОЙ POST (откат/закрепить/…)
-# как «cross-origin». www и apex — один сайт (один владелец/серт), безопасно.
-_CSRF_ALLOWED = security_utils.with_www_siblings((config.MAIN_DOMAIN or "").split(","))
+# Explicit method/path pairs. A new endpoint has no permissions until reviewed here.
+PUBLIC = {
+    ("GET", "/health"), ("GET", "/health/ready"), ("GET", "/admin/mini"),
+    ("GET", "/admin/login"), ("POST", "/admin/login"),
+    ("GET", "/admin/logout"), ("POST", "/admin/api/telegram"),
+}
+READ = {("GET", "/admin")} | {
+    ("GET", "/admin/api/config/" + path)
+    for path in ("trial", "device-policy", "billing", "tariff-tickets", "payments")
+}
+FULL_ONLY = {
+    ("GET", "/admin/access"), ("GET", "/admin/api/access"), ("POST", "/admin/api/access"),
+    ("GET", "/admin/api/config/files"), ("GET", "/admin/api/config/file"),
+} | {
+    ("POST", "/admin/api/config/" + path)
+    for path in ("file/save", "trial", "device-policy", "billing", "promos", "tariff-tickets",
+                 "draw-remind", "draw-export", "draw-phone")
+}
+LOCAL_ADMIN = f"{imperia.HOST}:{imperia.WEB_PORT + 1}"
+ORIGINS = {f"http://{LOCAL_ADMIN}", f"https://{LOCAL_ADMIN}", "https://test.klac.website"}
+
+
+async def principal(request: Request) -> Principal | None:
+    token = request.cookies.get(common.COOKIE_NAME, "")
+    if token.startswith("tg."):
+        if not re.fullmatch(r"tg\.[0-9a-f]{64}", token):
+            return None
+        return await admin_access.identify(request.app.state.db, token)
+    if common.password_session(request):
+        return Principal(None, FULL)
+    return None
 
 
 @app.middleware("http")
-async def admin_csrf_middleware(request: Request, call_next):
-    # No infrastructure operations or outgoing integrations on this stand.
+async def admin_access_middleware(request: Request, call_next):
     path = request.url.path
-    if not (path in {"/health", "/health/ready", "/admin", "/admin/login", "/admin/logout",
-                     "/admin/api/config/files", "/admin/api/config/file",
-                     "/admin/api/config/file/save", "/admin/api/config/trial",
-                     "/admin/api/config/device-policy",
-                     "/admin/api/config/billing", "/admin/api/config/promos",
-                     "/admin/api/config/tariff-tickets", "/admin/api/config/draw-remind", "/admin/api/config/draw-export",
-                     "/admin/api/config/draw-phone", "/admin/api/config/payments"} or path.startswith("/admin/static/")):
+    action = request.method, path
+    if path.startswith("/admin/static/") and request.method in {"GET", "HEAD"}:
+        return await call_next(request)
+    if action not in PUBLIC | READ | FULL_ONLY:
         return JSONResponse({"status": "disabled", "profile": config.PROFILE}, status_code=403)
-    if (
-        _CSRF_ALLOWED
-        and request.method in ("POST", "PUT", "DELETE", "PATCH")
-        and request.url.path.startswith("/admin/api/")
-    ):
-        origin = request.headers.get("Origin")
-        referer = request.headers.get("Referer")
-        valid = False
-        if origin and security_utils.origin_matches(origin, _CSRF_ALLOWED):
-            valid = True
-        elif referer and security_utils.origin_matches(referer, _CSRF_ALLOWED):
-            valid = True
-        elif not origin and not referer:
-            # Нет ни Origin ни Referer — legitimate curl. Cookie SameSite=Strict
-            # уже отсекает cross-site браузерные запросы.
-            valid = True
-        if not valid:
-            log.warning("CSRF reject: %s %s origin=%s referer=%s",
-                        request.method, request.url.path, origin, referer)
-            return JSONResponse(
-                {"status": "error", "msg": "Cross-origin запрос отклонён"},
-                status_code=403,
-            )
-    return await call_next(request)
+    if request.method == "POST":
+        origin = request.headers.get("origin")
+        if origin not in ORIGINS or origin.split("://", 1)[1] != request.url.netloc:
+            return JSONResponse({"msg": "Недопустимый источник запроса."}, status_code=403)
+    if action not in PUBLIC or action == ("GET", "/admin/login"):
+        actor = await principal(request)
+        request.state.admin = actor
+        if not actor and action not in PUBLIC:
+            if path in {"/admin", "/admin/access"}:
+                return RedirectResponse("/admin/login", status_code=302)
+            return common._need_login_json()
+        if actor and (actor.role not in (FULL, READ_ONLY) or (action in FULL_ONLY and actor.role != FULL)):
+            return JSONResponse({"msg": "Нужен полный доступ."}, status_code=403)
+    response = await call_next(request)
+    if path.startswith("/admin"):
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 app.include_router(admin_router)
