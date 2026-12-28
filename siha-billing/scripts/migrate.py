@@ -2163,6 +2163,12 @@ async def _create_schema(conn) -> None:
         await conn.execute(stmt)
     for stmt in ALTERS:
         await conn.execute(stmt)
+    from stores.node_presets import SCHEMA as preset_schema
+    await conn.execute(preset_schema)
+    from stores.panel_access import SCHEMA as panel_schema
+    await conn.execute(panel_schema)
+    from stores.node_tokens import AGENT_DEFAULT_SCHEMA
+    await conn.execute(AGENT_DEFAULT_SCHEMA)
     for stmt in TARIFF_SCHEMA:
         await conn.execute(stmt)
     for stmt in INDEXES:

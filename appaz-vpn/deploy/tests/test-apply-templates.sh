@@ -75,6 +75,20 @@ echo "$p5" | jq -e '(.settings|fromjson).clients==[]' >/dev/null && ok "clients=
 echo "$p5" | jq -e '(.settings|fromjson).decryption=="none"' >/dev/null && ok "vless decryption=none" || bad "нет decryption none"
 echo "$p5" | jq -e '(.streamSettings|fromjson).network=="xhttp"' >/dev/null && ok "streamSettings строка с network" || bad "stream неверен"
 
+echo "== выбор шаблонов до обращений к панели =="
+for choice in all '' '1' '2' '1 2' '2 2' '0' 'n' $'9\n2'; do
+  reset
+  output=$(CHOOSE_TEMPLATES=1 bash "$SCRIPT" <<<"$choice" 2>&1); rc=$?
+  case "$choice" in
+    0|n) [[ $rc == 20 && ! -s "$STATE/adds.log" ]] || bad "выход без изменений"; continue ;;
+    ''|all|'1 2') expected=2 ;;
+    *) expected=1 ;;
+  esac
+  [[ $rc == 0 && $(wc -l <"$STATE/adds.log") == "$expected" ]] || bad "выбор $choice"
+  if [[ "$choice" == *2 ]]; then grep -q '@tpl7' "$STATE/adds.log" || bad "пропал второй шаблон"; fi
+  if [[ "$choice" == 1 ]]; then grep -q '@tpl5' "$STATE/adds.log" || bad "пропал первый шаблон"; fi
+done
+
 echo "== идемпотентность по маркеру: @tpl5 уже на панели → пропуск, создаётся только @tpl7 =="
 reset
 export FAKE_LIST='{"obj":[{"port":9999,"remark":"ранее | @tpl5"}]}'

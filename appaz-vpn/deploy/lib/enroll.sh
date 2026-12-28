@@ -26,6 +26,7 @@ enroll_available() { enroll_base >/dev/null 2>&1 && [ -n "${NOTIFY_RELAY_TOKEN:-
 # Публичный IPv4 этого сервера (host/bek_host). Фолбэк — первый из hostname -I.
 enroll_public_ip() {
     local ip
+    if [ -n "${INSTALL_STATE:-}" ]; then jq -er .ip "$INSTALL_STATE/preset"; return; fi
     ip=$(curl -s4 -m 5 ifconfig.me 2>/dev/null)
     [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || ip=$(hostname -I 2>/dev/null | awk '{print $1}')
     printf '%s' "$ip"
@@ -50,12 +51,15 @@ enroll_bek_payload() {
 # client_host (${12}) — ДОМЕН для клиентов ($DOMAIN) → карточка `client_host`.
 # extra_ips (${13}) — сырой `hostname -I` ноды → мастер заменит доп-IP карточки реальными.
 enroll_exit_payload() {
-    jq -nc --arg token "$1" --arg mode "$2" --arg card_id "$3" --arg name "$4" --arg host "$5" \
-        --arg port "$6" --arg base_path "$7" --arg login "$8" --arg api_token "$9" --arg ssh_port "${10}" \
-        --arg flag_choice "${11:-}" --arg client_host "${12:-}" --arg extra_ips "${13:-}" \
+    # Do not expose the token or password in the command line of jq.
+    jq -nc --rawfile token <(printf '%s' "$1") --arg mode "$2" --arg card_id "$3" --arg name "$4" --arg host "$5" \
+        --arg port "$6" --arg base_path "$7" --rawfile login <(printf '%s' "$8") \
+        --rawfile api_token <(printf '%s' "$9") --rawfile panel_password <(printf '%s' "${14:-}") \
+        --arg ssh_port "${10}" --arg flag_choice "${11:-}" --arg client_host "${12:-}" --arg extra_ips "${13:-}" \
         '{token:$token,mode:$mode,card_id:$card_id,name:$name,host:$host,port:$port,
           base_path:$base_path,login:$login,api_token:$api_token,ssh_port:$ssh_port,
-          flag_choice:$flag_choice,client_host:$client_host,extra_ips:$extra_ips}'
+          flag_choice:$flag_choice,client_host:$client_host,extra_ips:$extra_ips}
+          + (if $panel_password=="" then {} else {panel_password:$panel_password} end)'
 }
 
 # ── Флаги (клиентские имена карточек) с мастера ──────────────────────────────
@@ -84,8 +88,9 @@ enroll_post() {
     base=$(enroll_base) || return 1
     local hdr=()
     [ -n "${NODE_TOKEN_TICKET:-}" ] && hdr=(-H "X-Token-Ticket: ${NODE_TOKEN_TICKET}")
-    out=$(${ENROLL_CURL:-curl} -sS -w $'\n%{http_code}' -X POST -H 'Content-Type: application/json' \
-        "${hdr[@]}" --data "$json" "$base/$path" 2>/dev/null) || out=""
+    [[ "$base" == https://* ]] || return 1
+    out=$(${ENROLL_CURL:-curl} -q --proto '=https' -sS -w $'\n%{http_code}' -X POST -H 'Content-Type: application/json' \
+        "${hdr[@]}" --data-binary @- "$base/$path" 2>/dev/null < <(printf '%s' "$json")) || out=""
     code="${out##*$'\n'}"; body="${out%$'\n'*}"
     [ "$body" = "$out" ] && body=""                 # нет перевода строки → сеть упала, тело пусто
     case "$code" in

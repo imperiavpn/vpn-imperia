@@ -1,0 +1,28 @@
+[Unit]
+Description=VPN Imperia node setup API
+Requires=imperia-install.socket
+After=network.target imperia-install.socket
+
+[Service]
+User=imperiabase
+WorkingDirectory=/srv/imperia-base/repo/siha-billing
+ExecStart=/srv/imperia-base/venv/bin/python -B -m uvicorn api.node_install:app --fd 3 --no-access-log --no-proxy-headers --no-server-header
+Restart=on-failure
+UMask=0077
+Environment=DB_PORT=55434 DB_USER=imperiabase DB_NAME=imperiabase
+Environment=APPAZ_DEPLOY_DIR=/var/www/imperia-base IMPERIA_OWNER_DIR=/var/lib/imperia-owner
+EnvironmentFile=/etc/imperia-install.conf
+LoadCredentialEncrypted=DB_PASS:/etc/credstore.encrypted/imperia-base/DB_PASS
+BindReadOnlyPaths=/srv/imperia-base/hosts:/etc/hosts
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+InaccessiblePaths=-/srv/imperia-admin -/opt/vpn-imperia -/srv/imperia-base/repo/.git -/srv/imperia-base/repo/siha-billing/.env -/run/systemd/private -/run/dbus

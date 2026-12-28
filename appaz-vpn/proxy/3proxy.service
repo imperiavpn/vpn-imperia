@@ -6,7 +6,11 @@ After=network.target
 [Service]
 Type=forking
 PIDFile=/var/run/3proxy.pid
-ExecStart=/usr/local/bin/3proxy /etc/3proxy/3proxy.cfg
+LoadCredentialEncrypted=proxy-pass:/etc/credstore.encrypted/imperia-proxy
+RuntimeDirectory=imperia-proxy
+RuntimeDirectoryMode=0700
+ExecStartPre=/bin/bash /etc/3proxy/render.sh
+ExecStart=/usr/local/bin/3proxy /run/imperia-proxy/3proxy.cfg
 ExecReload=/bin/kill -HUP $MAINPID
 KillMode=process
 Restart=on-failure

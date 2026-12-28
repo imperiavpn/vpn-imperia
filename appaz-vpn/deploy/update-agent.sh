@@ -17,7 +17,9 @@
 # ============================================================================
 set -euo pipefail
 
-BASE_URL="${1:-${BASE_URL:-}}"; BASE_URL="${BASE_URL%/}"
+BASE_URL="${1:-${BASE_URL:-}}"
+if [[ "$BASE_URL" == --stdin ]]; then IFS= read -r BASE_URL; fi
+BASE_URL="${BASE_URL%/}"
 WORKDIR="${WORKDIR:-/opt/appaz-vpn}"     # куда распакована appaz-vpn на ноде
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; NC='\033[0m'
@@ -25,18 +27,20 @@ log(){ echo -e "${GREEN}[update-agent]${NC} $*"; }
 err(){ echo -e "${RED}[update-agent]${NC} $*" >&2; }
 
 [ "$EUID" -eq 0 ] || { err "запусти от root"; exit 1; }
-case "$BASE_URL" in
-    https://*|http://*) : ;;
-    *) err "укажи BASE_URL: bash update-agent.sh https://МАСТЕР/appaz-deploy/<TOKEN>"; exit 1;;
-esac
+[[ "$BASE_URL" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?/[a-zA-Z0-9_./~-]+$ ]] ||
+    { err "Требуется HTTPS URL раздачи мастера"; exit 1; }
 command -v curl >/dev/null 2>&1 || { err "нет curl"; exit 1; }
 command -v tar  >/dev/null 2>&1 || { err "нет tar"; exit 1; }
 
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
-log "Качаю тарбол с мастера ($BASE_URL)"
-curl -fsSL "$BASE_URL/appaz-vpn.tar.gz"        -o "$TMP/av.tgz"
-curl -fsSL "$BASE_URL/appaz-vpn.tar.gz.sha256" -o "$TMP/av.sha256"
+log "Качаю тарбол с мастера"
+download(){
+    printf 'url = "%s/%s"\n' "$BASE_URL" "$1" |
+        curl -q --proto '=https' --noproxy '*' -fsS --max-time 12 --config - -o "$2"
+}
+download appaz-vpn.tar.gz "$TMP/av.tgz"
+download appaz-vpn.tar.gz.sha256 "$TMP/av.sha256"
 
 EXP="$(tr -d '[:space:]' < "$TMP/av.sha256")"
 ACT="$(sha256sum "$TMP/av.tgz" | awk '{print $1}')"

@@ -950,19 +950,22 @@ NGXPP
     # кнопкой в админке (по forced-command), без ручного обхода. update-agent.sh
     # запускаем КОПИЕЙ из /tmp — чтобы обновление не подменило скрипт под собой.
     url="${ARGS[0]:-}"
-    [ -n "$url" ] || { emit false update-agent "нет base_url"; audit update-agent "$RAW" no-url; exit 2; }
-    case "$url" in https://*|http://*) : ;; *) emit false update-agent "плохой base_url"; audit update-agent "$RAW" bad-url; exit 2 ;; esac
+    if [[ "$url" == --stdin ]]; then IFS= read -r url || url=""; fi
+    [ -n "$url" ] || { emit false update-agent "нет base_url"; audit update-agent "[redacted]" no-url; exit 2; }
+    case "$url" in https://*|http://*) : ;; *) emit false update-agent "плохой base_url"; audit update-agent "[redacted]" bad-url; exit 2 ;; esac
     src="$SCRIPT_DIR/update-agent.sh"
-    [ -f "$src" ] || { emit false update-agent "нет update-agent.sh рядом ($src)"; audit update-agent "$RAW" no-updater; exit 3; }
+    [ -f "$src" ] || { emit false update-agent "нет update-agent.sh рядом ($src)"; audit update-agent "[redacted]" no-updater; exit 3; }
     tmp="$(mktemp)"; cp "$src" "$tmp"
-    if BASE_URL="$url" bash "$tmp" "$url" >/tmp/update-agent.last 2>&1; then
+    trace=$(mktemp) || exit 1
+    if printf '%s\n' "$url" | bash "$tmp" --stdin >"$trace" 2>&1; then
+      mv -fT "$trace" /tmp/update-agent.last
       rm -f "$tmp"
       emit true update-agent "агент обновлён с мастера"
-      audit update-agent "$RAW" ok; exit 0
+      audit update-agent "[redacted]" ok; exit 0
     else
-      rc=$?; rm -f "$tmp"
+      rc=$?; mv -fT "$trace" /tmp/update-agent.last; rm -f "$tmp"
       emit false update-agent "update-agent.sh rc=$rc (см. /tmp/update-agent.last на ноде)"
-      audit update-agent "$RAW" "fail rc=$rc"; exit 1
+      audit update-agent "[redacted]" "fail rc=$rc"; exit 1
     fi ;;
 
   restart-xui)

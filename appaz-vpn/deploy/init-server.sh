@@ -158,12 +158,17 @@ run_back() {
     else
         log "  Привязка бека — в Админке: карточка EXIT-ноды → ⋮ → «Бек» (host=IP бека, SSH-порт)."
     fi
+    install_notifications bek
+    if [[ "$rc" == 0 ]]; then install_finish; else install_event error; fi
     exit "$rc"
 }
 
 [ "$EUID" -eq 0 ] || { err "Запусти от root"; exit 1; }
 [ -f "$DEPLOY" ]  || { err "Не найден $DEPLOY рядом — запусти через bootstrap"; exit 1; }
 
+. "$SCRIPT_DIR/lib/presets.sh"
+. "$SCRIPT_DIR/lib/notify.sh"
+install_start
 step "Начальная настройка сервера"
 if ! ask_yn "Произвести начальную настройку сервера (имя, обновления, SSH)?" N; then
     log "Начальную настройку пропускаю."
@@ -258,12 +263,42 @@ if ask_yn "Обновить систему (apt update && apt upgrade)?" Y; then
 fi
 
 # ── 4. SSH: порт + отключение пароля ────────────────────────────────────────
+restore_ssh_config() {
+    local save="$INSTALL_STATE/ssh-backup" f
+    [[ -d "$save/etc/ssh" ]] || return 0
+    for f in /etc/ssh/sshd_config.d/99-custom.conf /etc/cloud/cloud.cfg.d/99-siha-ssh-pwauth.cfg; do
+        [[ -e "$save$f" ]] || rm -f "$f"
+    done
+    for f in "$save"/etc/ssh/sshd_config "$save"/etc/ssh/sshd_config.d/*.conf "$save"/etc/cloud/cloud.cfg.d/99-siha-ssh-pwauth.cfg; do
+        if [[ -f "$f" ]]; then
+            cp -a "$f" "${f#"$save"}" || { err "Восстановите конфигурацию из $save"; return 1; }
+        fi
+    done
+    rm -rf -- "$save"
+    if [[ "${SSH_RESTART_ATTEMPTED:-0}" == 1 ]]; then
+        systemctl restart ssh >/dev/null 2>&1 || systemctl restart sshd >/dev/null 2>&1 ||
+            { err "Не удалось перезапустить SSH после восстановления конфига."; return 1; }
+    fi
+    warn "Возвращены предыдущие настройки SSH."
+}
+
 harden_ssh() {
     step "Настройка SSH (порт + отключение входа по паролю)"
 
     # Общие функции: нейтрализация конкурирующего PasswordAuthentication yes
     # (sshd first-wins, напр. 50-cloud-init.conf) + проверка через sshd -T.
     . "$SCRIPT_DIR/lib/ssh-harden.sh" 2>/dev/null || true
+
+    if managed; then
+        # Keep the original configuration until a second login has been confirmed.
+        local save="$INSTALL_STATE/ssh-backup"
+        mkdir -m700 "$save" || exit 1
+        local f
+        for f in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf /etc/cloud/cloud.cfg.d/99-siha-ssh-pwauth.cfg; do
+            if [[ -f "$f" ]]; then cp --parents -a "$f" "$save/" || exit 1; fi
+        done
+        trap 'restore_ssh_config; install_cleanup' EXIT
+    fi
 
     # куда пишем: drop-in читается только если в sshd_config есть Include
     local TARGET=/etc/ssh/sshd_config.d/99-custom.conf
@@ -274,7 +309,14 @@ harden_ssh() {
     fi
 
     echo "  Режим настройки SSH:"
-    echo "    1) Предустановка (порт по умолчанию 1922, пароль off, только ключи)"
+    local preset_port=1922 auth=no
+    if managed; then
+        preset_port=$(preset .ssh)
+        if ! preset .keys >/dev/null; then auth=yes; fi
+        echo "    1) Пресет мастера (порт $preset_port, вход по паролю: $auth)"
+    else
+        echo "    1) Предустановка (порт 1922, только ключи)"
+    fi
     echo "    2) Вручную (открыть nano и вписать самому)"
     printf 'Выбор [1/2, по умолч. 1]: '
     read -r MODE || MODE=""; MODE="${MODE:-1}"
@@ -293,17 +335,23 @@ EOF
         warn "Открываю $TARGET в nano. Впиши нужное, сохрани (Ctrl+O, Enter) и выйди (Ctrl+X)."
         nano "$TARGET"
     else
-        printf 'Порт SSH [1922]: '
-        read -r PORT || PORT=""; PORT="${PORT:-1922}"
+        if managed; then
+            PORT=$preset_port
+        else
+            read -r -p 'Порт SSH [1922]: ' PORT || PORT=""
+            PORT="${PORT:-1922}"
+        fi
+        [[ "$PORT" =~ ^[1-9][0-9]{0,4}$ && $PORT -le 65535 ]] || exit 1
         cat > "$TARGET" <<EOF
 Port $PORT
-PasswordAuthentication no
+PasswordAuthentication $auth
+KbdInteractiveAuthentication no
 PermitEmptyPasswords no
 PubkeyAuthentication yes
 ClientAliveInterval 50
 ClientAliveCountMax 10
 EOF
-        log "Записан $TARGET (порт $PORT, пароль отключён, только ключи)."
+        log "Записан $TARGET (порт $PORT, PasswordAuthentication $auth)."
     fi
 
     PORT="$(grep -Po '^[[:space:]]*Port[[:space:]]+\K[0-9]+' "$TARGET" 2>/dev/null | tail -1 || true)"
@@ -311,7 +359,10 @@ EOF
 
     # ── ЗАЩИТА ОТ БЛОКИРОВКИ: нет ключа → не отключаем пароль ──
     local KEYS=/root/.ssh/authorized_keys
-    if [ ! -s "$KEYS" ] && grep -qiE '^[[:space:]]*PasswordAuthentication[[:space:]]+no' "$TARGET"; then
+    admin_key_exists() {
+        grep -E '^(ssh-|ecdsa-|sk-)' "$KEYS" 2>/dev/null | ssh-keygen -lf - >/dev/null 2>&1
+    }
+    if ! admin_key_exists && grep -qiE '^[[:space:]]*PasswordAuthentication[[:space:]]+no' "$TARGET"; then
         err "⚠ В $KEYS нет ни одного SSH-ключа, а ты отключаешь вход по паролю = БЛОКИРОВКА доступа!"
         if ask_yn "Вставить публичный ключ сейчас?" Y; then
             mkdir -p /root/.ssh; chmod 700 /root/.ssh
@@ -320,9 +371,9 @@ EOF
             if [ -n "$PUBKEY" ]; then echo "$PUBKEY" >> "$KEYS"; chmod 600 "$KEYS"; log "Ключ добавлен в $KEYS."; fi
         fi
     fi
-    if [ ! -s "$KEYS" ] && grep -qiE '^[[:space:]]*PasswordAuthentication[[:space:]]+no' "$TARGET"; then
-        err "Ключа по-прежнему нет — чтобы НЕ заблокироваться, оставляю вход по паролю включённым."
-        sed -i '/^[[:space:]]*PasswordAuthentication[[:space:]]/d' "$TARGET"
+    if ! admin_key_exists && grep -qiE '^[[:space:]]*PasswordAuthentication[[:space:]]+no' "$TARGET"; then
+        err "Не найден ключ администратора. Установка остановлена."
+        exit 1
     fi
 
     # ── Нейтрализуем конкурирующий 'PasswordAuthentication yes' (sshd FIRST-WINS) ──
@@ -343,17 +394,29 @@ EOF
     # его может не быть → sshd -t ложно падает «Missing privilege separation directory».
     command -v ssh_ensure_runtime_dir >/dev/null 2>&1 && ssh_ensure_runtime_dir \
         || mkdir -p /run/sshd 2>/dev/null || true
-    if ! sshd -t 2>/tmp/sshd_t.err; then
+    if ! sshd -t; then
         err "sshd -t: конфиг невалиден — НЕ перезапускаю ssh, чтобы не потерять доступ:"
-        cat /tmp/sshd_t.err >&2
         warn "Поправь $TARGET и запусти установку заново, либо продолжай без смены SSH."
         return 1
     fi
 
-    # ── применяем ──
+    if managed && [ "$MODE" != 2 ]; then
+        local effective
+        effective=$(sshd -T) || exit 1
+        grep -qx "port $PORT" <<<"$effective" || exit 1
+        if [ "$auth" = no ]; then
+            grep -qx "passwordauthentication no" <<<"$effective" && grep -qx "kbdinteractiveauthentication no" <<<"$effective" &&
+                grep -qx "pubkeyauthentication yes" <<<"$effective" || { err "Проверьте sshd -T"; exit 1; }
+        fi
+        if command -v ufw >/dev/null; then ufw allow "$PORT/tcp" || exit 1; fi
+    fi
+    # Confirm the real service only. Until confirmation the EXIT trap restores the old config.
+    SSH_RESTART_ATTEMPTED=1
     systemctl disable --now ssh.socket >/dev/null 2>&1 || true
-    systemctl restart ssh   >/dev/null 2>&1 || systemctl restart sshd >/dev/null 2>&1 || true
-    systemctl enable  ssh   >/dev/null 2>&1 || systemctl enable  sshd >/dev/null 2>&1 || true
+    systemctl restart ssh >/dev/null 2>&1 || systemctl restart sshd >/dev/null 2>&1 ||
+        { err "Не удалось перезапустить SSH."; exit 1; }
+    systemctl enable ssh >/dev/null 2>&1 || systemctl enable sshd >/dev/null 2>&1 || true
+    ss -H -ltnp "sport = :$PORT" | grep -q '"sshd"' || { err "sshd не слушает порт $PORT"; exit 1; }
     log "SSH перезапущен, слушает порт $PORT."
 
     # deploy.sh прочитает это из env → ufw откроет правильный порт без вопроса
@@ -365,6 +428,8 @@ EOF
     warn "════════════════════════════════════════════════════════════════"
     if [ "$EFF_PW" = no ]; then
         warn " SSH на порту $PORT. Вход по паролю: ОТКЛЮЧЁН (только ключи) — проверено sshd -T."
+    elif [[ "$auth" == yes && "$EFF_PW" == yes ]]; then
+        log "Вход по паролю разрешён пресетом."
     elif [ -n "$EFF_PW" ]; then
         err  " ⚠ SSH на порту $PORT, но sshd -T показывает PasswordAuthentication=$EFF_PW — пароль НЕ отключился!"
         err  "   Проверь конкурирующие файлы: grep -rniE 'passwordauthentication' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/"
@@ -376,13 +441,17 @@ EOF
     warn " Если сессия оборвётся — переподключись и вернись сюда:"
     warn "     tmux -u attach -t appaz-deploy"
     warn "════════════════════════════════════════════════════════════════"
-    while ! ask_yn "Новый SSH-доступ проверен, продолжаем установку?" N; do
-        warn "Жду. Не продолжай, пока не убедишься, что заходишь по 'ssh -p $PORT' с ключом."
-    done
+    ask_yn "Вход через SSH на порту $PORT проверен в новом окне?" N ||
+        { err "Вход не подтверждён, установка остановлена."; exit 1; }
 }
 
-if ask_yn "Закрыть вход по паролю и сменить порт SSH?" N; then
-    harden_ssh || warn "Настройка SSH не завершена — продолжаю без неё."
+if ask_yn "Настроить SSH (порт и вход по ключам)?" N; then
+    harden_ssh || exit 1
+    if managed; then
+        trap install_cleanup EXIT
+        rm -rf -- "$INSTALL_STATE/ssh-backup"
+    fi
+    install_event ssh
 fi
 
 # Стабилизация сети против «шумных соседей» хостера — для ВСЕХ ролей (идемпотентно, авто-детект

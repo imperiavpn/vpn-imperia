@@ -162,6 +162,19 @@ window.loadOwner = (() => {
         input.required=!keep;
         if(type==='password') secretStatus(fields,service,key);
       }
+      const kind=select.value;
+      if(kind==='cloudflare'||kind==='install-log'){
+        const report=el('p','','op-note');
+        const test=button(kind==='cloudflare'?'Проверить подключение':'Отправить тестовое сообщение',async()=>{
+          report.textContent='';
+          const values=Object.fromEntries(new FormData(fields.closest('form')));
+          const r=await request({action:'service',kind,op:'test',values});
+          report.textContent=r.msg+(r.zones?' '+r.zones.join(', '):'');
+        });
+        fields.oninput=()=>{report.textContent='';};
+        fields.append(test,report);
+        if(kind==='cloudflare') fields.append(el('p','Запросы выполняет мастер напрямую. Доступ нод к зонам настраивается в «Токенах нод».','op-note'));
+      }
     };
     select.onchange=update;
     body.append(select,fields,el('p',adding?'Новый сервис будет выключен. Включите его после проверки данных.':'Сохранённые секреты не отображаются.','op-note'));

@@ -222,6 +222,17 @@ async def manage(request: Request, data: dict):
     ip = request.state.owner_ip
     action = data.get("action")
     try:
+        if action == "service" and data.get("op") == "test" and data.get("kind") in ("cloudflare", "install-log"):
+            from core.node_cloudflare import Cloudflare, profile, notify
+            values = data.get("values") or {}
+            if not isinstance(values, dict):
+                return error("Проверьте данные.")
+            account = await asyncio.to_thread(profile, data["kind"], values)
+            if data["kind"] == "cloudflare":
+                msg, zones = await Cloudflare(account).probe()
+                return success(msg=msg, zones=zones)
+            await notify(account, "VPN Imperia · Тест уведомлений установки нод")
+            return success(msg="Тестовое сообщение отправлено.")
         if action == "service" and data.get("kind") == "git" and data.get("op") == "test":
             with owner.db() as c:
                 row = c.execute("SELECT kind, data FROM integrations WHERE kind='git'").fetchone()

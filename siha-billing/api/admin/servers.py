@@ -11,6 +11,8 @@ import asyncio
 import json
 
 from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+from stores import panel_access
 
 from api.admin._common import (
     _is_authed,
@@ -71,7 +73,23 @@ async def api_servers(request: Request):
         return _need_login_json()
     async with request.app.state.db.acquire() as conn:
         servers = await server_store.list_servers(conn)
+        panels = await panel_access.metadata(conn)
+    for server in servers:
+        server["panel"] = panels.get(server["id"])
     return {"status": "ok", "servers": servers}
+
+
+@router.post("/api/server/{server_id}/panel-password")
+async def api_panel_password(server_id: int, request: Request):
+    if not _is_authed(request):
+        return _need_login_json()
+    if request.headers.get("origin") != "https://" + node_cfg.MAIN_DOMAIN:
+        return JSONResponse({"status":"error"}, status_code=403)
+    async with request.app.state.db.acquire() as conn:
+        password = await panel_access.reveal(conn, server_id)
+    if not password:
+        return JSONResponse({"status":"error"}, status_code=404)
+    return JSONResponse({"password": password}, headers={"Cache-Control":"no-store"})
 
 async def _maybe_realip_sync(actor: str) -> None:
     """Best-effort пересбор master-nginx real_ip после изменения серверов. НЕ роняет
@@ -1099,13 +1117,15 @@ async def api_nodes_update_agents(request: Request):
     """Обновить node-agent (deploy/) на ВСЕХ нодах ОДНОЙ кнопкой — по forced-command
     SSH (глагол update-agent; нода сама тянет свежий тарбол с мастера). Единый
     источник нод — таблица servers (SSH-порт из карточки). Требует NODE_SSH_ENABLED
-    + NODE_DEPLOY_BASE_URL (business_settings). Ноды обновляются параллельно."""
+    и опубликованный токен с SSH-ключом. Ноды обновляются параллельно."""
     if not _is_authed(request):
         return _need_login_json()
     who = audit_log.admin_who(request)
     try:
         async with asyncio.timeout(node_cfg.NODE_PROVISION_TIMEOUT):
             result = await node_orchestrator.update_all_agents(actor=who)
+            if result.get("code") == "select_agent_token":
+                return {"status": "error", "code": result["code"], "msg": result["error"]}
             # Каскад к БЕКАМ: обновить их агент через exit (IP бека заблокирован для мастера).
             bek = await node_orchestrator.update_bek_agents_all(actor=who)
         result["bek_results"] = bek.get("results", [])

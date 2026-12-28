@@ -13,6 +13,8 @@ publish.sh запускается фиксированным argv (`bash <script
 from __future__ import annotations
 
 import asyncio
+import hashlib
+from pathlib import Path
 import os
 import shutil
 
@@ -62,14 +64,43 @@ async def api_node_tokens_list(request: Request):
     fs = _scan_fs_tokens(dir_base)
     async with request.app.state.db.acquire() as conn:
         db_rows = await nt.list_db(conn)
+        default = await nt.get_agent_default(conn)
+    releases = nt.agent_releases(db_rows, dir_base, url_base)
     items = nt.merge_tokens(fs, db_rows)
     for d in items:
+        ref = nt.agent_ref(d["token"])
+        d["agent_ref"] = ref if ref in releases else None
         d["has_pubkey"] = _has_pubkey(dir_base, d["token"])
         # Команда ноды — через пер-токен base_url (deploy-домен), иначе глобальный.
         d["oneliner"] = nt.oneliner(d.get("base_url") or url_base, d["token"])
-    return {"status": "ok", "items": items,
+        boot = Path(dir_base)/d["token"]/"bootstrap.sh"
+        if boot.is_file() and not boot.is_symlink():
+            pin = hashlib.sha256(boot.read_bytes()).hexdigest()
+            url = nt.publish_url(d.get("base_url") or url_base, d["token"])
+            if nt.valid_base_url(url) and url.startswith("https://"):
+                d["oneliner"] = (f'f=$(mktemp) && curl -q -fsS {url}/bootstrap.sh -o "$f" && '
+                                  f'echo "{pin}  $f" | sha256sum -c - && bash "$f"; rc=$?; rm -f "$f"; (exit "$rc")')
+    return {"status": "ok", "items": items, "agent_default": default,
             "dir_base": dir_base, "url_base": url_base,
             "repo_dir": config.APPAZ_REPO_DIR}
+
+
+@router.post("/api/node-token/agent-default")
+async def api_agent_default(request: Request):
+    if not _is_authed(request):
+        return _need_login_json()
+    data = await request.json()
+    if not isinstance(data, dict) or "ref" not in data:
+        return {"status": "error", "msg": "Выберите токен или автоматический режим."}
+    async with request.app.state.db.acquire() as conn:
+        try:
+            await nt.set_agent_default(conn, data["ref"], config.APPAZ_PUBLISH_DIR_BASE,
+                                       config.APPAZ_PUBLISH_BASE_URL)
+        except ValueError as exc:
+            return {"status": "error", "msg": str(exc)}
+        await audit_log.log_action(conn, audit_log.admin_who(request), "node_token.agent_default",
+                                   details={"automatic": data["ref"] is None})
+    return {"status": "ok"}
 
 
 @router.post("/api/node-token/toggle")
@@ -123,6 +154,7 @@ async def _run_publish(token: str, enroll_ssh: bool, pull: bool, base_url: str =
             proc.kill()
             return {"token": token, "ok": False, "output": "таймаут publish.sh (120с)"}
         text = (out or b"").decode("utf-8", "replace")
+        text = text.replace(token, "[скрыто]")
         return {"token": token, "ok": proc.returncode == 0,
                 "output": text[-4000:]}  # хвост вывода
     except Exception as e:  # noqa: BLE001

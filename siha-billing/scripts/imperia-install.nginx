@@ -1,0 +1,18 @@
+# Include inside the master TLS virtual host.
+location ~ ^/api/node/install/(?:start|preset|zones|dns|proxy|telegram|event|finish)$ {
+    limit_except POST { deny all; }
+    access_log off;
+    limit_req zone=imperia_enroll burst=18 nodelay;
+    limit_req_status 429;
+    client_max_body_size 8k;
+    client_body_buffer_size 16k;
+    proxy_pass http://unix:/run/imperia-install.sock:;
+    proxy_http_version 1.1;
+    proxy_set_header Host $server_name;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For "";
+    proxy_set_header Forwarded "";
+    proxy_set_header Cookie "";
+    proxy_set_header Authorization "";
+    proxy_read_timeout 105s;
+}

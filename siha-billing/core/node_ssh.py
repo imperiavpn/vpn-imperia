@@ -188,7 +188,11 @@ async def run(server: dict, verb: str, *args, timeout: int | None = None) -> Nod
                             known_hosts=config.NODE_SSH_KNOWN_HOSTS,  # None → без проверки host-key
                             connect_timeout=config.NODE_SSH_CONNECT_TIMEOUT,  # недоступный порт фейлит быстро, не висит весь ep_to
                         ) as conn:
-                            res = await conn.run(command, check=False)
+                            if verb == "update-agent" and args:
+                                # Keep the distribution token out of SSH command logs.
+                                res = await conn.run("update-agent --stdin", input=str(args[0]) + "\n", check=False)
+                            else:
+                                res = await conn.run(command, check=False)
                 except Exception as e:  # noqa: BLE001 — сетевые/ssh/таймаут → в .error
                     last_err = e
                     # Фатал (auth/ключ) одинаков на всех эндпоинтах (один forced-command

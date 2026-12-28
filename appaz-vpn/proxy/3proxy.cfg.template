@@ -20,17 +20,14 @@ nscache 65536
 # Таймауты (стандартные значения)
 timeouts 1 5 30 60 180 1800 15 60
 
-# Юзер для аутентификации (NL = no logging пароля в логи)
+# Пароль подставляется при запуске службы только в /run.
 users PROXY_USER:CL:PROXY_PASSWORD
 
-# Тип авторизации:
-# - сначала проверяем IP клиента (cache + iponly)
-# - потом проверяем пароль (strong)
-# Доступ разрешён ТОЛЬКО если: IP в whitelist И правильный пароль
-auth iponly strong
+# Требуются и пароль, и разрешённый адрес.
+auth strong
 
 # ACL — кто может пользоваться прокси
-allow * ALLOWED_IP
+allow PROXY_USER ALLOWED_IP
 deny *
 
 # HTTP-прокси на порту 8888

@@ -17,6 +17,11 @@ TOKEN = ("Токен бота", "password")
 BOT = ("Имя бота без @", "text")
 MAIL = ("resend", "smtp", "unisender")
 CATALOG = {
+    "cloudflare": ("Cloudflare API · ноды", {"CF_ACCOUNT_ID": ("Account ID", "text"),
+                                             "CF_INSTALL_TOKEN": ("API Token", "password")}),
+    "install-log": ("Telegram · установка нод", {"INSTALL_BOT_TOKEN": TOKEN, "INSTALL_CHAT_ID": ("Chat ID", "text")}),
+    "install-proxy": ("3proxy · установка нод", {"PROXY_LOGIN": ("Логин", "text"),
+                                                 "PROXY_PASSWORD": ("Пароль", "password")}),
     "git": ("Git / GitHub", git_account.FIELDS),
     "resend": ("Resend", {"SMTP_FROM": FROM, "RESEND_API_KEY": KEY}),
     "smtp": ("SMTP", {"SMTP_HOST": ("Сервер", "text"), "SMTP_PORT": ("Порт TLS 465 или STARTTLS 587", "number"),
@@ -31,7 +36,7 @@ CATALOG = {
 }
 CUSTOM = ("Другой API", {"name": ("Название", "text"), "endpoint": ("Адрес API (HTTPS)", "url"),
                          "token": ("Ключ доступа", "password")})
-FIELDS = {k for kind, (_, fields) in CATALOG.items() if kind != "git" for k in fields}
+FIELDS = {k for kind, (_, fields) in CATALOG.items() if kind not in ("git", "cloudflare", "install-log", "install-proxy") for k in fields}
 FIELDS.update(("SMTP_USE_TLS", "SMTP_USE_STARTTLS", "SUPPORT_TG_ENABLED", "ADMIN_EMAIL"))
 
 
@@ -196,6 +201,9 @@ def update(c, kind, action, values):
         if key == "SUPPORT_FORUM_CHAT_ID" and not re.fullmatch(r"-?[1-9]\d{0,18}", value):
             raise ValueError("Проверьте ID группы.")
         data[key] = int(value) if key in ("SMTP_PORT", "SUPPORT_FORUM_CHAT_ID") else value
+    if kind in ("cloudflare", "install-log", "install-proxy"):
+        from core.node_cloudflare import validate
+        validate(kind, data)
     persist(c, kind, data, previous, metadata(row)["credentials"] if row else {})
 
 
@@ -205,7 +213,7 @@ def setting(key):
             return owner.current(c)["email"]
         opts = {}
         for row in c.execute("SELECT * FROM integrations WHERE enabled"):
-            if row["kind"] == "git" or row["kind"] not in CATALOG:
+            if row["kind"] in ("git","cloudflare","install-log","install-proxy") or row["kind"] not in CATALOG:
                 continue
             if key in CATALOG[row["kind"]][1] or key in ("SMTP_USE_TLS", "SMTP_USE_STARTTLS", "SUPPORT_TG_ENABLED"):
                 opts.update(decode(row))

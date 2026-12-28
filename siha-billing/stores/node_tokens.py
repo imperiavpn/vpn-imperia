@@ -15,7 +15,9 @@ publish.sh, слияние FS-каталогов с метаданными БД)
 """
 from __future__ import annotations
 
+import hashlib
 import re
+from pathlib import Path
 
 _TOKEN_RE = re.compile(r"^[0-9a-f]{16,64}$")
 
@@ -57,6 +59,76 @@ def host_of(url_base) -> str:
     s = s.split("@", 1)[-1]          # убрать userinfo (на всякий)
     s = s.split("/", 1)[0]           # убрать путь
     return s.strip().strip("/")
+
+
+# Keep the reference after revocation: never switch to a different release silently.
+AGENT_DEFAULT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS node_agent_default (
+    id smallint PRIMARY KEY CHECK(id=1),
+    token_ref text NOT NULL CHECK(token_ref ~ '^[0-9a-f]{64}$')
+)
+"""
+
+
+def agent_ref(token):
+    return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
+async def get_agent_default(conn):
+    return await conn.fetchval("SELECT token_ref FROM node_agent_default WHERE id=1")
+
+
+async def set_agent_default(conn, ref, directory, master):
+    if ref is None:
+        await conn.execute("DELETE FROM node_agent_default WHERE id=1")
+        return
+    if not isinstance(ref, str) or ref not in agent_releases(await list_db(conn), directory, master):
+        raise ValueError("Раздача недоступна. Выберите опубликованный токен с SSH-ключом.")
+    await conn.execute("""INSERT INTO node_agent_default(id,token_ref) VALUES(1,$1)
+        ON CONFLICT(id) DO UPDATE SET token_ref=excluded.token_ref""", ref)
+
+
+def agent_releases(rows, directory, master):
+    """Only complete HTTPS publications with an SSH key pinned by the bootstrap."""
+    candidates = {}
+    for row in rows:
+        token = row["token"]
+        if not valid_token(token) or not row["enroll_ssh"]:
+            continue
+        folder = Path(directory) / token
+        boot, archive, digest, pubkey = files = [
+            folder / f for f in ("bootstrap.sh", "appaz-vpn.tar.gz", "appaz-vpn.tar.gz.sha256", "backend_node_key.pub")
+        ]
+        if folder.is_symlink() or any(f.is_symlink() or not f.is_file() for f in files):
+            continue
+        url = publish_url(row.get("base_url") or master, token)
+        if not url.startswith("https://") or not valid_base_url(url) or host_of(url) != host_of(master):
+            continue
+        try:
+            checksum = digest.read_text().strip()
+            bootstrap = boot.read_text()
+            key = pubkey.read_bytes()
+            if (not key.strip() or hashlib.sha256(key).hexdigest() not in bootstrap
+                    or not re.fullmatch("[0-9a-f]{64}", checksum) or checksum not in bootstrap
+                    or f'BASE_URL="{url}"' not in bootstrap or not archive.stat().st_size):
+                continue
+        except (OSError, UnicodeError):
+            continue
+        candidates[agent_ref(token)] = url
+    return candidates
+
+
+def agent_release(rows, directory, master, default=None):
+    candidates = agent_releases(rows, directory, master)
+    if default is not None:
+        if default not in candidates:
+            raise ValueError("Выбранный токен недоступен. Выберите новый токен по умолчанию в разделе «Токены нод».")
+        return candidates[default]
+    if len(candidates) > 1:
+        raise ValueError("Доступно несколько раздач. Выберите токен по умолчанию в разделе «Токены нод».")
+    if not candidates:
+        raise ValueError("Нет готовой раздачи мастера. Опубликуйте токен с SSH-ключом в разделе «Токены нод».")
+    return next(iter(candidates.values()))
 
 
 def publish_script(repo_dir: str) -> str:

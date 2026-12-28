@@ -94,19 +94,7 @@ build_report_json() {
     panel_path="${panel_path#/}"
     panel_path="${panel_path%/}"
 
-    # Пароль панели
-    if [ "$reset_pass" = "1" ]; then
-        local new_pass
-        new_pass=$(reset_panel_password "$panel_user")
-        panel_pass_line="\"pass\": \"${new_pass}\","
-    else
-        # Без сброса — пароль не показываем (в БД хеш, и так и так не получить)
-        panel_pass_line="\"pass_note\": \"password unchanged, see your password manager\","
-    fi
-
-    local api_token
-    api_token=$(get_or_create_api_token)
-
+    # Никогда не отправляем пароль или API-токен панели в отчётах.
     local nginx_ver xray_ver
     nginx_ver=$(nginx -v 2>&1 | awk -F/ '{print $2}')
     xray_ver=$(/usr/local/x-ui/bin/xray-linux-amd64 -version 2>/dev/null | head -1 | awk '{print $2}')
@@ -118,10 +106,7 @@ build_report_json() {
   "ipv6": "${ipv6}",
   "domain": "${domain}",
   "panel": {
-    "url": "https://${ip}:${panel_port}/${panel_path}/",
-    "user": "${panel_user}",
-    ${panel_pass_line}
-    "api_token": "${api_token}"
+    "configured": true
   },
   "subscription_port": 2096,
   "versions": {
@@ -143,29 +128,10 @@ send_report_to_tg() {
     local escaped
     escaped=$(echo "$json" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
     local header="🚀 <b>Server ready for master integration</b>"
-    [ "$reset_pass" = "1" ] && header="${header}
-⚠️ <b>Panel password was RESET</b> — save the new one"
-    local msg="${header}
-
-<pre>${escaped}</pre>"
-    _tg_send "$msg" "HTML"
+    _tg_send "$header
+<pre>$escaped</pre>" "HTML"
 }
 
-# Интерактивно спрашивает «сбросить пароль панели?» и шлёт отчёт.
-# Если RESET_PANEL_PASSWORD env-переменная установлена в "1" или "yes" — не спрашивает.
 report_panel_to_tg_interactive() {
-    local domain="$1"
-    local reset="0"
-    if [ -n "${RESET_PANEL_PASSWORD:-}" ]; then
-        case "$RESET_PANEL_PASSWORD" in
-            1|yes|true|Y|y) reset="1" ;;
-        esac
-    elif [ "${AUTO:-0}" = "1" ]; then
-        reset="0"  # В авто-режиме по умолчанию не сбрасываем
-    else
-        read -p "Сбросить пароль панели 3x-ui и прислать новый в Telegram? [y/N] " ans
-        [[ "$ans" =~ ^[Yy] ]] && reset="1"
-    fi
-    send_report_to_tg "$domain" "$reset"
-    echo "Отчёт отправлен в Telegram (reset=$reset)"
+    send_report_to_tg "$1"
 }

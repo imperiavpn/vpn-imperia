@@ -88,6 +88,13 @@ def parse_enroll_exit(payload: dict) -> tuple[bool, str, dict]:
         "api_token": api_token, "ssh_port": _port(payload.get("ssh_port")),
         "client_host": client_host, "extra_ips_raw": extra_ips_raw,
     }
+    if "panel_password" in payload:
+        password = payload["panel_password"]
+        if (not isinstance(password, str) or not 1 <= len(password) <= 1024
+                or any(c in password for c in ("\0", "\r", "\n"))
+                or payload.get("login") != login or not base_path):
+            return False, "invalid_panel_access", {}
+        clean["panel_password"] = password
     return True, "", clean
 
 

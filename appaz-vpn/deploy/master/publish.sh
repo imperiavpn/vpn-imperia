@@ -1,26 +1,5 @@
 #!/bin/bash
-# ============================================================================
-# publish.sh — публикация appaz-vpn/ с МАСТЕРА для раздачи нодам по HTTPS.
-#
-# Запускать НА МАСТЕРЕ (там, где лежит актуальный клон монорепы vpn-billing).
-# Пакует ТОЛЬКО подкаталог appaz-vpn/ в тарбол и кладёт его + node-bootstrap
-# в каталог, который отдаёт nginx. Бэкенд биллинга в тарбол НЕ попадает —
-# даже при утечке эндпоинта нода/чужой получат только appaz-vpn/.
-#
-# Конфиг через env (или экспортни перед запуском):
-#   REPO_DIR     клон монорепы на мастере        (по умолч. /opt/vpn-billing)
-#   PUBLISH_DIR  каталог, который отдаёт nginx    (ОБЯЗАТЕЛЬНО)
-#                — используй неугадываемый сегмент-«токен», напр.
-#                  /var/www/appaz-deploy/8f3c1a9e0b.../
-#   BASE_URL     как ноды видят PUBLISH_DIR       (ОБЯЗАТЕЛЬНО)
-#                напр. https://sihavpn.site/appaz-deploy/8f3c1a9e0b...
-#   PULL         git pull перед публикацией       (по умолч. 1)
-#
-# Пример:
-#   PUBLISH_DIR=/var/www/appaz-deploy/8f3c1a9e0b \
-#   BASE_URL=https://sihavpn.site/appaz-deploy/8f3c1a9e0b \
-#   bash deploy/master/publish.sh
-# ============================================================================
+# Build a release from explicit node runtime files only.
 set -euo pipefail
 
 REPO_DIR="${REPO_DIR:-/opt/vpn-billing}"
@@ -54,52 +33,46 @@ EXP="$(tr -d '[:space:]' < "$REPO_DIR/$SUBDIR/deploy/deploy.sh.sha256")"
 ACT="$(sha256sum "$REPO_DIR/$SUBDIR/deploy/deploy.sh" | awk '{print $1}')"
 [ "$EXP" = "$ACT" ] || { err "SHA256 deploy.sh не совпал — кто-то правил deploy.sh без пересчёта хеша? Прерываю."; exit 1; }
 
+
+[[ "$BASE_URL" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?(/[a-zA-Z0-9._~-]+)+$ ]] || { err "Требуется HTTPS URL"; exit 1; }
+[[ "${MASTER_API_HOST:-}" =~ ^([a-zA-Z0-9.-]+(:[0-9]+)?)?$ ]] || exit 1
+[[ ! -L "$PUBLISH_DIR" ]] || exit 1
 mkdir -p "$PUBLISH_DIR"
-
-# 1) Тарбол ТОЛЬКО appaz-vpn/ (появится префикс appaz-vpn/ внутри архива)
-log "Пакую $SUBDIR/ -> appaz-vpn.tar.gz"
-tar czf "$PUBLISH_DIR/appaz-vpn.tar.gz" -C "$REPO_DIR" "$SUBDIR"
-sha256sum "$PUBLISH_DIR/appaz-vpn.tar.gz" | awk '{print $1}' > "$PUBLISH_DIR/appaz-vpn.tar.gz.sha256"
-
-# 2) node-bootstrap с зашитым BASE_URL
-# MASTER_API_HOST — стабильный хост нода→мастер API (EDGE_MASTER_ADDR). Пусто → нода берёт
-# host из BASE_URL (обратная совместимость). Биллинг передаёт его в publish_env.
-MASTER_API_HOST="${MASTER_API_HOST:-}"
-log "Рендерю bootstrap.sh для нод (BASE_URL=$BASE_URL, API-host=${MASTER_API_HOST:-из BASE_URL})"
-sed -e "s|@BASE_URL@|$BASE_URL|g" -e "s|@MASTER_API_HOST@|$MASTER_API_HOST|g" \
-    "$TEMPLATE" > "$PUBLISH_DIR/bootstrap.sh"
-
-chmod 0644 "$PUBLISH_DIR/appaz-vpn.tar.gz" "$PUBLISH_DIR/appaz-vpn.tar.gz.sha256" "$PUBLISH_DIR/bootstrap.sh"
-
-# 3) Публичный backend-ключ (forced-command) — чтобы ГОЛЫЙ one-liner тоже подтянул
-#    его и нода сразу управлялась мастером по SSH (иначе ключ инжектит ТОЛЬКО
-#    node-cmd.sh → bootstrap без него оставлял ноду без backend-SSH, см.
-#    bootstrap-node.sh.template §backend-key). Это ПУБЛИЧНЫЙ ключ (не приватный
-#    вход на мастер) — отдавать по HTTPS безопасно; forced-command+no-pty делают
-#    его бесполезным без приватного ключа бэкенда (в credstore). Источник — тот же,
-#    что у node-cmd.sh (BACKEND_NODE_PUBKEY_FILE или /root/backend_node_key.pub).
-# PUBLISH_PUBKEY: 1 (деф) — класть pubkey в раздачу (нода подтянет backend-SSH);
-# 0 — НЕ класть + убрать если был (осознанно «ручная» нода без backend-SSH). Это
-# тумблер из админки (2.2): пер-токен выбор «подключать ноду к мастеру по SSH».
-PUBLISH_PUBKEY="${PUBLISH_PUBKEY:-1}"
-PUBKEY_SRC="${BACKEND_NODE_PUBKEY_FILE:-/root/backend_node_key.pub}"
-if [ "$PUBLISH_PUBKEY" != "1" ]; then
-    rm -f "$PUBLISH_DIR/backend_node_key.pub" 2>/dev/null || true
-    log "backend-pubkey НЕ публикуется (PUBLISH_PUBKEY=$PUBLISH_PUBKEY) — нода без backend-SSH (осознанно)"
-elif [ -s "$PUBKEY_SRC" ]; then
-    install -m 0644 "$PUBKEY_SRC" "$PUBLISH_DIR/backend_node_key.pub"
-    log "✓ backend-pubkey опубликован ($PUBKEY_SRC → backend_node_key.pub)"
-else
-    # Не фейлим публикацию: мастер мог ещё не завести ключ. Но предупредим — иначе
-    # ноды с голого one-liner не будут управляться по SSH (как было в Bug #4).
-    rm -f "$PUBLISH_DIR/backend_node_key.pub" 2>/dev/null || true
-    warn "backend-pubkey НЕ найден ($PUBKEY_SRC) → ноды с голого one-liner не подтянут"
-    warn "  SSH-ключ. Один раз на бэкенде: siha-billing/scripts/setup_node_ssh_key.sh,"
-    warn "  затем повтори publish.sh (или заводи ноды через node-cmd.sh с инжектом ключа)."
+exec 9<"$PUBLISH_DIR"
+flock -w 15 9
+stage=$(mktemp -d "$PUBLISH_DIR/.release-XXXXXXXX")
+trap 'rm -f "$stage"/{appaz-vpn.tar.gz,appaz-vpn.tar.gz.sha256,bootstrap.sh,backend_node_key.pub}; rmdir "$stage"' EXIT
+files=(
+    deploy/{apply-templates,bind-nginx-ip,deploy,disk-audit,enable-exit-relay,finalize-node,fix-hysteria-hopping,hide-behind-nginx,hold-session,init-server,install-backend-key}.sh
+    deploy/{mask-hysteria-ip,migrate-unix-sockets,net-stabilize,net-tune,node-agent,node-doctor,node-stability,patch-nginx-node,set-egress-ip,setup-egress,update-agent}.sh
+    deploy/lib/{enroll,notify,presets,report,ssh-harden,xui-db,xui-tls}.sh deploy/deploy.sh.sha256
+    nginx/{appaz,nginx}.conf proxy/{3proxy.cfg.template,3proxy.service,render-3proxy.sh}
+    security/{99-appaz-hardening.conf,fail2ban-jail.local,logrotate-xray,logrotate-x-ui,nginx-badbots.conf,nginx-tlsjunk.conf,nginx-authabuse.conf}
+    website/index.html
+)
+paths=()
+for f in "${files[@]}"; do
+    src="$REPO_DIR/$SUBDIR/$f"
+    [[ -f "$src" && "$(realpath "$src")" == "$src" ]] || { err "Недоступен $f"; exit 1; }
+    paths+=("$SUBDIR/$f")
+done
+tar --no-recursion -czf "$stage/appaz-vpn.tar.gz" -C "$REPO_DIR" "${paths[@]}"
+diff -q <(printf '%s\n' "${paths[@]}") <(tar -tzf "$stage/appaz-vpn.tar.gz") >/dev/null
+hash=$(sha256sum "$stage/appaz-vpn.tar.gz" | cut -d' ' -f1)
+printf '%s\n' "$hash" >"$stage/appaz-vpn.tar.gz.sha256"
+pub=none
+key="${BACKEND_NODE_PUBKEY_FILE:-/root/backend_node_key.pub}"
+if [[ ${PUBLISH_PUBKEY:-1} == 1 ]]; then
+    [[ -s "$key" ]] && grep -Eq '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[^ ]+) ' "$key" &&
+        [[ $(awk 'END{print NR}' "$key") == 1 ]] || { err "Публичный ключ не найден или невалиден"; exit 1; }
+    install -m0644 "$key" "$stage/backend_node_key.pub"
+    pub=$(sha256sum "$stage/backend_node_key.pub" | cut -d' ' -f1)
 fi
-
-log "✓ Опубликовано в $PUBLISH_DIR"
-echo
-log "Команда для НОВОЙ ноды (root):"
-echo "    curl -sSL $BASE_URL/bootstrap.sh | bash"
-echo
+sed -e "s|@BASE_URL@|$BASE_URL|g" -e "s|@MASTER_API_HOST@|${MASTER_API_HOST:-}|g" \
+    -e "s|@ARCHIVE_HASH@|$hash|g" -e "s|@PUBLIC_HASH@|$pub|g" "$TEMPLATE" >"$stage/bootstrap.sh"
+bash -n "$stage/bootstrap.sh"
+chmod 0644 "$stage"/*
+if [[ "$pub" == none ]]; then rm -f "$PUBLISH_DIR/backend_node_key.pub"
+else mv -f "$stage/backend_node_key.pub" "$PUBLISH_DIR/"; fi
+for f in appaz-vpn.tar.gz appaz-vpn.tar.gz.sha256 bootstrap.sh; do mv -f "$stage/$f" "$PUBLISH_DIR/$f"; done
+log "Опубликован проверенный комплект установки."

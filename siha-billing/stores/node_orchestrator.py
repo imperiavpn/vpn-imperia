@@ -38,7 +38,7 @@ import socket
 from dataclasses import dataclass, field
 
 from core import config, db, node_ssh
-from stores import bypass, server_store
+from stores import bypass, server_store, node_tokens
 
 log = logging.getLogger(__name__)
 
@@ -706,22 +706,25 @@ def partition_agent_targets(servers: list[dict]) -> tuple[list[dict], list[dict]
     return eligible, skipped
 
 
-async def update_all_agents(*, base_url: str | None = None, actor: str = "admin") -> dict:
+async def update_all_agents(*, actor: str = "admin") -> dict:
     """Обновить node-agent (deploy/) на ВКЛЮЧЁННЫХ нодах ОДНОЙ операцией — глагол
     `update-agent` по forced-command SSH (нода сама тянет свежий тарбол с мастера
-    и подменяет deploy/). base_url — URL раздачи мастера (дефолт
-    `config.NODE_DEPLOY_BASE_URL`). Ноды обновляются ПАРАЛЛЕЛЬНО (независимы);
+    и подменяет deploy/). Выбор раздачи задаётся в «Токены нод». Ноды обновляются параллельно,
     ошибка одной не рвёт остальные. Идемпотентно. Единый источник нод — таблица
     `servers` (SSH-порт из карточки, `node_ssh` берёт `server.ssh_port`).
     **Выключенные (is_active=false) и безадресные ноды ПРОПУСКАЕМ** (см.
     `partition_agent_targets`) — не трогаем и не вешаем на них батч. Каждый прогон
     ограничен пер-нодовым потолком времени, чтобы недоступная ВКЛЮЧЁННАЯ нода не
     выбила шлюзовой 504. Возврат: {ok, updated, failed, results:[…], skipped:[…]}."""
-    url = (base_url or config.NODE_DEPLOY_BASE_URL or "").strip()
-    if not url:
-        return {"ok": False, "error": "NODE_DEPLOY_BASE_URL не задан (Админка → Файлы → business_settings.json)"}
     pool = await db.get_pool()
     async with pool.acquire() as conn:
+        default = await node_tokens.get_agent_default(conn)
+        try:
+            url = node_tokens.agent_release(await node_tokens.list_db(conn),
+                                            config.APPAZ_PUBLISH_DIR_BASE, config.APPAZ_PUBLISH_BASE_URL,
+                                            default=default)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc), "code": "select_agent_token"}
         servers = await server_store.list_servers(conn)
 
     eligible, skipped = partition_agent_targets(servers)

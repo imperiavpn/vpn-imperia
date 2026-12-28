@@ -6157,7 +6157,8 @@ async def node_token_auth(request: Request):
     token = str(body.get("token") or "").strip().lower()
     if not _node_deploy_token_ok(token):
         return JSONResponse({"ok": False, "msg": "unknown_token"}, status_code=404)
-    if not config.NODE_TOKEN_PASSWORD_ENABLED:
+    installing = body.get("install") is True
+    if not config.NODE_TOKEN_PASSWORD_ENABLED and not installing:
         return {"ok": True, "ticket": ""}
     from stores import node_token_auth, node_tokens
     async with app.state.db.acquire() as conn:
@@ -6177,13 +6178,22 @@ async def node_token_auth(request: Request):
         if cnt > 30:
             return JSONResponse({"ok": False, "msg": "rate_limited"}, status_code=429)
     except Exception:
-        log.warning("token-auth rate-limit check failed (redis) tok=%s…", token[:8])
-    if not node_token_auth.check_password(password, pw_hash):
-        log.warning("token-auth bad password tok=%s…", token[:8])
+        log.warning("token-auth rate-limit check failed (redis)")
+    if not await asyncio.to_thread(node_token_auth.check_password, password, pw_hash):
+        log.warning("token-auth bad password")
         return JSONResponse({"ok": False, "msg": "bad_password"}, status_code=403)
     ticket = node_token_auth.make_ticket(config.ADMIN_SECRET, token, now=int(time.time()))
-    log.info("token-auth ok tok=%s…", token[:8])
-    return {"ok": True, "ticket": ticket, "ttl": node_token_auth.TICKET_TTL_SEC}
+    log.info("token-auth ok")
+    result = {"ok": True, "ticket": ticket, "ttl": node_token_auth.TICKET_TTL_SEC}
+    if installing:
+        from stores import node_presets
+        try:
+            async with app.state.db.acquire() as conn:
+                result["grant"] = await node_presets.password_grant(
+                    conn, token, pw_hash, request.headers.get("x-real-ip", ""))
+        except ValueError:
+            return JSONResponse({"ok": False, "msg": "invalid_source"}, status_code=403)
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
 def _pw_confirm_page(title: str, msg: str) -> str:
@@ -6285,8 +6295,16 @@ async def node_enroll_exit(request: Request):
     safe, reason = security_utils.is_safe_external_host(clean["host"])
     if not safe:
         return JSONResponse({"status": "error", "msg": f"host отклонён: {reason}"}, status_code=400)
-    from stores import server_flags, server_store as _ss
-    async with app.state.db.acquire() as conn:
+    from stores import panel_access, server_flags, server_store as _ss
+    panel = None
+    if "panel_password" in clean:
+        try:
+            panel = panel_access.prepare(clean)
+        except ValueError:
+            return JSONResponse({"status": "error", "msg": "invalid_panel_address"}, status_code=400)
+        except RuntimeError:
+            return JSONResponse({"status": "error", "msg": "panel_encryption_unavailable"}, status_code=503)
+    async with app.state.db.acquire() as conn, conn.transaction():
         # Флаг (клиентское имя) резолвим по НОМЕРУ из управляемого списка мастера — строго
         # из server_flags (нода прислать произвольный текст display_name не может).
         _dn = ""
@@ -6321,6 +6339,8 @@ async def node_enroll_exit(request: Request):
                 "api_token": clean["api_token"], "ssh_port": clean["ssh_port"],
                 "is_active": False,
             })
+        if panel:
+            await panel_access.save(conn, card_id, panel)
         bek_host = await conn.fetchval("SELECT bek_host FROM servers WHERE id=$1", card_id)
         # Доп-IP карточки (domain_pool): снести протухшие от прошлого владельца + добавить
         # РЕАЛЬНЫЕ публичные IP ЭТОЙ ноды (минус главный host и bek). Пустой список → только чистка.

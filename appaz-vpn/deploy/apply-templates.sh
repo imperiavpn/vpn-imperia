@@ -202,16 +202,41 @@ PANEL_PORT="$(xui_get XUI_PANEL_PORT)"
 PANEL_PATH="$(xui_get XUI_WEB_BASE_PATH)"; PANEL_PATH="${PANEL_PATH#/}"; PANEL_PATH="${PANEL_PATH%/}"
 PANEL_TOKEN="$(xui_get XUI_API_TOKEN)"
 PANEL_BASE="${PANEL_BASE:-https://127.0.0.1:${PANEL_PORT}/${PANEL_PATH}}"
+panel_headers=()
+if [[ "${NODE_DOMAIN:-}" =~ ^[a-zA-Z0-9.-]+$ ]]; then panel_headers=(-H "Host: $NODE_DOMAIN"); fi
 [ -n "$PANEL_TOKEN" ] || die "нет XUI_API_TOKEN в $XUI_RESULT (панель без API-токена)"
 
 # ── 1. Тянем ВКЛючённые шаблоны с мастера ──
-log "Тяну шаблоны с мастера: ${TEMPLATES_URL} (токен ${TEMPLATES_TOKEN:0:8}…)"
+log "Получаю включённые шаблоны мастера"
 tpl_json="$($CURL -fsSL "${TEMPLATES_URL}?token=${TEMPLATES_TOKEN}" 2>/dev/null)" \
   || die "не удалось получить шаблоны с мастера (токен отозван? флаг NODE_TEMPLATES_SERVE_ENABLED?)"
 printf '%s' "$tpl_json" | jq -e '.templates' >/dev/null 2>&1 \
-  || die "ответ мастера без .templates: $(printf '%s' "$tpl_json" | head -c 200)"
+  || die "Ответ мастера не содержит списка шаблонов"
 n_tpl="$(printf '%s' "$tpl_json" | jq -r '.templates | length')"
 [ "${n_tpl:-0}" -gt 0 ] 2>/dev/null || { log "Нет включённых шаблонов — выходим."; exit 0; }
+
+# Choose from the exact snapshot used below, before socket, nginx or panel changes.
+if [[ ${CHOOSE_TEMPLATES:-0} == 1 ]]; then
+  log "Создать на ноде подключения из шаблонов мастера?"
+  jq -r '.templates | to_entries[] | "\(.key+1)) \(.value.name // "Без имени")  [#\(.value.id)]"' <<<"$tpl_json" >&2
+  while :; do
+    printf 'Enter или all — все, номера через пробел (1 3), 0 или n — пропустить: ' >&2
+    read -r -a choices || { log "Нет ввода — пропуск"; exit 20; }
+    if (( ${#choices[@]} == 0 )); then break; fi
+    if (( ${#choices[@]} == 1 )); then
+      case "${choices[0]}" in all|ALL) break ;; n|N|0) log "Шаблоны пропущены"; exit 20 ;; esac
+    fi
+    valid=1
+    for i in "${choices[@]}"; do
+      if ! [[ "$i" =~ ^[1-9][0-9]{0,6}$ && "$i" -le "$n_tpl" ]]; then valid=0; break; fi
+    done
+    if (( !valid )); then log "Нужны номера от 1 до $n_tpl."; continue; fi
+    tpl_json=$(jq -c --arg ids "${choices[*]}" \
+      '($ids|split(" ")|map(tonumber-1)|unique) as $sel | .templates |= [.[$sel[]]]' <<<"$tpl_json") || exit 1
+    n_tpl=$(jq '.templates|length' <<<"$tpl_json") || exit 1
+    break
+  done
+fi
 
 # ── 1b. Если шаблоны слушают unix-сокеты — готовим /run/xray + RuntimeDirectory ДО создания.
 ensure_xray_runtime_dir
@@ -219,7 +244,7 @@ ensure_xray_runtime_dir
 # ── 2. Что уже есть на панели (идемпотентность: маркеры @tpl + занятые порты) ──
 # -k: панель слушает 127.0.0.1 с ДОМЕННЫМ сертом → verify по IP не проходит (это
 # локальный self-доступ, как у биллинга verify=False). Без -k curl падал молча → пусто.
-list_json="$($CURL -fksSL -H "Authorization: Bearer ${PANEL_TOKEN}" -H "Accept: application/json" \
+list_json="$($CURL -fksSL "${panel_headers[@]}" -H "Authorization: Bearer ${PANEL_TOKEN}" -H "Accept: application/json" \
   "${PANEL_BASE}/panel/api/inbounds/list" 2>/dev/null)" || list_json='{"obj":[]}'
 used_ports=" $(printf '%s' "$list_json" | jq -r '(.obj // [])[].port' 2>/dev/null | tr '\n' ' ') "
 used_tpls=" $(printf '%s' "$list_json" | jq -r '(.obj // [])[].remark // ""' 2>/dev/null \
@@ -287,7 +312,7 @@ for i in $(seq 0 $((n_tpl-1))); do
   fi
   # -k (self-серт панели по IP). БЕЗ -f: на 4xx берём тело с .msg (видим реальную
   # причину); код пишем через -w, чтобы при пустом теле показать HTTP-статус.
-  _add_out="$($CURL -ksSL -w $'\n%{http_code}' -X POST -H "Authorization: Bearer ${PANEL_TOKEN}" \
+  _add_out="$($CURL -ksSL -w $'\n%{http_code}' -X POST "${panel_headers[@]}" -H "Authorization: Bearer ${PANEL_TOKEN}" \
     -H "Content-Type: application/json" -H "Accept: application/json" \
     --data "$payload" "${PANEL_BASE}/panel/api/inbounds/add" 2>/dev/null)"
   _code="${_add_out##*$'\n'}"; resp="${_add_out%$'\n'*}"

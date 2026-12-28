@@ -20,7 +20,7 @@ cat > "$TMP/fakecurl" <<'FAKE'
 url=""; data=""; wfmt=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --data) data="$2"; shift 2;;
+    --data-binary) [ "$2" = @- ] || exit 1; data=$(cat); shift 2;;
     -w) wfmt="$2"; shift 2;;
     -H|-X) shift 2;;
     http://*|https://*) url="$1"; shift;;
@@ -64,6 +64,12 @@ echo "$p" | jq -e . >/dev/null 2>&1 && ok "exit payload — валидный JSO
   && [ "$(echo "$p" | jq -r '.extra_ips')" = "203.0.113.5 5.6.7.8" ] \
   && [ "$(echo "$p" | jq -r '.port')" = "443" ] \
   && ok "exit поля + client_host + extra_ips + порт 443 целы" || bad "exit поля неверны: $p"
+
+secret='sample $secret "\\ with spaces'
+panel=$(enroll_exit_payload tok new "" host 8.8.8.8 443 path usr tok 2922 "" domain.invalid "" "$secret")
+[[ $(jq -r '.panel_password' <<<"$panel") == "$secret" ]] && ok "пароль без обрезки" || bad "пароль"
+jq -e 'has("panel_password")|not' <<<"$p" >/dev/null || bad "legacy payload"
+( export ENROLL_BASE=http://example.invalid; enroll_post enroll-exit "$panel" ) && bad "HTTP запрещён"
 
 echo "== флаги: меню/счётчик (чистые, jq) =="
 _fjson='{"flags":[{"id":2,"label":"🇳🇱 Нидерланды"},{"id":5,"label":"🇫🇮 Финляндия"}]}'

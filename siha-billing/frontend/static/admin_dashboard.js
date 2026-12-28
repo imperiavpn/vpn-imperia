@@ -16,6 +16,7 @@ const TAB_TITLES = {
   telemetry:'Исследование логов', debugkeys:'Debug-ключи',
 };
 function switchTab(t){
+  closePanelAccess();
   ['dashboard','servers','pools','users','plans','payments','events','domains','cdnfronts','edgedomains','nodetokens','conntemplates','inbounds','files','bot','sub-settings','landing','content','system','errors','audit','xrayretry','antifraud','promo','notifications','telemetry','debugkeys'].forEach(n=>{
     const v=document.getElementById('view-'+n); if(v) v.classList.toggle('hidden', n!==t);
     // C.0: новая nav-стилизация. active — с левым акцентом + белый текст;
@@ -40,7 +41,10 @@ function switchTab(t){
   if(t==='domains') loadDomains();
   if(t==='cdnfronts') loadCdnFronts();
   if(t==='edgedomains') loadEdgeDomains();
-  if(t==='nodetokens'){ loadNodeTokens(); loadServerFlags(); }
+  if(t==='nodetokens'){
+    loadServerFlags();
+    return Promise.all([loadNodeTokens(),loadInstallPresets()]);
+  }
   if(t==='conntemplates') loadConnTemplates();
   if(t==='inbounds') loadInbounds();
   if(t==='files') loadFilesList();
@@ -701,9 +705,9 @@ async function loadServers(){
     const poolBadges=pools.length
       ? `<div class="text-[10px] mt-1"><span class="text-gray-500"><i class="fa-solid fa-layer-group mr-1"></i>Пулы:</span> ${pools.map(n=>`<span class="bg-gray-700/70 text-gray-300 px-1.5 py-0.5 rounded ml-1">${esc(n)}</span>`).join('')}</div>`
       : `<div class="text-[10px] mt-1 text-gray-600"><i class="fa-solid fa-layer-group mr-1"></i>Не в пулах</div>`;
-    return `<div class="bg-gray-800 rounded-2xl p-4 border border-gray-700 flex items-center justify-between gap-3" data-server-id="${s.id}">
+    return `<div class="bg-gray-800 rounded-2xl p-4 border border-gray-700 flex items-center justify-between gap-3" data-server-id="${s.id}" data-active="${s.is_active?1:0}">
       <div class="min-w-0"><div class="font-bold flex items-center gap-2 flex-wrap"><span class="w-2.5 h-2.5 rounded-full ${dot}" data-dot></span><span class="text-xs text-gray-500 font-mono">#${s.id}</span> ${esc(s.name)} ${dispBadge} <span class="text-xs text-gray-500" data-status>${st}</span></div>
-      <div class="text-xs text-gray-400 mt-1 truncate">${esc(s.scheme)}://${esc(s.host)}:${s.port}/${esc(s.base_path)}</div>
+      <div class="text-xs text-gray-400 mt-1 truncate">${esc(s.scheme)}://${esc(s.host)}:${s.port}</div>
       <div class="text-[10px] mt-1 bg-gray-900 inline-block px-2 py-0.5 rounded border border-gray-700">
          API: <b class="text-gray-400">${esc(s.host)}</b> <span class="mx-1 text-gray-600">|</span>
          Клиентам: <b class="${s.client_host ? 'text-blue-400' : 'text-gray-400'}">${esc(s.client_host || s.host)}</b>
@@ -714,33 +718,114 @@ async function loadServers(){
       <div class="flex items-center gap-2 flex-shrink-0">
         <button onclick="testServerById(${s.id})" title="Проверить" class="bg-gray-700 hover:bg-gray-600 w-9 h-9 rounded-lg"><i class="fa-solid fa-plug-circle-check"></i></button>
         <button onclick="toggleServer(${s.id})" title="Вкл/выкл" class="bg-gray-700 hover:bg-gray-600 w-9 h-9 rounded-lg"><i class="fa-solid fa-power-off ${s.is_active?'text-green-400':'text-gray-500'}"></i></button>
+        ${s.panel?`<button type="button" onclick="openPanelAccess(${s.id})" title="Доступ к панели 3x-ui" aria-label="Доступ к панели 3x-ui" aria-haspopup="dialog" class="bg-gray-700 hover:bg-gray-600 w-9 h-9 rounded-lg"><i class="fa-solid fa-key text-amber-300"></i></button>`:''}
         <button onclick="openProvisionModal(${s.id})" title="Провижн ноды (SSH)" class="bg-gray-700 hover:bg-gray-600 w-9 h-9 rounded-lg"><i class="fa-solid fa-ellipsis-vertical"></i></button>
         <button onclick="openServerModal(${s.id})" title="Изменить" class="bg-gray-700 hover:bg-gray-600 w-9 h-9 rounded-lg"><i class="fa-solid fa-pen"></i></button>
         <button onclick="deleteServer(${s.id})" title="Удалить" class="bg-red-600/20 text-red-400 hover:bg-red-600/30 w-9 h-9 rounded-lg"><i class="fa-solid fa-trash-can"></i></button>
       </div></div>`;
   }).join('');
+  closePanelAccess();
   refreshServersHealth();
 }
+
+function closePanelAccess(){
+  const panel=document.getElementById('panel-access-dialog');
+  if(!panel) return;
+  panel.hidePassword();
+  panel.close();
+  panel.remove();
+}
+function openPanelAccess(id){
+  const server=servers.find(s=>s.id===id);
+  if(!server?.panel) return;
+  closePanelAccess();
+  const panel=document.createElement('dialog');
+  panel.className='panel-access';
+  panel.id='panel-access-dialog';
+  panel.setAttribute('aria-labelledby','panel-access-title');
+  panel.innerHTML=`
+    <header><h3 id="panel-access-title">Доступ к панели 3x-ui — #${id} ${esc(server.name)}</h3>
+      <button type="button" data-close aria-label="Закрыть" autofocus>×</button></header>
+    <a href="${esc(server.panel.url)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">${esc(server.panel.url)}</a>
+    <div><span>Логин</span><code data-login>${esc(server.panel.login)}</code><button type="button" data-action="login" aria-label="Копировать логин">Копировать</button></div>
+    <div><span>Пароль</span><code data-password>********</code><button type="button" data-action="show">Показать</button><button type="button" data-action="copy" aria-label="Копировать пароль">Копировать</button></div>
+    <p role="status"></p>`;
+  const message=panel.querySelector('[role=status]');
+  panel.querySelector('[data-close]').onclick=closePanelAccess;
+  const field=panel.querySelector('[data-password]'), show=panel.querySelector('[data-action="show"]');
+  let timer;
+  function hide(){
+    clearTimeout(timer);
+    timer=null;
+    field.textContent='********';
+    show.textContent='Показать';
+  }
+  panel.onclose=()=>{hide();panel.remove();};
+  panel.hidePassword=hide;
+  document.body.append(panel);
+  panel.showModal();
+  panel.onclick=async event=>{
+    if(event.target===panel){
+      const r=panel.getBoundingClientRect();
+      if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom) closePanelAccess();
+      return;
+    }
+    const button=event.target.closest('button[data-action]');
+    if(!button || button.disabled) return;
+    message.textContent='';
+    const action=button.dataset.action;
+    if(action==='show' && timer){hide();return;}
+    button.disabled=true;
+    try{
+      let text;
+      if(action==='login'){
+        text=panel.querySelector('[data-login]').textContent;
+      }else{
+        const res=await fetch('/admin/api/server/'+id+'/panel-password',{method:'POST',cache:'no-store'});
+        if(!res.ok) throw Error();
+        text=(await res.json()).password;
+        if(!text || !panel.open || document.hidden) return;
+      }
+      if(action==='show'){
+        field.textContent=text;
+        show.textContent='Скрыть';
+        timer=setTimeout(hide,30000);
+      }else{
+        await navigator.clipboard.writeText(text);
+        message.textContent=action==='login'?'Логин скопирован':'Пароль скопирован';
+      }
+    }catch(e){message.textContent='Проверьте сессию и доступ к буферу обмена.';}
+    finally{button.disabled=false;}
+  };
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden) document.getElementById('panel-access-dialog')?.hidePassword();
+});
+window.addEventListener('pagehide',closePanelAccess);
+
+// Для каждой карточки учитываем только последнюю начатую проверку.
+const serverChecks=new WeakMap();
+function renderServerHealth(row,ok,msg){
+  const dot=row.querySelector('[data-dot]'), status=row.querySelector('[data-status]'), health=row.querySelector('[data-health]');
+  const active=row.dataset.active==='1';
+  dot.classList.remove('bg-yellow-500','animate-pulse','bg-gray-600','bg-green-500','bg-red-500');
+  dot.classList.add(ok?'bg-green-500':'bg-red-500');
+  status.textContent=active?(ok?'Включён':'ОШИБКА'):(ok?'Выключен · Тест OK':'Выключен · ОШИБКА');
+  status.className=ok?'text-xs text-green-400':'text-xs text-red-400 font-semibold';
+  health.className=ok?'text-xs mt-1 hidden':'text-xs text-red-400 mt-1 break-all';
+  health.textContent=ok?'':(msg||'недоступен');
+}
 async function refreshServersHealth(){
+  const check=Symbol(), rows=new Map();
+  document.querySelectorAll('#servers-list [data-server-id]').forEach(row=>{
+    rows.set(row.dataset.serverId,row);
+    serverChecks.set(row,check);
+  });
   try{
     const j=await(await fetch('/admin/api/servers/health')).json();
     (j.results||[]).forEach(r=>{
-      const row=document.querySelector(`[data-server-id="${r.id}"]`); if(!row)return;
-      const dot=row.querySelector('[data-dot]'), status=row.querySelector('[data-status]'), health=row.querySelector('[data-health]');
-      dot.classList.remove('bg-yellow-500','animate-pulse','bg-gray-600','bg-green-500','bg-red-500');
-      if(r.ok){
-        dot.classList.add('bg-green-500');
-        status.innerText='Включён';
-        status.className='text-xs text-green-400';
-        health.classList.add('hidden');
-      }else{
-        dot.classList.add('bg-red-500');
-        status.innerText='ОШИБКА';
-        status.className='text-xs text-red-400 font-semibold';
-        health.classList.remove('hidden');
-        health.className='text-xs text-red-400 mt-1 break-all';
-        health.innerText=r.msg||'недоступен';
-      }
+      const row=rows.get(String(r.id));
+      if(row && serverChecks.get(row)===check) renderServerHealth(row,r.ok,r.msg);
     });
   }catch(e){/* пусть остаётся жёлтый — пользователь увидит что чек не прошёл */}
 }
@@ -904,9 +989,35 @@ async function deleteServer(id){if(!await uiConfirm('Удалить сервер
 async function toggleServer(id){await fetch('/admin/api/server/toggle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});loadServers();}
 function showTest(el,j){el.classList.remove('hidden','bg-green-500/20','text-green-400','bg-red-500/20','text-red-400','bg-gray-700','text-gray-300');
   const ok=j.status==='ok'; el.classList.add(ok?'bg-green-500/20':'bg-red-500/20',ok?'text-green-400':'text-red-400'); el.innerText=(ok?'✅ ':'❌ ')+(j.msg||'');}
-async function testServer(){const el=document.getElementById('test-result');el.classList.remove('hidden');el.className='text-sm mt-3 px-3 py-2 rounded-lg bg-gray-700 text-gray-300';el.innerText='Проверяю...';
-  showTest(el, await(await fetch('/admin/api/server/test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(serverForm())})).json());}
-async function testServerById(id){const j=await(await fetch('/admin/api/server/test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})})).json();alert((j.status==='ok'?'✅ ':'❌ ')+(j.msg||''));}
+async function runServerTest(data){
+  const row=data.id && document.querySelector(`#servers-list [data-server-id="${data.id}"]`);
+  const check=Symbol();
+  if(row) serverChecks.set(row,check);
+  let result;
+  try{
+    const response=await fetch('/admin/api/server/test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+    if(response.ok) result=await response.json();
+    if(!result?.status) result={status:'error',msg:'Ошибка проверки (HTTP '+response.status+')'};
+  }catch(e){
+    result={status:'error',msg:'Не удалось получить ответ от сервера проверки'};
+  }
+  if(row){
+    if(!row.isConnected || serverChecks.get(row)!==check) return;
+    renderServerHealth(row,result.status==='ok',result.msg);
+  }
+  return result;
+}
+async function testServer(){
+  const el=document.getElementById('test-result');
+  el.className='text-sm mt-3 px-3 py-2 rounded-lg bg-gray-700 text-gray-300';
+  el.innerText='Проверяю...';
+  const j=await runServerTest(serverForm());
+  if(j) showTest(el,j);
+}
+async function testServerById(id){
+  const j=await runServerTest({id});
+  if(j) alert((j.status==='ok'?'✅ ':'❌ ')+(j.msg||''));
+}
 
 /* ---- M5: провижн ноды (SSH-оркестрация M4) ---- */
 function provBtn(id,verb,icon,label,primary){
@@ -2231,13 +2342,9 @@ async function runGlobalRebalance(){
 
 // «Обновить агент» (вкладка Серверы). Обновляет node-agent (deploy/) на ВСЕХ нодах
 // через backend-SSH (глагол update-agent; нода сама тянет свежий тарбол с мастера).
-// Единый источник нод — карточки серверов (SSH-порт). Перед этим на мастере
-// переупакуй тарбол (publish.sh) и задай NODE_DEPLOY_BASE_URL в business_settings.
 async function updateNodeAgents(){
-  if(!await uiConfirm('Обновить node-agent на ВСЕХ нодах?\n\n'
-    + 'Каждая нода сама подтянет свежий тарбол с мастера (глагол update-agent по '
-    + 'backend-SSH). Убедись, что на мастере уже переупакован тарбол (publish.sh) '
-    + 'и задан NODE_DEPLOY_BASE_URL в business_settings.')) return;
+  if(!await uiConfirm('Обновить агент на всех включённых нодах?\n\n'
+    + 'Ноды скачают архив через HTTPS. Перед обновлением опубликуйте свежую версию в разделе «Токены нод».')) return;
   // НЕ «проглатывать» ошибку: раздельно ловим сеть и разбор JSON, проверяем HTTP-код
   // И j.status, и НИКОГДА не показываем «Готово» на неуспехе (раньше при 500/непонятном
   // теле j.msg был undefined → алертилось ложное «Готово»).
@@ -2253,6 +2360,14 @@ async function updateNodeAgents(){
   if(!resp.ok && !j.msg){
     alert('❌ Ошибка сервера (HTTP '+resp.status+'): '
       +(j.detail?JSON.stringify(j.detail):'см. journalctl -u sihaadmin')); return;
+  }
+  if(j.code==='select_agent_token'){
+    if(await uiConfirm(j.msg,{title:'Нужен токен обновления',okText:'Перейти в «Токены нод»'})){
+      await switchTab('nodetokens');
+      document.getElementById('nt-agent-settings').scrollIntoView({block:'center'});
+      document.getElementById('nt-agent-default').focus({preventScroll:true});
+    }
+    return;
   }
   const r=j.result||{};
   const lines=(r.results||[]).map(x=>(x.ok?'✅ ':'❌ ')+(x.name||('#'+x.server_id))
@@ -2270,8 +2385,6 @@ async function updateNodeAgents(){
   const hints =
       (j.flag_enabled===false
         ? '\n\n⚠ NODE_SSH_ENABLED выключен — включи в Админка → Файлы → business_settings.json и перезапусти sihaadmin.' : '')
-    + (/NODE_DEPLOY_BASE_URL/.test(j.msg||'')
-        ? '\n\n⚠ Задай NODE_DEPLOY_BASE_URL (URL раздачи мастера, напр. https://sihavpn.site/appaz-deploy/<ТОКЕН>) в business_settings.' : '')
     + (bekFailed
         ? '\n\n⚠ Бек не обновился. Агент бека обновляется РЕЛЕЕМ БАЙТОВ: exit отдаёт беку свой deploy/ по egress-ключу (бек НЕ ходит в HTTP). Если в ошибке «старый агент бека» — у бека ещё нет глагола recv-agent: задай NODE_BEK_DEPLOY_BASE_URL (deploy-домен бека) в business_settings для разового HTTP-перехода ИЛИ переподними бек (bootstrap) один раз, дальше релей заработает. Иначе проверь доступность бека с exit (ssh root@<bek>:1922) и свежесть самого exit.' : '');
   alert(head+(lines?'\n\nНоды:\n'+lines:'')+(bek?'\n\nБеки (через exit):\n'+bek:'')+(skip?'\n\n'+skip:'')+hints);
@@ -5549,6 +5662,54 @@ async function runRollback(){
 
 /* ===================== Токены заведения нод (2.2) ===================== */
 let nodeTokens=[];
+function renderAgentDefault(saved){
+  const select=document.getElementById('nt-agent-default');
+  const save=document.getElementById('nt-agent-save');
+  const hint=document.getElementById('nt-agent-hint');
+  const choices=nodeTokens.filter(t=>t.agent_ref);
+  select.replaceChildren(new Option('Автоматически',''));
+  for(const t of choices){
+    const label=(t.label||'Токен').replaceAll(t.token,'…').slice(0,40);
+    select.add(new Option(label+' · '+t.token.slice(0,8)+'…',t.agent_ref));
+  }
+  const stale=saved&&!choices.some(t=>t.agent_ref===saved);
+  if(stale){
+    const option=new Option('Выбранный токен недоступен',saved);
+    option.disabled=true;
+    select.add(option);
+  }
+  select.value=saved||'';
+  select.disabled=!choices.length&&!saved;
+  function refresh(){
+    save.disabled=select.value===(saved||'');
+    hint.textContent=stale&&select.value===saved?'Выберите другой токен или верните автоматический режим.'
+      :select.value?'Для обновления будет использоваться выбранная раздача с SSH-ключом.'
+      :!choices.length?'Сначала опубликуйте токен с SSH-ключом.'
+      :choices.length===1?'Автоматически используется единственная раздача с SSH-ключом.'
+      :'Доступно несколько раздач. Чтобы обновить агент, выберите токен и сохраните выбор.';
+  }
+  select.onchange=refresh;
+  refresh();
+}
+async function saveAgentDefault(){
+  const select=document.getElementById('nt-agent-default');
+  const save=document.getElementById('nt-agent-save');
+  const hint=document.getElementById('nt-agent-hint');
+  save.disabled=select.disabled=true;
+  const ref=select.value||null;
+  try{
+    const response=await fetch('/admin/api/node-token/agent-default',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ref})
+    });
+    const data=await response.json();
+    if(!response.ok||data.status!=='ok') throw Error(data.msg||'Не удалось сохранить выбор.');
+    renderAgentDefault(ref);
+    toast('Настройка обновления агента сохранена','ok');
+  }catch(e){
+    hint.textContent=e.message;
+    select.disabled=save.disabled=false;
+  }
+}
 async function loadNodeTokens(){
   const box=document.getElementById('nodetokens-list');
   if(box) box.innerHTML='<div class="text-gray-500 text-center py-8">Загрузка...</div>';
@@ -5556,6 +5717,7 @@ async function loadNodeTokens(){
   try{ j=await(await fetch('/admin/api/node-tokens')).json(); }
   catch(e){ if(box) box.innerHTML='<div class="text-red-400 text-center py-8">Сбой загрузки</div>'; return; }
   nodeTokens=j.items||[];
+  renderAgentDefault(j.agent_default);
   const baseEl=document.getElementById('nt-base'); if(baseEl) baseEl.textContent=(j.dir_base||'')+'/<TOKEN>';
   if(!box) return;
   if(!nodeTokens.length){ box.innerHTML='<div class="text-gray-500 text-center py-8">Токенов нет ('+esc(j.dir_base||'')+'). «Добавить токен» — создать первый (или node-cmd.sh / publish.sh на мастере).</div>'; return; }
@@ -5574,6 +5736,7 @@ function nodeTokenCard(t){
     <div class="flex items-center justify-between gap-3 flex-wrap">
       <div class="min-w-0"><div class="font-mono text-sm text-gray-200 break-all">${tok}</div><div class="mt-1">${pk}</div></div>
       <div class="flex items-center gap-2 flex-shrink-0">
+        ${t.has_password?'<span class="text-xs text-green-300">Вход по паролю токена</span>':`<button class="text-sm text-blue-300" onclick="installCode('${tok}')">Код установки</button>`}
         <button onclick="publishToken('${tok}')" class="text-sm bg-green-600/20 text-green-300 hover:bg-green-600/30 px-3 py-1.5 rounded-lg font-semibold"><i class="fa-solid fa-upload mr-1"></i> Опубликовать</button>
         <button onclick="deleteToken('${tok}')" class="text-sm bg-red-600/20 text-red-300 hover:bg-red-600/30 px-3 py-1.5 rounded-lg font-semibold" title="Удалить токен (revoke)"><i class="fa-solid fa-trash"></i></button>
       </div>
@@ -5589,7 +5752,7 @@ function nodeTokenCard(t){
     </div>
     <div class="mt-2 flex flex-wrap items-center gap-2">${pwRow}</div>
     <div class="mt-2 text-xs text-gray-500">Команда ноды: <code class="text-gray-300 break-all">${esc(t.oneliner||'')}</code>
-      <button onclick="navigator.clipboard&&navigator.clipboard.writeText('${esc(t.oneliner||'')}')" class="ml-1 text-gray-400 hover:text-white" title="Копировать"><i class="fa-solid fa-copy"></i></button></div>
+      <button onclick="navigator.clipboard&&navigator.clipboard.writeText(this.previousElementSibling.textContent)" class="ml-1 text-gray-400 hover:text-white" title="Копировать"><i class="fa-solid fa-copy"></i></button></div>
   </div>`;
 }
 async function createToken(){
