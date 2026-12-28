@@ -140,9 +140,16 @@ async def support_phone(request: Request):
         data = await request.json()
         if (not isinstance(data, dict) or set(data) != {"user_id", "case", "phone"}
                 or not all(isinstance(data[k], str) and re.fullmatch("[1-9][0-9]{0,18}", data[k])
-                           for k in ("user_id", "case")) or int(data["user_id"]) >= 2**63):
+                           for k in ("user_id", "case")) or max(int(data["user_id"]), int(data["case"])) >= 2**63):
             raise ValueError("Invalid request")
-        async with request.app.state.db.acquire() as conn:
+        async with request.app.state.db.acquire() as conn, conn.transaction():
+            if not await conn.fetchval(
+                """SELECT true FROM support_sessions s JOIN support_threads t ON t.id=s.thread_id
+                   WHERE s.id=$1 AND t.user_id=$2 AND t.status='open'
+                   AND s.status IN ('unassigned','assigned') FOR UPDATE OF t""",
+                int(data["case"]), int(data["user_id"]),
+            ):
+                raise ValueError("Invalid case")
             await draws.save_phone(conn, int(data["user_id"]), data["phone"], support_case=int(data["case"]))
     except ValueError:
         return JSONResponse({"msg": "Проверьте ID аккаунта, номер обращения и телефон."}, status_code=422)
@@ -155,7 +162,7 @@ async def tariff_tickets(request: Request):
         return _need_login_json()
     items = await request.app.state.db.fetch(
         """SELECT id::text, name, duration_days, is_active, base_tickets
-           FROM tariffs WHERE NOT is_trial ORDER BY is_active DESC, duration_days, tariffs.id"""
+           FROM tariffs WHERE NOT is_trial AND NOT superseded ORDER BY is_active DESC, duration_days, tariffs.id"""
     )
     return {"items": [dict(row) for row in items]}
 
@@ -173,7 +180,7 @@ async def change_tickets(request: Request):
         integer(tariff_id, 1, 2**63 - 1)
         integer(data["base_tickets"], 0, 2**31 - 1)
         if not await request.app.state.db.fetchval(
-            "UPDATE tariffs SET base_tickets=$2 WHERE id=$1 AND NOT is_trial RETURNING true",
+            "UPDATE tariffs SET base_tickets=$2 WHERE id=$1 AND NOT is_trial AND NOT superseded RETURNING true",
             tariff_id, data["base_tickets"],
         ):
             raise ValueError("Unknown tariff")

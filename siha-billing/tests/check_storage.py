@@ -671,6 +671,37 @@ async def exercise_devices(pool, user, start):
     print("Devices: signed GET, concurrent slots, per-node rotation, retry, downgrade and expiry passed")
 
 
+async def check_inventory(admin, reader):
+    root = "/admin/api/v1/"
+    tariff = {"name": "First", "duration_days": 30, "is_active": True, "base_tickets": 2,
+              "tiers": [{"device_limit": 2, "total_kopecks": 21000}, {"device_limit": 1, "total_kopecks": 10000}]}
+    plans = root + "tariffs"
+    assert (await reader.post(plans, json=tariff)).status_code == 403
+    original = (await admin.post(plans, json=tariff)).json()["id"]
+    revised = dict(tariff, previous=original, tiers=[{"device_limit": 3, "total_kopecks": 30000}], is_active=False)
+    replacement = (await admin.post(plans, json=revised)).json()["id"]
+    assert replacement != original
+    assert (await admin.post(plans, json=revised)).status_code == 409
+    items = (await reader.get(plans)).json()["items"]
+    assert not any(t["id"] == original for t in items)
+    assert next(t for t in items if t["id"] == replacement)["tiers"] == revised["tiers"]
+    nodes = root + "nodes"
+    data = {"label": "Demo", "origin": "https://demo.invalid", "enabled": True}
+    key = (await admin.post(nodes, json=data)).json()["id"]
+    check = {"id": key, "revision": 1}
+    assert (await reader.post(nodes + "/check", json=check)).status_code == 403
+    assert (await admin.post(nodes + "/check", json=check)).json()["status"] == "simulated"
+    item = next(n for n in (await reader.get(nodes)).json()["items"] if n["id"] == key)
+    assert item["checked_at"] and "origin" not in item and item["status"] == "simulated"
+    update = dict(data, **check, origin="https://other.invalid")
+    assert (await admin.post(nodes, json=update)).status_code == 200
+    assert (await admin.post(nodes, json=update)).status_code == 409
+    assert (await admin.post(nodes + "/check", json=check)).status_code == 409
+    check["revision"] = 2
+    assert (await admin.post(nodes + "/check", json=check)).json()["status"] == "isolated"
+    print("Admin: versioned prices and tiers, isolated node registry, probes, revision checks and roles passed")
+
+
 async def exercise_admin(conn):
     """Use one real application transaction for HTTP + SQL and roll back all access records."""
     from contextlib import asynccontextmanager
@@ -721,6 +752,9 @@ async def exercise_admin(conn):
                 first, role = await grants.open_session(conn, viewer, secrets.token_bytes(32))
                 assert role == "read_only"
                 reader.cookies.set(cookie, first)
+                from tests.check_fleet import exercise as exercise_fleet
+                await check_inventory(admin, reader)
+                await exercise_fleet(conn, db, admin, reader)
                 for method, url in admin_app.READ:
                     assert (await reader.request(method, url)).status_code == 200, url
                 for method, url in admin_app.FULL_ONLY:
@@ -759,7 +793,7 @@ async def run(with_redis):
     )
     try:
         assert await owner.fetchval("SELECT current_setting('imperia.profile',true)") == "test"
-        assert await owner.fetchval("SELECT max(version) FROM imperia_meta.migrations") == 10
+        assert await owner.fetchval("SELECT max(version) FROM imperia_meta.migrations") == 13
         assert not await owner.fetchval("SELECT EXISTS (SELECT FROM plans WHERE is_active)")
         for table in ("payments", "devices", "transactions"):
             assert not await owner.fetchval(f"SELECT EXISTS (SELECT FROM {table})")

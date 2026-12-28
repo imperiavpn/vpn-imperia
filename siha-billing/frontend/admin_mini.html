@@ -26,7 +26,7 @@
       headers:{'Content-Type':'application/json'}, body:JSON.stringify({initData})});
     const result = await response.json();
     if (!response.ok) throw new Error(result.msg || 'Вход недоступен.');
-    location.replace(result.role === 'full' ? '/admin/access' : '/admin');
+    location.replace('/admin');
   } catch (e) {statusLine.textContent = e.message;}
 })();
 </script>

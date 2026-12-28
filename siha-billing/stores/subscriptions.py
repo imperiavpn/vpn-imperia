@@ -4,7 +4,7 @@ from uuid import UUID
 
 from core import db
 from core.billing import Payment, integer, normalize_code
-from stores import subscription_billing as billing
+from stores import fleet, subscription_billing as billing
 from core.subscriptions import Order, Tariff, Tier, TrialSettings, quote, term
 
 
@@ -40,11 +40,11 @@ async def catalogue(conn) -> list[dict]:
     return list(items.values())
 
 
-async def _tariff(conn, tariff_id: int) -> tuple[Tariff, bool]:
+async def _tariff(conn, tariff_id: int, *, upgrade=False) -> tuple[Tariff, bool]:
     rows = await conn.fetch(
         """SELECT t.name, t.base_tickets, t.is_trial, t.duration_days, p.device_limit, p.total_kopecks
            FROM tariffs t JOIN tariff_tiers p ON p.tariff_id = t.id
-           WHERE t.id = $1 AND t.is_active""", tariff_id,
+           WHERE t.id = $1 AND (t.is_active OR ($2 AND t.superseded))""", tariff_id, upgrade,
     )
     if not rows:
         raise ValueError("Tariff unavailable")
@@ -151,7 +151,7 @@ async def create_order(conn, *, order_id: UUID, user_id: int, operation: str,
         ):
             raise ValueError("Complete or cancel the pending order first")
 
-        tariff, is_trial = await _tariff(conn, tariff_id)
+        tariff, is_trial = await _tariff(conn, tariff_id, upgrade=operation == "upgrade")
         if operation in ("trial", "purchase") and await conn.fetchval(
             """SELECT EXISTS(SELECT FROM subscriptions WHERE user_id=ANY(imperia_members($1))
                AND user_id<>$1) AND NOT EXISTS(SELECT FROM subscriptions WHERE user_id=$1)""", user_id,
@@ -287,6 +287,7 @@ async def _activate(conn, order: Order, at: datetime):
             sub_id, period.starts_at, period.ends_at, order.tariff_id,
             order.duration_days, order.device_limit, order.total_kopecks,
         )
+        await fleet.allocate(conn, period_id, order.tariff_id, period.starts_at)
     await conn.execute(
         """INSERT INTO subscription_orders
            (order_id, subscription_id, period_id, tariff_id, operation,

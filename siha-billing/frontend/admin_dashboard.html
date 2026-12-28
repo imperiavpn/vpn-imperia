@@ -4,16 +4,28 @@
 <link rel="stylesheet" href="/admin/static/admin_dashboard.css">
 </head>
 <body>
-<header><strong>VPN Imperia</strong><a href="/admin/access">Доступ по Telegram ID</a><a href="/admin/logout">Выйти</a></header>
-<nav aria-label="Разделы">
-      <button id="tab-trial" onclick="switchTab('trial')" class="navbtn"><span>Пробный доступ</span></button>
-      <button id="tab-plans"    onclick="switchTab('plans')"    class="navbtn"><span>Тарифы</span></button>
-      <button id="tab-payments" onclick="switchTab('payments')" class="navbtn"><span>Платежи</span></button>
-      <button id="tab-promo"    onclick="switchTab('promo')"    class="navbtn"><span>Рефералы, розыгрыши и промокоды</span></button>
-      <button id="tab-sub-settings" onclick="switchTab('sub-settings')" class="navbtn"><span>Подписка</span></button>
-      <button id="tab-files"        onclick="switchTab('files')"        class="navbtn"><span>Файлы</span></button>
-</nav>
+<header><strong><svg width="29" height="29" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M2 6l5 6 5-8 5 8 5-6-3 11H5ZM6 20h12"/></svg>VPN Imperia</strong><span>Полный доступ</span><a href="/admin/logout">Выйти</a></header>
 <main>
+<div class="intro"><h1>Управление</h1><div id="stats" aria-live="polite"></div></div>
+<div class="layout">
+<nav aria-label="Разделы">
+  <button id="tab-plans">Тарифы</button>
+  <button id="tab-trial">Пробный доступ</button>
+  <button id="tab-nodes">Ноды 3x-ui</button>
+  <button id="tab-templates">Шаблоны подключений</button>
+  <button id="tab-inputs">Inbounds</button>
+  <button id="tab-pools">Пулы серверов</button>
+  <button id="tab-tokens">Токены нод</button>
+  <button id="tab-content">Контент</button>
+  <button id="tab-sub-settings">Устройства</button>
+  <button id="tab-promo">Розыгрыши и бонусы</button>
+  <button id="tab-codes">Промокоды</button>
+  <button id="tab-payments">Платежи</button>
+  <button id="tab-support">Поддержка</button>
+  <a href="/admin/access">Администраторы ↗</a>
+  <button id="tab-files">Файлы</button>
+</nav>
+<div class="views">
   <section id="view-trial" class="hidden" aria-labelledby="trial-title">
     <h2 id="trial-title">Пробный доступ</h2>
     <p>Один раз на аккаунт · 1 устройство</p>
@@ -29,16 +41,335 @@
         <label>Базовые билеты за пробный доступ
           <input name="tickets" type="number" min="0" max="2147483647" required>
         </label>
+        <h3>Пулы серверов</h3><div id="trial-pools" class="picker"></div>
         <small>При цене 0 ₽ доступ начнётся сразу. Изменения действуют только для новых заказов.</small>
         <button type="submit">Сохранить</button>
       </fieldset>
       <output role="status" aria-live="polite"></output>
     </form>
   </section>
-  <section id="view-plans" class="hidden billing-panel">
-    <h2>Тарифы · Билеты</h2>
-    <p>Укажите число билетов за покупку или продление каждого тарифа. Для апгрейда учитывается только денежная доплата. Пробный доступ настраивается отдельно.</p>
-    <div id="ticket-tariffs"></div>
+  <section id="view-plans" class="hidden">
+    <div class="heading"><h2>Тарифы</h2><button id="new-plan" class="primary">+ Тариф</button></div>
+    <form id="plan" hidden>
+      <fieldset>
+        <h3>Новый тариф</h3>
+        <label>Название<input name="title" maxlength="100" placeholder="3 месяца" required></label>
+        <div class="pair">
+          <label>Дней<input name="days" type="number" min="1" max="3650" required></label>
+          <label>Базовые билеты<input name="tickets" type="number" min="0" max="2147483647" value="0" required></label>
+        </div>
+        <div class="heading"><h3>Тиры</h3><button type="button" id="add-tier">+ Тир</button></div>
+        <div id="tiers"></div>
+        <small>Один тир задаёт фиксированный лимит. Цена указана за весь срок.</small>
+        <h3>Пулы серверов</h3><div id="plan-pools" class="picker"></div>
+        <details><summary>Прямые серверы</summary><div id="plan-direct" class="picker"></div></details>
+        <label><input type="checkbox" name="active"> Доступен для покупки</label>
+        <button type="submit" class="primary">Сохранить тариф</button>
+        <button type="button" data-cancel>Отмена</button>
+      </fieldset>
+      <output role="status"></output>
+    </form>
+    <div id="plan-list" class="cards"></div>
+  </section>
+  <section id="view-pools" class="hidden">
+    <div class="heading"><h2>Пулы</h2><button id="new-pool" class="primary">+ Пул</button></div>
+    <p>Один сервер на пул. Выбор по трафику за сутки и числу устройств.</p>
+    <form id="pool" hidden>
+      <fieldset>
+        <h3>Новый пул</h3>
+        <label>Страна или название<input name="label" required maxlength="80" placeholder="Нидерланды"></label>
+        <div class="node-grid">
+          <label>Вид пула<select name="pool_kind"><option value="server">Серверы</option><option value="connection">Подключения</option><option value="split">Раздельный TCP / UDP</option><option value="lifeline">Lifeline</option></select></label>
+          <label>Описание<input name="description"></label>
+        </div>
+        <details><summary>Балансировка и профиль</summary><div id="pool-config" class="node-grid"></div></details>
+        <details id="conn-details"><summary>Подключения</summary>
+          <div id="pool-connections"></div>
+          <button type="button" id="add-connection">+ Подключение</button>
+        </details>
+        <div id="selected-nodes" class="fleet-bar"></div>
+        <label><input type="checkbox" id="unselected"> Только невыбранные</label>
+        <label>Ноды<input id="member-filter" type="search" placeholder="Поиск по названию"></label>
+        <div id="members-list" class="picker"></div>
+        <button type="submit">Сохранить пул</button>
+        <button type="button" data-cancel>Отмена</button>
+      </fieldset>
+      <output role="status"></output>
+    </form>
+    <div id="pool-list" class="cards"></div>
+    <h3>Пулы отдельной подписки</h3>
+    <form id="assignment">
+      <fieldset>
+        <label>Номер подписки<input name="sid" type="number" min="1" required></label>
+        <button type="submit">Показать</button>
+        <div id="assignment-options" hidden>
+          <small id="inherited"></small>
+          <div class="picker" id="custom-pools"></div>
+          <small>Без отметок действует тариф. Изменение обновит ключи всех устройств этой подписки.</small>
+          <button type="button" id="assign">Применить к подписке</button>
+        </div>
+      </fieldset>
+      <output role="status"></output>
+    </form>
+    <output id="pool-status" role="status"></output>
+  </section>
+  <section id="view-templates" class="hidden">
+    <div class="heading"><h2>Шаблоны подключений</h2><button class="primary" id="new-template">+ Шаблон</button></div>
+    <form id="template-form" hidden>
+      <fieldset>
+        <h3>Новое подключение</h3>
+        <label>Название<input name="title" placeholder="[flag-tag] xHTTP" required maxlength="128"></label>
+        <small>[flag-tag] подставит код страны, например NL.</small>
+        <div class="pair"><label>Порядок<input name="sort" type="number" value="0" required></label>
+        <label><input name="enabled" type="checkbox" checked> Включён</label></div>
+        <label>Inbound · 3x-ui<textarea name="spec" spellcheck="false" rows="10" required></textarea></label>
+        <label>Клиентский streamSettings<textarea name="stream" spellcheck="false" rows="5" placeholder="По умолчанию из панели"></textarea></label>
+        <h3>Fingerprint</h3>
+        <div id="template-rules"></div>
+        <button id="rule-add" type="button">+ Правило для ОС и приложения</button>
+        <div class="pair"><button type="submit">Сохранить шаблон</button><button type="button" data-cancel>Отмена</button></div>
+      </fieldset><output></output>
+    </form>
+    <div class="cards" id="template-list"></div>
+    <details class="fleet-panel"><summary>Общие правила fingerprint</summary>
+      <form id="fallback-form"><fieldset>
+        <small>Для подключений без подходящего правила в шаблоне</small>
+        <div id="fallback-rules"></div>
+        <button id="fallback-add" type="button">+ Правило</button>
+        <button type="submit">Сохранить правила</button>
+      </fieldset><output></output></form>
+    </details>
+    <div class="node-grid"><label>Целевая нода<select id="template-node"></select></label>
+    <button id="template-apply">Применить шаблоны</button></div>
+    <output id="template-status"></output>
+  </section>
+  <section id="view-inputs" class="hidden">
+    <div class="heading"><h2>Inbounds</h2><button id="inputs-refresh">Обновить из панелей</button></div>
+    <div class="fleet-bar"><input type="search" id="inputs-filter" placeholder="Нода, адрес, метка или транспорт" aria-label="Найти Inbound">
+    <button id="inputs-expand">Развернуть все</button></div>
+    <output id="inputs-info"></output>
+    <form id="input-form" hidden>
+      <fieldset>
+        <h3>Входящие подключения</h3>
+        <div id="input-rows"></div>
+        <button type="button" id="input-add">+ Inbound</button>
+        <div class="pair"><button type="submit">Сохранить входы</button><button type="button" data-cancel>Отмена</button></div>
+      </fieldset><output></output>
+    </form>
+    <div id="input-list"></div>
+    <details class="fleet-panel"><summary>Общие домены и IP</summary>
+      <form id="domain-form"><fieldset>
+        <div class="node-grid">
+          <label>Домен или IP<input name="host" required></label>
+          <label>Порт<input type="number" min="1" max="65535" name="port"></label>
+          <label>Метка<input name="label"></label>
+          <label><input type="checkbox" name="enabled" checked> Доступен для выбора</label>
+        </div>
+        <div class="pair"><button type="submit">Сохранить</button><button type="reset">Новый адрес</button></div>
+      </fieldset><output></output></form>
+      <div id="domain-list"></div>
+    </details>
+  </section>
+  <section id="view-content" class="hidden">
+    <div class="heading"><h2>Контент</h2><button id="copy-reload">Загрузить заново</button></div>
+    <div class="fleet-bar" id="copy-tabs"></div>
+    <output id="copy-status"></output>
+    <form id="copy-form" hidden>
+      <fieldset>
+        <div class="heading"><h3 id="copy-title">Редактор</h3><button type="button" id="copy-default">Вернуть исходный текст</button></div>
+        <div class="copy-layout">
+          <div id="copy-fields"></div>
+          <aside><small>ПРЕДПРОСМОТР</small><div id="copy-preview"></div></aside>
+        </div>
+        <div class="pair"><button type="submit">Опубликовать изменения</button><button type="button" id="copy-undo">Отменить правки</button></div>
+        <small id="copy-note"></small>
+      </fieldset><output role="status"></output>
+    </form>
+  </section>
+    <section id="view-tokens" class="hidden">
+      <div class="heading"><h2>Токены нод</h2><button id="publish-channels">Опубликовать все</button></div>
+      <details class="fleet-panel" open>
+        <summary>Флаги стран</summary>
+        <form id="flag-form"><fieldset>
+          <div class="node-grid">
+            <label>Страна<select id="country-picker"></select></label>
+            <label>Имя для клиента<input name="label" maxlength="128" placeholder="🇳🇱 Нидерланды" required></label>
+            <label>Порядок<input type="number" name="sort" value="0" required></label>
+            <label><input type="checkbox" name="enabled" checked> Показывать в списке</label>
+          </div>
+          <div class="pair"><button type="submit">Сохранить флаг</button><button type="reset">Новый флаг</button></div>
+        </fieldset><output></output></form>
+        <div id="flag-list"></div>
+      </details>
+      <h3>Канал установки</h3>
+      <form id="channel">
+        <fieldset>
+          <div class="node-grid">
+            <label>Метка канала<input name="label" required></label>
+            <label>Флаг по умолчанию<select name="flag"></select></label>
+            <label>Источник релиза<input name="base_url" type="url" placeholder="https://release.invalid"></label>
+          </div>
+          <label><input name="enroll_ssh" type="checkbox" checked> Регистрация SSH</label>
+          <div class="pair"><button type="submit">Сохранить канал</button><button type="reset">Новый канал</button></div>
+        </fieldset><output></output>
+      </form>
+      <div id="channel-list"></div>
+      <form id="enroll">
+        <fieldset>
+          <h3>Импорт данных установки</h3>
+          <label>Канал<select name="channel"></select></label>
+          <label>Флаг страны<select name="flag"></select></label>
+          <label>Привязать к ноде<select name="card"></select></label>
+          <label>Что импортировать<select name="kind"><option value="exit">Панель 3x-ui</option><option value="back">Бек</option></select></label>
+          <label>Сервис подписок<input name="origin" type="url" placeholder="Для новой ноды"></label>
+          <label>Отчёт установки JSON<textarea name="payload" required rows="4" autocomplete="off"></textarea></label>
+          <button type="submit">Импортировать</button>
+        </fieldset><output></output>
+      </form>
+    </section>
+  <section id="view-nodes" class="hidden">
+    <div class="heading"><h2>Ноды 3x-ui</h2><button class="primary" id="new-node">+ Нода</button></div>
+    <form id="node" hidden autocomplete="off">
+      <fieldset>
+        <div class="heading"><h3>Новая нода</h3><small id="node-info"></small></div>
+        <div class="node-grid">
+          <label>Имя сервера<input name="label" maxlength="80" placeholder="NL 01" required></label>
+          <label>Имя для клиента<input name="display_name" list="display-names" placeholder="Нидерланды"></label>
+          <label>Роль<select name="role"><option value="exit">Нода / Exit</option><option value="origin">Мост РФ / Origin</option></select></label>
+          <label>Суффикс автовыбора<input name="auto_suffix" placeholder="Не задан"></label>
+        </div>
+        <datalist id="display-names"></datalist>
+        <label><input type="checkbox" name="enabled"> Включить ноду</label>
+        <div id="route-map"></div>
+        <details id="node-exits" open>
+          <summary>Выходные ноды · Exit</summary>
+          <label><input type="checkbox" name="all_exits"> Все включённые exit-ноды с Vision</label>
+          <div id="exit-picker">
+            <input id="exit-filter" type="search" placeholder="Найти выходную ноду" aria-label="Поиск выхода">
+            <div class="picker" id="exit-list"></div>
+          </div>
+          <small>Клиент → мост РФ по xHTTP → Exit по Vision → при наличии бек по IPIP</small>
+          <small id="linked-exits"></small>
+          <div class="node-grid" id="origin-tools"></div>
+        </details>
+        <details id="node-back" open>
+          <summary>Выходной сервер · Бек по IPIP</summary>
+          <div class="node-grid">
+            <label>Имя бека<input name="bek_name" placeholder="NL Gateway"></label>
+            <label>Хост или IP<input name="bek_host" placeholder="gateway.invalid"></label>
+            <label>Порт SSH<input name="bek_ssh_port" type="number" min="1" max="65535" placeholder="22"></label>
+            <label>Управление SSH<select name="via_exit"><option value="relay">Через Exit</option><option value="direct">Напрямую</option></select></label>
+          </div>
+          <small id="back-status"></small>
+          <div class="node-grid" id="back-tools"></div>
+        </details>
+        <details open><summary>3x-ui и подписка</summary>
+          <label>Адрес сервиса подписок<input type="url" name="origin" maxlength="270" required placeholder="https://demo.invalid" autocomplete="off"></label>
+          <small>HTTPS и порт, без пути и ключей. Путь /json/ задан в 3x-ui.</small>
+          <div class="node-grid">
+            <label>Хост API<input name="host" placeholder="Из адреса подписки"></label>
+            <label>Домен для клиентов<input name="client_host" placeholder="Как в панели"></label>
+            <label>Протокол<select name="scheme"><option>https</option><option>http</option></select></label>
+            <label>Порт панели<input name="port" type="number" min="1" max="65535" required></label>
+            <label>Базовый путь<input name="base_path" placeholder="/"></label>
+            <label>Вход в панель<select name="auth_type"><option value="token">API-токен</option><option value="login">Логин и пароль</option></select></label>
+            <label>Логин<input name="login" autocomplete="off"></label>
+            <label>Пароль<input name="password" type="password" autocomplete="new-password"></label>
+            <label>API-токен<input name="api_token" type="password" autocomplete="new-password"></label>
+          </div>
+          <small id="credential-status"></small>
+          <label id="clear-secret"><input type="checkbox" name="clear_credentials"> Удалить сохранённые данные входа</label>
+          <button type="button" id="test-panel">Проверить панель</button>
+        </details>
+        <details><summary>SSH и агент</summary>
+          <div class="node-grid">
+            <label>SSH-хост<input name="ssh_host" placeholder="Хост API"></label>
+            <label>Порт SSH<input name="ssh_port" type="number" min="1" max="65535" placeholder="22"></label>
+            <label>Пользователь<input name="ssh_user" required></label>
+            <label>Профиль ключа и агента<input name="agent_profile" required></label>
+            <label>IP фронта<input name="front_ip"></label>
+            <label>Домен фронта<input name="front_domain"></label>
+          </div>
+          <small>Ключ и отпечаток хоста задаются на стороне сервера.</small>
+          <div class="node-grid" id="ssh-tools"></div>
+        </details>
+        <details><summary id="membership-label">Пулы</summary>
+          <input type="search" id="membership-filter" placeholder="Найти пул" aria-label="Поиск пула">
+          <div class="picker" id="node-membership"></div>
+        </details>
+        <details><summary>Домены и IP</summary>
+          <div id="node-domains"></div>
+          <button type="button" id="add-domain">+ Адрес</button>
+        </details>
+        <details><summary>Входящие подключения · Inbounds</summary>
+          <div id="node-inbounds"></div>
+          <div class="pair"><button type="button" id="add-inbound">+ Inbound</button><button type="button" id="read-inbounds">Загрузить из панели</button></div>
+        </details>
+        <details id="node-ops"><summary>Оркестратор</summary>
+          <div class="node-grid" id="node-choices"></div>
+          <div class="node-grid" id="node-tools"></div>
+        </details>
+        <div class="pair">
+          <button type="submit" class="primary">Сохранить ноду</button>
+          <button type="button" data-cancel>Отмена</button>
+        </div>
+      </fieldset>
+      <output role="status"></output>
+    </form>
+
+    <details class="fleet-panel">
+      <summary>Операции с парком и журнал</summary>
+      <div id="fleet-tools" class="node-grid"></div>
+      <div id="fleet-log"></div>
+    </details>
+    <details class="fleet-panel" id="catalog">
+      <summary>Маршруты, мастер и Edge</summary>
+      <form id="catalog-form">
+        <fieldset>
+          <div class="node-grid">
+            <label>Раздел<select name="kind"><option value="routing">Маршрутизация</option><option value="master">IP мастера</option><option value="edge">Edge-домен</option></select></label>
+            <label>Имя или номер<input name="name" required></label>
+          </div>
+          <label>Параметры JSON<textarea name="settings" required rows="5"></textarea></label>
+          <div class="pair"><button type="submit">Сохранить</button><button type="reset">Новая запись</button></div>
+        </fieldset><output></output>
+      </form>
+      <div id="catalog-list"></div>
+    </details>
+    <p>Проверяется JSON контрольного клиента. Подключение внешних нод на стенде отключено.</p>
+    <div class="fleet-bar">
+      <input id="node-filter" type="search" aria-label="Найти ноду" placeholder="Поиск по нодам">
+      <button type="button" id="update-agents">Обновить все агенты</button>
+    </div>
+    <output id="batch-status" role="status"></output>
+    <details id="batch-report" hidden><summary>Отчёт</summary><div id="batch-items"></div></details>
+    <div id="node-list" class="cards"></div>
+  </section>
+  <section id="view-support" class="hidden">
+    <div class="heading"><h2>Поддержка</h2><button id="refresh-cases">Обновить</button></div>
+    <div id="cases"></div>
+    <section id="conversation" hidden>
+      <div class="heading"><h3></h3><button id="back-cases">К списку</button></div>
+      <button id="older" hidden>Ранее</button>
+      <div id="messages" role="log"></div>
+      <form id="reply">
+        <fieldset>
+          <label>Ответ<textarea name="text" rows="3" maxlength="4000"></textarea></label>
+          <label>Вложение до 2 МБ<input type="file" name="file"></label>
+          <button type="submit" class="primary">Ответить</button>
+        </fieldset>
+        <output role="status"></output>
+      </form>
+      <form id="draw-support">
+        <fieldset>
+          <label>Новый телефон для розыгрыша<input name="phone" type="tel" autocomplete="off" maxlength="48" required></label>
+          <button>Сохранить номер</button>
+        </fieldset>
+        <output role="status"></output>
+      </form>
+      <button id="close-case">Закрыть обращение</button>
+    </section>
+    <output id="case-status" role="status"></output>
   </section>
   <section id="view-payments" class="hidden billing-panel">
     <h2>Платежи</h2>
@@ -65,10 +396,11 @@
     </form>
   </section>
   <section id="view-promo" class="hidden billing-panel">
-    <h2>Реферальные начисления</h2>
+    <h2>Розыгрыши и бонусы</h2>
     <p>Учитывается только денежная часть оплаты, включая платный пробный доступ.</p>
     <form id="referral-form">
       <fieldset disabled>
+        <h3>Реферальная программа</h3>
         <label>Первый платёж строго больше, ₽
           <input name="threshold" inputmode="decimal" required>
         </label>
@@ -78,7 +410,7 @@
         <label>Со следующих платежей, %
           <input name="rate" inputmode="decimal" required>
         </label>
-        <h2>Розыгрыш</h2>
+        <h3>Розыгрыш</h3>
         <label>Код активного розыгрыша
           <input name="draw" list="billing-draws" maxlength="48" placeholder="Без розыгрыша">
         </label>
@@ -112,16 +444,8 @@
       </fieldset>
       <output role="status"></output>
     </form>
-    <h2>Изменить телефон по обращению</h2>
-    <form id="draw-support">
-      <fieldset>
-        <label>ID аккаунта <input name="user_id" inputmode="numeric" required></label>
-        <label>Номер обращения <input name="case" inputmode="numeric" required></label>
-        <label>Новый телефон <input name="phone" type="tel" autocomplete="off" maxlength="48" required></label>
-        <button>Сохранить номер</button>
-      </fieldset>
-      <output role="status"></output>
-    </form>
+  </section>
+  <section id="view-codes" class="hidden">
     <h2>Промокоды</h2>
     <p>Одна скидка на заказ · один раз на аккаунт</p>
     <form id="discount-form">
@@ -151,6 +475,17 @@
       </fieldset>
     </form>
   </section>
+</div></div>
+    <dialog id="op-dialog">
+      <div class="heading"><h3 id="op-title"></h3><button type="button" id="op-close">Закрыть</button></div>
+      <small id="op-target"></small>
+      <div id="op-options" class="node-grid"></div>
+      <div id="op-steps" aria-live="polite"></div>
+      <div class="pair"><button id="op-preview">Показать план</button><button class="primary" id="op-apply">Применить</button></div>
+    </dialog>
 </main>
+<script src="/admin/static/admin_inventory.js" defer></script>
+<script src="/admin/static/admin_nodes.js" defer></script>
+<script src="/admin/static/admin_studio.js" defer></script>
 <script src="/admin/static/admin_dashboard.js" defer></script>
 </body></html>

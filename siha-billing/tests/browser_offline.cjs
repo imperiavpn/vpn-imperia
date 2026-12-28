@@ -5,7 +5,7 @@ const path = require("node:path");
 const { cabinetTest } = require("./browser_cabinet.cjs");
 const { chromium } = require("playwright-core");
 
-async function check(browser, { url, html, csp }, assets) {
+async function check(browser, { url, html, csp }, assets, pages) {
   const { origin, hostname } = new URL(url);
   assert.equal(hostname, "127.0.0.1");
   const ctx = await browser.newContext({ offline: true, serviceWorkers: "block" });
@@ -22,7 +22,149 @@ async function check(browser, { url, html, csp }, assets) {
   const cabinet = ["/cabinet","/mini"].includes(new URL(url).pathname) ? cabinetTest(new URL(url)) : null;
   let members = [{telegram_id:"123", role:"full"}];
   const edits = [];
-  let tariffTickets = 0;
+  const mini = new URL(url).pathname === "/admin/mini";
+  const viewer = method === "?viewer";
+  const plans = [{id:1,name:"3 месяца",duration_days:90,is_active:true,base_tickets:3,
+    tiers:[{device_limit:2,total_kopecks:90000},{device_limit:5,total_kopecks:180000}]},
+    {id:2,name:"1 месяц",duration_days:30,is_active:true,base_tickets:1,tiers:[{device_limit:2,total_kopecks:30000}]}];
+  const nodes = [{id:1,label:"Финляндия",enabled:true,status:"isolated"}];
+  const pools = [{id:1,label:"Нидерланды",node_ids:[1],revision:1}];
+  let agentReport = {run:null,items:[]}, custom = [];
+  const templates=[],operations=[],channels=[];
+  const defaults=JSON.parse(require("node:fs").readFileSync(path.join(__dirname,"../landing.json.example"),"utf8"));
+  let publication={defaults,sections:structuredClone(defaults),revision:"abc"};
+  const cases = [{session_id:2,thread_id:3,user_id:"1",topic:"devices",last_msg_at:"2030-01-01T10:00:00Z"}];
+  const messages = [{direction:"in",id:9,text:"Как добавить устройство?",created_at:cases[0].last_msg_at,
+    downloadable:true,file_name:"screen.png"}];
+  if (viewer) {
+    billing.rules.active_draw = "WINTER";
+    billing.draws = [{code:"WINTER",extra_enabled:true,step_kopecks:35000,tickets:15,participants:8,missing:1,eligible:12}];
+    billing.promos = [{code:"IMPERIA",kind:"percent",value:1500,enabled:true,max_uses:100,redeemed:28}];
+  } else Object.assign(nodes[0],{origin:"https://first.invalid",revision:1});
+  function inventory(route,target) {
+    const req = route.request();
+    const post = req.method() === "POST";
+    const data = post && req.postDataJSON();
+    const send = json => route.fulfill({json});
+    const api = target.pathname.slice("/admin/api/v1/".length);
+    if (viewer) assert.ok(!post && ["summary","nodes","tariffs","pools"].includes(api));
+    if (api === "summary") return send({role:viewer?"read_only":"full",accounts:128,active:96,open_cases:cases.length});
+    if (api === "tariffs") {
+      if (!post) return send({items:plans});
+      const item = {...data,id:plans.length+1};
+      if (data.previous) plans.splice(plans.findIndex(p=>p.id === data.previous),1);
+      plans.unshift(item);
+      return send({id:item.id});
+    }
+    if (api === "pools") {
+      if (!post) return send({items:pools});
+      if (data.id) Object.assign(pools.find(p=>p.id === data.id),data,{revision:data.revision+1});
+      else pools.push({...data,id:pools.length+1,revision:1});
+      return send({id:data.id || pools.length});
+    }
+    if (api === "pools/subscription") {
+      if (!post) return send({id:41,pool_ids:custom,inherited:[1]});
+      custom = data.pool_ids;
+      return send({ok:true});
+    }
+    if(api==="content"){
+      if(post)publication={...publication,sections:data.sections};
+      return send(publication);
+    }
+    if(api==="nodes/channels"){
+      if(!post)return send({items:channels});
+      const index=channels.findIndex(c=>c.name===data.name);
+      if(index>=0)channels.splice(index,1);
+      if(data.action!=="delete")channels.push({...data,name:"demo",label:data.label||"Демо",revision:1,base_url:data.base_url||""});
+      return send({token:"Демо · токен не выпускается"});
+    }
+    if(api==="nodes/enroll")return send({id:data.card_id||nodes.length+1});
+    if(api==="nodes/catalog"){
+      if(!post)return send({items:templates});
+      const index=templates.findIndex(t=>t.name===data.name && t.kind===data.kind);
+      if(index>=0)templates.splice(index,1);
+      if(!data.remove)templates.push({...data,revision:(data.revision||0)+1});
+      return send({ok:true});
+    }
+    if(api==="nodes/operations") return send({items:operations});
+    if(api==="nodes/egress-key")return send({authorized:"Демо · ключ не создаётся"});
+    if(api==="nodes/test-panel")return send({outcome:"simulated",result:{ok:true,inbounds:[{id:1,port:443,remark:"NL"}]}});
+    if(api==="nodes/operation"&&data.action==="inbounds")return send({result:{ok:true,results:nodes.map(n=>({
+      id:n.id,revision:n.revision,ok:true,inbounds:n.profile?.inbounds||[]}))}});
+    if(api==="nodes/operation"){
+      const row=nodes.find(x=>x.id===data.id);
+      if(!data.dry_run&&row){
+        row.state||={};
+        if(data.action==="egress-back"){
+          row.bek_up_at=data.remove?null:new Date().toISOString();
+          if(data.remove)Object.assign(row.profile,{bek_host:"",bek_name:"",bek_ssh_port:null});
+          row.revision++;
+        }
+        if(data.action==="link-origin") row.state.links=Object.fromEntries(nodes.filter(x=>x.id!==row.id&&
+          !x.profile?.is_origin&&(row.profile.all_exits||row.exit_ids.includes(x.id))).map(x=>[x.id,x.label]));
+      }
+      const outcome=data.dry_run?"planned":"simulated";
+      operations.unshift({started_at:new Date().toISOString(),node_id:row?.id,verb:data.action,outcome});
+      return send({outcome,result:{ok:true,steps:(data.action==="egress-back"?
+        (data.remove?["egress-via","egress-gw"]:["egress-gw","egress-via"]):[data.action]).map(verb=>({verb}))}});
+    }
+    if (api === "nodes/updates") return send(agentReport);
+    if (api === "nodes/update-agents") {
+      assert.deepEqual(data,{});
+      agentReport = {run:{started_at:new Date().toISOString()},items:nodes.map(n=>({
+        node_id:n.id,label:n.label,outcome:n.enabled?"simulated":"disabled"}))};
+      return send(agentReport);
+    }
+    if (api === "nodes/delete" || api === "pools/delete") {
+      const list = api.startsWith("pools") ? pools : nodes;
+      const i = list.findIndex(n=>n.id===data.id && n.revision===data.revision);
+      assert.ok(i >= 0);
+      list.splice(i,1);
+      return send({ok:true});
+    }
+    if (api === "nodes") {
+      if (!post) return send({items:nodes});
+      if(data.profile){
+        data.has_credentials=!!(data.profile.api_token||data.profile.password);
+        delete data.profile.api_token;
+        delete data.profile.password;
+      }
+      if(data.pool_ids)for(const pool of pools){
+        pool.node_ids=pool.node_ids.filter(i=>i!==(data.id||nodes.length+1));
+        if(data.pool_ids.includes(pool.id))pool.node_ids.push(data.id||nodes.length+1);
+      }
+      if (data.id) {
+        const node = nodes.find(n=>n.id===data.id);
+        assert.equal(data.revision,node.revision);
+        Object.assign(node,data,{revision:data.revision+1,status:"unknown"});
+      } else nodes.push({...data,id:2,revision:1,status:"unknown"});
+      return send({id:data.id || 2});
+    }
+    if (api === "nodes/check") {
+      const row = nodes.find(n=>n.id === data.id);
+      assert.equal(data.revision,row.revision);
+      row.status = row.origin === "https://demo.invalid" ? "simulated" : "isolated";
+      return send({status:row.status});
+    }
+    if (api === "support") return send({items:cases});
+    if (api === "support/history") {
+      assert.equal(target.searchParams.get("thread_id"),"3");
+      return send({messages,session:{id:2}});
+    }
+    if (api === "support/reply") {
+      assert.equal(data.session_id,2);
+      assert.equal(data.attachment.content,"dGVzdA==");
+      messages.push({direction:"out",text:data.text,created_at:cases[0].last_msg_at});
+      return send({message_id:10,session_id:2});
+    }
+    if (api === "support/close") {
+      assert.equal(data.session_id,2);
+      cases.pop();
+      return send({status:"closed"});
+    }
+    throw Error("Unexpected admin request");
+  }
+
   let trial = {enabled:false, duration_days:3, price_kopecks:0, base_tickets:0};
   await ctx.routeWebSocket("**/*", socket => {
     denied.push("WebSocket");
@@ -32,16 +174,26 @@ async function check(browser, { url, html, csp }, assets) {
     const req = route.request();
     const target = new URL(req.url());
     requests++;
+    if (target.origin === origin && target.pathname.startsWith("/admin/api/") && viewer && target.pathname !== "/admin/api/telegram")
+      assert.equal(req.method(),"GET");
     if (target.origin !== origin || target.username || target.password) {
       denied.push(req.resourceType());
       return route.abort();
     }
+    if (mini && target.pathname === "/admin" && req.isNavigationRequest()) {
+      const dashboard = pages.find(p=>p.url === origin + "/admin" + method);
+      return route.fulfill({contentType:"text/html; charset=utf-8",body:dashboard.html,
+        headers:{"Content-Security-Policy":dashboard.csp}});
+    }
+    if (target.pathname.startsWith("/admin/api/v1/config/"))
+      target.pathname = target.pathname.replace("/v1/","/");
+    if (target.pathname.startsWith("/admin/api/v1/")) return inventory(route,target);
     if (assets[target.pathname]) return route.fulfill(assets[target.pathname]);
     if (req.url() === url && req.isNavigationRequest()) {
       return route.fulfill({ contentType: "text/html; charset=utf-8", body: html,
                              headers: { "Content-Security-Policy": csp } });
     }
-    if (/^\/admin\/static\/admin_dashboard\.(js|css)$/.test(target.pathname)) {
+    if (/^\/admin\/static\/admin_(dashboard|inventory|nodes|studio)\.(js|css)$/.test(target.pathname)) {
       return route.fulfill({ path: path.join(__dirname, "../frontend/static",
                                             path.basename(target.pathname)) });
     }
@@ -49,7 +201,7 @@ async function check(browser, { url, html, csp }, assets) {
       return route.fulfill({path:path.join(__dirname, "../frontend/static/admin_access.css")});
     if (target.pathname === "/admin/api/telegram") {
       assert.deepEqual(req.postDataJSON(), {initData:"signed=fixture&user=example"});
-      return route.fulfill({json:{status:"ok",role:"full"}});
+      return route.fulfill({json:{status:"ok",role:viewer?"read_only":"full"}});
     }
     if (target.pathname === "/admin/access" && req.isNavigationRequest())
       return route.fulfill({contentType:"text/html",body:"<h1>Права</h1>"});
@@ -123,12 +275,10 @@ async function check(browser, { url, html, csp }, assets) {
       assert.deepEqual(req.postDataJSON(), {name:"business_settings.json",content:'{"SESSION_TTL_DAYS":1}'});
       return route.fulfill({json:{status:"ok"}});
     }
-    if (target.pathname === "/admin/api/config/tariff-tickets") {
-      if (req.method() === "POST") tariffTickets = req.postDataJSON().base_tickets;
-      return route.fulfill({json:{items:[{id:"1",name:"Тест",duration_days:3,is_active:true,base_tickets:tariffTickets}]}});
-    }
     if (target.pathname === "/admin/api/config/draw-remind")
       return route.fulfill({json:{sent:1,failed:0,simulated:true}});
+    if (target.pathname === "/admin/api/config/draw-phone")
+      assert.deepEqual(req.postDataJSON(),{user_id:"1",case:"2",phone:"+00000000003"});
     if (target.pathname === "/admin/api/config/draw-phone")
       return route.fulfill({json:{status:"ok"}});
     if (target.pathname === "/admin/api/config/draw-export")
@@ -139,7 +289,7 @@ async function check(browser, { url, html, csp }, assets) {
     }
     if (target.pathname === "/admin/api/config/trial") {
       if (req.method() === "POST") trial = req.postDataJSON();
-      return route.fulfill({ json: {status:"ok", trial} });
+      return route.fulfill({ json: {status:"ok", trial,pool_ids:trial.pool_ids} });
     }
     if (target.pathname === "/admin/api/config/billing") {
       if (req.method() === "POST") {
@@ -169,17 +319,21 @@ async function check(browser, { url, html, csp }, assets) {
     document.addEventListener("securitypolicyviolation", () => window.reportViolation());
   });
   const page = await ctx.newPage();
+  if (new URL(url).pathname.startsWith("/admin")) {
+    page.on("pageerror",error=>denied.push(error.message));
+    await page.setViewportSize({width:mini ? 396 : 1440,height:mini ? 820 : 940});
+  }
   if (new URL(url).pathname in views) {
     page.setDefaultTimeout(5000);
     page.on("pageerror", error => denied.push(error.message));
     await page.emulateMedia({reducedMotion:"reduce"});
     await page.setViewportSize({width:396,height:820});
   }
-  const mini = new URL(url).pathname === "/admin/mini";
+
   const hash = mini || cabinet?.mini || method === "?mini" ? "#tgWebAppData=" + encodeURIComponent("signed=fixture&user=example") : "";
   await page.goto(url + hash, { waitUntil: "domcontentloaded", timeout: 10000 });
   if (mini) {
-    await page.waitForURL(origin + "/admin/access", {timeout:5000});
+    await page.waitForURL(origin + "/admin", {timeout:5000});
     assert.equal(new URL(page.url()).hash,"");
   }
   if (new URL(url).pathname === "/admin/access") {
@@ -275,11 +429,27 @@ async function check(browser, { url, html, csp }, assets) {
     await page.getByText("Номер сохранён.").waitFor();
     assert.equal(phone, "00000000002");
   }
-  if (new URL(url).search === "?viewer") {
+  if (new URL(url).pathname === "/admin" || mini) {
+    await page.locator(viewer ? "#summary section" : "#plan-list article").first().waitFor({timeout:5000});
+    await page.locator("#stats strong").first().waitFor({timeout:5000});
+    for (const width of [320,375,768,900,mini?396:1440]) {
+      await page.setViewportSize({width,height:mini?820:940});
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),"admin overflow "+width);
+    }
+    if (!viewer) {
+      assert.ok(await page.locator(".layout nav button").evaluateAll(items=>items.every(b=>b.scrollWidth<=b.clientWidth)));
+    }
+    if (process.env.IMPERIA_SHOTS) {
+      const name = "admin-" + (viewer?"reader-":"full-") + (mini?"396":"1440") + ".png";
+      await page.screenshot({path:path.join(process.env.IMPERIA_SHOTS,name),fullPage:true});
+    }
+  }
+  if (viewer) {
+    assert.equal(await page.locator("#view-tokens,#view-content,#view-templates,#view-inputs").count(),0);
     await page.getByText("Последние платежи").waitFor({timeout:5000});
     assert.equal(await page.locator("button,input,form,select").count(),0);
     assert.equal(await page.locator('[href="/admin/access"]').count(),0);
-  } else if (new URL(url).pathname === "/admin") {
+  } else if (new URL(url).pathname === "/admin" || mini) {
     page.setDefaultTimeout(4000);
     await page.locator("#tab-files").click();
     const editor = page.locator("#file-editor");
@@ -296,24 +466,231 @@ async function check(browser, { url, html, csp }, assets) {
     assert.deepEqual(policy, {ttl_hours:48, update_hours:12});
     await page.locator("#tab-trial").click();
     const form = page.locator("#trial-form");
-    await form.getByRole("checkbox").check();
+    await form.locator("[name=enabled]").check();
     await form.locator("[name=days]").fill("7");
     await form.locator("[name=tickets]").fill("1");
     await form.locator("[name=price]").fill("12,05");
+    await page.locator("#trial-pools input").check();
     await form.getByRole("button").click();
     await form.getByText("Настройки сохранены.").waitFor();
-    assert.deepEqual(trial, {enabled:true, duration_days:7, price_kopecks:1205, base_tickets:1});
+    assert.deepEqual(trial, {enabled:true, duration_days:7, price_kopecks:1205, base_tickets:1,pool_ids:[1]});
     await page.locator("#tab-trial").click();
-    await form.getByRole("checkbox").uncheck();
+    await form.locator("[name=enabled]").uncheck();
     await form.locator("[name=price]").fill("0");
     await form.getByRole("button").click();
     await form.getByText("Настройки сохранены.").waitFor();
-    assert.deepEqual(trial, {enabled:false, duration_days:7, price_kopecks:0, base_tickets:1});
+    assert.deepEqual(trial, {enabled:false, duration_days:7, price_kopecks:0, base_tickets:1,pool_ids:[1]});
     await page.locator("#tab-plans").click();
-    await page.locator("#ticket-tariffs input").fill("6");
-    await page.locator("#ticket-tariffs button").click();
-    await page.getByText("Сохранено для новых заказов.").waitFor();
-    assert.equal(tariffTickets, 6);
+    await page.locator("#new-plan").click();
+    const formPlan = page.locator("#plan");
+    await formPlan.locator("[name=title]").fill("6 месяцев");
+    await formPlan.locator("[name=days]").fill("180");
+    await formPlan.locator("[name=tickets]").fill("6");
+    await formPlan.locator("[name=active]").check();
+    await page.locator("#add-tier").click();
+    for (const [i,value] of ["1","1200,05","3","1900"].entries()) await page.locator("#tiers input").nth(i).fill(value);
+    await formPlan.getByText("Сохранить тариф").click();
+    await page.locator("#plan-list").getByText("6 месяцев").waitFor();
+    assert.equal(plans[0].base_tickets,6);
+    assert.deepEqual(plans[0].tiers,[{device_limit:1,total_kopecks:120005},{device_limit:3,total_kopecks:190000}]);
+    await page.locator("#plan-list button").first().click();
+    await page.locator("#tiers button").last().click();
+    await formPlan.locator("[name=active]").uncheck();
+    await formPlan.getByText("Сохранить тариф").click();
+    await page.locator("#plan-list").getByText("Скрыт").waitFor();
+    assert.equal(plans[0].tiers.length,1);
+    await page.locator("#tab-nodes").click();
+    await page.locator("#new-node").click();
+    const node = page.locator("#node");
+    await node.locator("[name=label]").fill("Тест");
+    await node.locator("[name=origin]").fill("https://demo.invalid");
+    await node.locator("[name=enabled]").check();
+    await node.getByText("Сохранить ноду").click();
+    const card = page.locator("#node-list article").last();
+    await card.getByText("Тест",{exact:true}).waitFor();
+    await card.getByText("Проверить").click();
+    await card.getByText("Имитатор · JSON получен").waitFor();
+    await card.getByText("Изменить").click();
+    await node.locator("[name=label]").fill("Демо");
+    await node.getByText("Сохранить ноду").click();
+    await card.getByText("Демо",{exact:true}).waitFor();
+    assert.equal(nodes.at(-1).revision,2);
+    const confirmClick = async selector=>{
+      page.once("dialog", dialog=>dialog.accept());
+      await page.locator(selector).click();
+    };
+    await card.getByText("Изменить").click();
+    await node.locator("[name=display_name]").fill("Север");
+    await node.locator("[name=host]").fill("api.invalid");
+    await node.locator("[name=api_token]").fill("fixture-secret");
+    await node.locator("[name=bek_host]").fill("back.invalid");
+    await node.locator("[name=bek_name]").fill("Шлюз");
+    await node.locator("[name=bek_ssh_port]").fill("2244");
+    await node.getByText("SSH и агент",{exact:true}).click();
+    await node.locator("[name=ssh_port]").fill("2922");
+    await node.getByText("Домены и IP",{exact:true}).click();
+    await node.locator("#add-domain").click();
+    await node.locator("#node-domains [data-field=host]").fill("public.invalid");
+    await node.locator("#membership-label").click();
+    await node.locator("#node-membership input").first().check();
+    await node.locator("#test-panel").click();
+    await page.locator("#op-steps button").click();
+    await node.getByText("Сохранить ноду").click();
+    await card.getByText("→ Шлюз",{exact:false}).waitFor();
+    assert.equal(nodes[1].profile.inbounds.length,1);
+    assert.equal(nodes[1].profile.domains[0].host,"public.invalid");
+    assert.equal(nodes[1].profile.ssh_port,2922);
+    assert.equal(nodes[1].profile.bek_ssh_port,2244);
+    assert.deepEqual(nodes[1].pool_ids,[1]);
+    await card.getByText("Изменить").click();
+    assert.equal(await node.locator("[name=api_token]").inputValue(),"");
+    await node.getByText("Привязать бек",{exact:true}).click();
+    await page.locator("#op-preview").click();
+    await page.locator("#op-steps").getByText("1 · egress-gw").waitFor();
+    assert.ok(!nodes[1].bek_up_at);
+    await confirmClick("#op-apply");
+    await page.locator("#op-steps strong").getByText("Имитатор").waitFor();
+    await page.locator("#op-close").click();
+    await node.locator("#back-status").getByText(/Подключён/).waitFor();
+    await node.getByText("Отвязать бек",{exact:true}).click();
+    await confirmClick("#op-apply");
+    await page.locator("#op-steps strong").getByText("Имитатор").waitFor();
+    await page.locator("#op-close").click();
+    await node.locator("[name=role]").selectOption("origin");
+    await node.locator("[name=all_exits]").uncheck();
+    await node.locator("#exit-list input").check();
+    await node.getByText("Сохранить ноду").click();
+    await card.getByText("→ 1 Exit").waitFor();
+    assert.deepEqual(nodes[1].exit_ids,[1]);
+    await card.getByText("Изменить").click();
+    await node.getByText("Связать с Exit",{exact:true}).click();
+    await confirmClick("#op-apply");
+    await page.locator("#op-steps strong").getByText("Имитатор").waitFor();
+    await page.locator("#op-close").click();
+    await node.getByText("Связаны · 1",{exact:true}).waitFor();
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await node.getByText("Отмена").click();
+    await confirmClick("#update-agents");
+    await page.getByText("Имитатор — 2").waitFor();
+    await page.locator("#node-filter").fill("Демо");
+    assert.equal(await page.locator("#node-list article:visible").count(),1);
+    await page.locator("#node-filter").fill("");
+    await page.locator("#tab-pools").click();
+    await page.locator("#new-pool").click();
+    await page.locator("#pool [name=label]").fill("Германия");
+    await page.locator("#members-list input").last().check();
+    await page.locator("#pool button[type=submit]").click();
+    await page.getByText("Германия",{exact:true}).waitFor();
+    assert.deepEqual(pools[1].node_ids,[2]);
+    await page.locator("#pool-list article").last().getByText("Изменить").click();
+    await page.locator("#members-list input").first().check();
+    await page.locator("#pool button[type=submit]").click();
+    // The first pool already contains these two nodes via the node editor.
+    // Wait for the edited pool to reload before opening a subscription override.
+    await page.locator("#pool").waitFor({state:"hidden"});
+    await page.locator("#pool-list article").last().getByText("Финляндия · Демо",{exact:true}).waitFor();
+    assert.deepEqual(pools[1].node_ids,[1,2]);
+    if (process.env.IMPERIA_SHOTS) {
+      await page.screenshot({path:path.join(process.env.IMPERIA_SHOTS,"pools-"+(mini?396:1440)+".png"),fullPage:true});
+    }
+    const noOverflow=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"editor overflow");
+    await page.locator("#tab-tokens").click();
+    await page.locator("#channel [name=flag] option").first().waitFor({state:"attached"});
+    await page.locator("#country-picker").selectOption("NL");
+    assert.ok((await page.locator("#flag-form [name=label]").inputValue()).includes("Нидерланды"));
+    await page.locator("#flag-form [type=submit]").click();
+    await page.locator("#flag-list span").first().waitFor();
+    await page.locator("#channel [name=flag]").selectOption({index:1});
+    await page.locator("#channel [name=label]").fill("Амстердам");
+    await page.locator("#channel [type=submit]").click();
+    await page.locator("#channel-list").getByText(/Амстердам/).waitFor();
+    assert.equal(channels[0].flag,templates[0].name);
+    await noOverflow();
+    await page.locator("#tab-templates").click();
+    await page.locator("#template-list").getByText(/первый шаблон/).waitFor();
+    await page.locator("#new-template").click();
+    await page.locator("#template-form [name=title]").fill("[flag-tag] xHTTP");
+    await page.locator("#template-form [name=spec]").fill('{"port":8443,"protocol":"vless","streamSettings":{"network":"xhttp","xhttpSettings":{"path":"/bridge"}}}');
+    await page.locator("#rule-add").click();
+    await page.locator("#template-rules [data-field=os]").selectOption("android");
+    await page.locator("#template-rules [data-field=weight]").fill("3");
+    await noOverflow();
+    await page.locator("#template-form [type=submit]").click();
+    await page.locator("#template-list article").waitFor();
+    assert.deepEqual(templates[1].settings.fp_rules,[{os:"android",app:"*",fp:[["chrome",3]]}]);
+    await page.locator("#template-list").getByText("Отключить").click();
+    await page.locator("#template-list").getByText("Включить").click();
+    await page.locator("#template-list").getByText("Отключить").waitFor();
+    await page.locator("#tab-inputs").click();
+    await page.locator("#input-list summary").last().waitFor();
+    await page.locator("#inputs-refresh").click();
+    await page.locator("#inputs-info").filter({hasText:/Прочитано · 2/}).waitFor();
+    await page.locator("#input-list summary").last().click();
+    await page.locator("#input-list").getByText("Изменить входы").last().click();
+    await page.locator("#input-rows [data-field=template_id]").selectOption({index:1});
+    assert.equal(await page.locator("#input-rows [data-field=client_stream_mode]").inputValue(),"template");
+    await page.locator("#input-rows [data-address]").selectOption({index:2});
+    await noOverflow();
+    await page.locator("#input-form [type=submit]").click();
+    await page.locator("#inputs-info").getByText(/сохранены/).waitFor();
+    assert.equal(nodes[1].profile.inbounds[0].domain,"public.invalid");
+    assert.equal(nodes[1].profile.inbounds[0].template_id,Number(templates[1].name));
+    await page.locator("#tab-content").click();
+    await page.locator('[data-copy=title_line1]').fill("Империя");
+    await page.locator("#copy-preview").getByText("Империя",{exact:true}).waitFor();
+    await page.locator("#copy-tabs").getByText("FAQ").click();
+    await page.locator("#copy-fields").getByText("+ Вопрос").click();
+    await page.locator("[data-copy=question]").last().fill("Что нового?");
+    await page.locator("[data-copy=answer]").last().fill("<b>Текст</b>");
+    assert.equal(await page.locator("#copy-preview b").count(),0);
+    await page.locator("#copy-fields .subrow").last().getByText("↑").click();
+    await page.locator("#copy-tabs").getByText("Telegram-бот").click();
+    await page.locator("[data-copy=welcome]").fill("Рады видеть!");
+    await noOverflow();
+    await page.locator("#copy-form [type=submit]").click();
+    await page.locator("#copy-form output").getByText("Изменения опубликованы").waitFor();
+    assert.equal(publication.sections.bot.welcome,"Рады видеть!");
+    assert.equal(publication.sections.faq.items.at(-2).question,"Что нового?");
+    assert.equal(publication.sections.hero.title_line1,"Империя");
+    await page.locator("#tab-pools").click();
+    await page.locator("#pool-list article").last().getByText("Изменить").click();
+    await page.locator("#pool [name=pool_kind]").selectOption("split");
+    await page.locator("#add-connection").click();
+    await page.locator("#pool-connections [data-field=conn_type]").selectOption("hysteria");
+    await page.locator("#pool-connections [data-field=conn_type2]").selectOption("vless-ws");
+    await noOverflow();
+    await page.locator("#pool [type=submit]").click();
+    await page.locator("#pool-list article").last().getByText(/split/).waitFor();
+    assert.equal(pools[1].settings.connections[0].conn_type2,"vless-ws");
+    await page.locator("#assignment input[name=sid]").fill("41");
+    await page.locator("#assignment button[type=submit]").click();
+    await page.locator("#custom-pools input").last().check();
+    await confirmClick("#assign");
+    await page.getByText("Пулы сохранены.").waitFor();
+    assert.deepEqual(custom,[2]);
+    await page.locator("#custom-pools input").last().uncheck();
+    await confirmClick("#assign");
+    await page.getByText("Пулы сохранены.").waitFor();
+    assert.deepEqual(custom,[]);
+    await page.locator("#tab-plans").click();
+    await page.locator("#plan-list button").first().click();
+    await page.locator("#plan-pools input").first().check();
+    await page.getByText("Прямые серверы",{exact:true}).click();
+    await page.locator("#plan-direct input").first().check();
+    await page.locator("#plan button[type=submit]").click();
+    await page.locator("#plan-list").getByText("Нидерланды · → Финляндия",{exact:true}).first().waitFor();
+    assert.deepEqual(plans[0].pool_ids,[1]);
+    assert.deepEqual(plans[0].direct_ids,[1]);
+    await page.locator("#tab-pools").click();
+    await confirmClick("#pool-list article:last-child .danger");
+    await page.locator("#pool-list article:nth-child(2)").waitFor({state:"detached"});
+    assert.equal(pools.length,1);
+    await page.locator("#tab-nodes").click();
+    await page.locator("#node-list article:nth-child(2)").waitFor();
+    await confirmClick("#node-list article:last-child .danger");
+    await page.locator("#node-list article:nth-child(2)").waitFor({state:"detached"});
+    assert.equal(nodes.length,1);
+
     await page.locator("#tab-promo").click();
     const settings = page.locator("#referral-form");
     await settings.locator("[name=draw]").fill("WINTER");
@@ -338,12 +715,22 @@ async function check(browser, { url, html, csp }, assets) {
       await page.locator("[data-type="+ext+"]").click();
       assert.equal((await promise).suggestedFilename(), "VPN-Imperia-WINTER."+ext);
     }
+    await page.locator("#tab-support").click();
+    await page.locator("#cases button").first().click();
+    await page.getByText("Как добавить устройство?").waitFor();
+    assert.equal(await page.locator("#messages a").getAttribute("href"),"/admin/api/v1/support/file?message_id=9");
+    await page.locator("#reply textarea").fill("Откройте раздел «Мои устройства».");
+    await page.locator("#reply input").setInputFiles({name:"help.txt",mimeType:"text/plain",buffer:Buffer.from("test")});
+    await page.locator("#reply button").click();
+    await page.locator(".msg.out").waitFor();
     const support = page.locator("#draw-support");
-    await support.locator("[name=user_id]").fill("1");
-    await support.locator("[name=case]").fill("2");
     await support.locator("[name=phone]").fill("+00000000003");
     await support.getByRole("button").click();
     await support.getByText("Номер сохранён.").waitFor();
+    page.once("dialog", dialog=>dialog.accept());
+    await page.locator("#close-case").click();
+    await page.getByText("Нет открытых обращений.").waitFor();
+    await page.locator("#tab-codes").click();
     const promo = page.locator("#discount-form");
     await promo.locator("[name=code]").fill("SPRING");
     await promo.locator("[name=kind]").selectOption("fixed");
@@ -449,14 +836,14 @@ async function checkPublic(page, url) {
 async function main() {
   const {pages,assets} = JSON.parse(execFileSync(process.argv[2] || "python",
     ["-I", "-B", path.join(__dirname, "browser_pages.py")], {encoding: "utf8", maxBuffer: 8 << 20}));
-  assert.equal(pages.length, 29);
+  assert.equal(pages.length, 30);
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_BIN || undefined, headless: true,
     args: ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND",
            "--disable-component-update", "--disable-sync", "--no-first-run"]
   });
   try {
-    for (const page of pages) await check(browser, page, assets);
+    for (const page of pages) await check(browser, page, assets, pages);
   } finally {
     await browser.close();
   }

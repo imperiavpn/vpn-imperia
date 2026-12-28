@@ -41,6 +41,7 @@ async def render():
                               (web.app, imperia.SITE, "/draw"),
                               (admin_app.app, admin, "/admin/login"),
                               (admin_app.app, admin, "/admin/mini"),
+                              (admin_app.app, admin, "/admin/mini?viewer"),
                               (admin_app.app, admin, "/admin/access"),
                               (admin_app.app, admin, "/admin?viewer"),
                               (admin_app.app, admin, "/admin")]:

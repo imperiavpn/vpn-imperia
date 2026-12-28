@@ -277,10 +277,10 @@ async def _open_thread(bot: Bot, conn, message) -> dict | None:
 # ─────────────── Клиент (ЛС бота) ───────────────
 @dp.message(CommandStart(), F.chat.type == "private")
 async def on_start(message):
+    from stores import landing_store
     await _safe_call(
         message.answer,
-        "👋 Это поддержка VPN Imperia. Опишите ваш вопрос одним сообщением — "
-        "ответ придёт сюда же.",
+        landing_store.message("support"), parse_mode=None,
     )
     # Клиент открыл/разблокировал бот поддержки → он видит чат (сброс анти-спама
     # нуджей «вам ответили»), если у него есть открытый тред.
@@ -293,6 +293,7 @@ async def on_start(message):
 
 @dp.message(F.chat.type == "private")
 async def on_client_message(message):
+    from stores import landing_store
     tg_id = message.from_user.id
     res = await ratelimit.check("support_tg_msg", subject=str(tg_id))
     if not res.allowed:
@@ -303,7 +304,7 @@ async def on_client_message(message):
     file_id, file_type, media_text = ss.media_of(message)
     if not text and not file_id:
         await _safe_call(message.answer,
-                         "Пришлите текст, скриншот или файл — опишите вопрос.")
+                         landing_store.message("attachment"),parse_mode=None)
         return
     display = media_text if file_id else text     # что кладём в журнал/веб
     pool = await db.get_pool()
@@ -313,7 +314,7 @@ async def on_client_message(message):
             thread = await _open_thread(bot=message.bot, conn=conn, message=message)
         if thread is None:                         # создать тред/топик не удалось
             await _safe_call(message.answer,
-                             "Не удалось открыть обращение. Попробуйте позже.")
+                             landing_store.message("unavailable"),parse_mode=None)
             return
         await _stamp_read(conn, thread["id"])      # клиент пишет = вовлечён → сброс нуджей
         # forum_thread_id может быть устаревшим (владелец удалил топик) или NULL —

@@ -1,6 +1,6 @@
 * {box-sizing:border-box}
-:root {color-scheme:dark; --gold:#ebc786; --line:#403d36; --soft:#bfbab2}
-body {margin:0; color:#f7f4ed; background:#141416; font:16px/1.5 system-ui,sans-serif}
+:root {color-scheme:dark; --gold:#eac889; --line:#33363a; --soft:#bfbab2}
+body {margin:0; color:#f7f4ed; background:#101215; font:16px/1.5 "Segoe UI",system-ui,sans-serif}
 main {max-width:48rem; margin:auto; padding:clamp(1rem,4vw,2.4rem)}
 header, nav, article {display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.7rem}
 header {color:var(--soft); border-bottom:1px solid var(--line); padding-bottom:1rem; font-size:.86rem}
@@ -10,7 +10,7 @@ h2 {font-size:1.15rem; margin:0 0 .8rem}
 p,small {color:var(--soft); overflow-wrap:anywhere; margin:.35rem 0}
 a,output {color:var(--gold)}
 output {display:block; padding:.7rem 0}
-section,form {background:#202023; border:1px solid var(--line); padding:1.2rem; margin:1.3rem 0; border-radius:1rem}
+section,form {background:#1b1e22; border:1px solid var(--line); padding:1.2rem; margin:1.3rem 0; border-radius:1rem}
 article {border-top:1px solid var(--line); padding:1rem 0; overflow-wrap:anywhere}
 article:last-child {padding-bottom:0}
 form {display:grid; gap:1rem}
@@ -24,3 +24,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 article div {flex:1; min-width:10rem}
 small {display:block}
 nav {margin-top:1rem}
+
+h1 { font-family:Georgia,serif; font-weight:400 }
+input,select {min-width:0}
+form,form label {min-width:0;grid-template-columns:minmax(0,1fr)}
+.hidden {display:none}

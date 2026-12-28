@@ -41,7 +41,7 @@ async function editTrial(save = false) {
     options.method = 'POST';
     options.headers = {'Content-Type':'application/json'};
     options.body = JSON.stringify({enabled:fields.enabled.checked,
-      duration_days:fields.days.valueAsNumber, price_kopecks:price, base_tickets:fields.tickets.valueAsNumber});
+      duration_days:fields.days.valueAsNumber, price_kopecks:price, pool_ids:picked("trial-pools"), base_tickets:fields.tickets.valueAsNumber});
   }
   form.dataset.busy = '1';
   group.disabled = true;
@@ -51,6 +51,7 @@ async function editTrial(save = false) {
     const data = await response.json();
     if (!response.ok || data.status !== 'ok') throw new Error();
     const trial = data.trial;
+    picker("trial-pools",(await adminRequest("pools")).items,data.pool_ids);
     fields.enabled.checked = trial.enabled;
     fields.days.value = trial.duration_days;
     fields.tickets.value = trial.base_tickets;
@@ -85,6 +86,7 @@ async function configRequest(path, body) {
   if (body) Object.assign(options, {method:'POST', headers:{'Content-Type':'application/json'},
                                     body:JSON.stringify(body)});
   const res = await fetch('/admin/api/config/' + path, options);
+  if ([401,403].includes(res.status)) location.replace('/admin');
   const data = await res.json();
   if (!res.ok) throw new Error(data.msg || 'Не удалось выполнить запрос.');
   return data;
@@ -268,7 +270,12 @@ async function drawAction(exporting) {
 
 document.getElementById('draw-export').addEventListener('click', () => drawAction(true));
 document.getElementById('draw-remind').addEventListener('click', () => drawAction(false));
-drawFiles.querySelectorAll('button').forEach(button => button.addEventListener('click', () => {
+drawFiles.querySelectorAll('button').forEach(button => button.addEventListener('click', async () => {
+  const snapshot = drawSnapshot;
+  try {
+    if ((await adminRequest('summary')).role !== 'full') return location.reload();
+  } catch (e) { drawOutput.textContent = e.message; return; }
+  if (!snapshot || snapshot !== drawSnapshot) return;
   const ext = button.dataset.type;
   const bytes = Uint8Array.from(atob(drawSnapshot[ext]), c => c.charCodeAt(0));
   const link = document.createElement('a');
@@ -278,49 +285,6 @@ drawFiles.querySelectorAll('button').forEach(button => button.addEventListener('
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 30000);
 }));
-
-document.getElementById('draw-support').addEventListener('submit', async event => {
-  event.preventDefault();
-  const form = event.target;
-  const output = form.querySelector('output');
-  const body = Object.fromEntries(new FormData(form));
-  form.querySelector('fieldset').disabled = true;
-  try {
-    await configRequest('draw-phone', body);
-    form.reset();
-    output.textContent = 'Номер сохранён.';
-    const current = await configRequest('billing');
-    showCampaigns(current.draws, current.rules.active_draw);
-  } catch (e) { output.textContent = e.message; }
-  finally { form.querySelector('fieldset').disabled = false; }
-});
-
-async function loadTicketTariffs() {
-  const box = document.getElementById('ticket-tariffs');
-  box.textContent = 'Загрузка…';
-  try {
-    const {items} = await configRequest('tariff-tickets');
-    box.textContent = items.length ? '' : 'В каталоге пока нет тарифов.';
-    for (const tariff of items) {
-      const row = billingItem(box, tariff.name, `№ ${tariff.id} · Дней — ${tariff.duration_days} · ${tariff.is_active ? 'Активен' : 'Выключен'}`);
-      const form = document.createElement('form');
-      form.innerHTML = '<label>Базовые билеты <input name="tickets" type="number" min="0" max="2147483647" required></label> <button>Сохранить</button><output role="status"></output>';
-      form.elements.tickets.value = tariff.base_tickets;
-      form.addEventListener('submit', async event => {
-        event.preventDefault();
-        const button = form.querySelector('button');
-        const output = form.querySelector('output');
-        button.disabled = true;
-        try {
-          await configRequest('tariff-tickets', {id:tariff.id, base_tickets:form.elements.tickets.valueAsNumber});
-          output.textContent = 'Сохранено для новых заказов.';
-        } catch (e) { output.textContent = e.message; }
-        finally { button.disabled = false; }
-      });
-      row.append(form);
-    }
-  } catch (e) { box.textContent = e.message; }
-}
 
 const editor = document.getElementById('file-editor');
 const files = editor.elements;
@@ -349,12 +313,20 @@ files.filename.addEventListener('change', () => editFile());
 editor.addEventListener('submit', event => {event.preventDefault(); editFile(true);});
 
 function switchTab(name) {
-  const actions = {plans:loadTicketTariffs, trial:editTrial, payments:loadSubscriptionPayments,
+  if(name!=="tokens") {channelForm.reset();enroll.reset();byId("channel-list").replaceChildren();}
+  const actions = {templates:loadTemplates,inputs:loadInputs,tokens:loadTokens,content:loadCopy,plans:loadPlans, nodes:loadNodes, pools:loadPools, support:loadCases, codes:loadBilling,
+                   trial:editTrial, payments:loadSubscriptionPayments,
                    promo:loadBilling, 'sub-settings':loadSubSettings, files:editFile};
   for (const key of Object.keys(actions)) {
     document.getElementById('view-' + key).classList.toggle('hidden', key !== name);
     document.getElementById('tab-' + key).setAttribute('aria-pressed', String(key === name));
   }
+  drawSnapshot = null;
+  drawFiles.hidden = true;
   actions[name]();
 }
+for (const tab of document.querySelectorAll('nav button')) {
+  tab.onclick = () => switchTab(tab.id.slice(4));
+}
+loadStats();
 switchTab('plans');

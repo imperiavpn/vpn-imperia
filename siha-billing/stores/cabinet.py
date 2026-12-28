@@ -100,7 +100,15 @@ class Cabinet:
                        FROM subscription_periods p JOIN tariffs t ON t.id=p.tariff_id
                        WHERE p.subscription_id=$1 AND p.starts_at=$2""", row["id"], active["ends_at"],
                 )
-            plans.append({"subscription_id": row["id"], "auto_renew": row["auto_renew"],
+            # Older contracts can still upgrade at their original prices.
+            upgrade_tiers = []
+            if active and not active["is_trial"]:
+                upgrade_tiers = [dict(t) for t in await self.conn.fetch(
+                    """SELECT device_limit,total_kopecks FROM tariff_tiers
+                       WHERE tariff_id=$1 AND device_limit>$2 ORDER BY device_limit""",
+                    active["tariff_id"], active["device_limit"],
+                )]
+            plans.append({"upgrade_tiers": upgrade_tiers, "subscription_id": row["id"], "auto_renew": row["auto_renew"],
                           "next_period": dict(upcoming) if upcoming else None,
                           "active": dict(active) if active else None, "last_period": dict(tail) if tail else None})
         primary = plans[0] if plans else {}

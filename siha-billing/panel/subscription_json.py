@@ -7,6 +7,7 @@ import re
 from uuid import UUID
 
 import httpx
+from panel import pool_json
 
 JSON_PATH = "/json/"
 PROBE_URL = "https://test.klac.website/"
@@ -25,6 +26,10 @@ class Source:
     sub_id: str = field(repr=False)
     client_uuid: UUID = field(repr=False)
     password: str | None = field(default=None, repr=False)
+    node_id: int = 0
+    profile: dict = field(default_factory=dict,repr=False,hash=False)
+    pool: dict = field(default_factory=dict,repr=False,hash=False)
+    versions: tuple = ()
 
     def __post_init__(self):
         url = httpx.URL(self.origin)
@@ -65,12 +70,12 @@ def _matches_client(protocol: str, settings: dict, source: Source) -> bool:
         elif not _endpoint_valid(settings):
             return False
         return credentials.get("id") == str(source.client_uuid)
-    if protocol in ("trojan", "shadowsocks") and source.password:
+    if protocol in ("trojan", "shadowsocks","hysteria","hysteria2") and source.password:
         servers = settings.get("servers", [settings])
         if not isinstance(servers, list) or len(servers) != 1 or not isinstance(servers[0], dict):
             return False
         endpoint = servers[0]
-        return _endpoint_valid(endpoint) and endpoint.get("password") == source.password
+        return _endpoint_valid(endpoint) and (endpoint.get("password") or endpoint.get("auth")) == source.password
     return False
 
 
@@ -114,8 +119,10 @@ def extract_proxies(payload: bytes, source: Source) -> list[dict]:
                 raise ValueError("Too many proxy outbounds")
             seen.add(canonical)
             clean["tag"] = f"proxy-{source.node}-{len(proxies) + 1}"
+            if source.profile and type(config.get("inboundId")) is int:
+                clean["_inbound"]=config["inboundId"]
             proxies.append(clean)
-    return proxies
+    return pool_json.choose(source,proxies) if source.profile or source.pool else proxies
 
 
 def _profile(label, proxies, *, auto=False):
@@ -160,7 +167,7 @@ async def _fetch(transport, source: Source, gate) -> list[dict]:
                 return extract_proxies(bytes(body), source)
             finally:
                 await response.aclose()
-    except (httpx.HTTPError, OSError, TimeoutError, ValueError, RecursionError) as exc:
+    except (httpx.HTTPError, OSError, TimeoutError, ValueError, RecursionError, TypeError, AttributeError, KeyError) as exc:
         log.warning("JSON subscription skipped for %s (%s)", source.node, type(exc).__name__)
         return []
 
@@ -180,5 +187,5 @@ async def aggregate(sources: list[Source], *, transport: httpx.AsyncBaseTranspor
     profiles = [_profile("Автовыбор", all_proxies, auto=True)]
     for source, proxies in zip(sources, groups, strict=True):
         if proxies:
-            profiles.append(_profile(source.label, proxies))
+            profiles.append(pool_json.manual(_profile(source.label, proxies),source))
     return profiles

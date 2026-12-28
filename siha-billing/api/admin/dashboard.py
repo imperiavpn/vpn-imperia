@@ -4,7 +4,7 @@ from fastapi.responses import JSONResponse
 
 from core.subscriptions import TrialSettings
 from core.device_access import Policy
-from stores import subscriptions, subscription_devices
+from stores import fleet, subscriptions, subscription_devices
 
 from api.admin._common import _is_authed, _need_login_json
 from stores import config_files
@@ -38,8 +38,12 @@ async def save_device_policy(request: Request):
 async def read_trial(request: Request):
     if not _is_authed(request):
         return _need_login_json()
-    _, settings = await subscriptions.trial_settings(request.app.state.db)
-    return {"status": "ok", "trial": settings}
+    db = request.app.state.db
+    key, settings = await subscriptions.trial_settings(db)
+    pools = await db.fetchval(
+        "SELECT ARRAY(SELECT pool_id FROM imperia_tariff_pools WHERE tariff_id=$1 ORDER BY position)", key,
+    )
+    return {"status": "ok", "trial": settings, "pool_ids": pools}
 
 
 @router.post("/api/config/trial")
@@ -48,14 +52,29 @@ async def save_trial(request: Request):
         return _need_login_json()
     try:
         data = await request.json()
+        ids = data.pop("pool_ids", None) if isinstance(data, dict) else None
+        if ids is not None and (not isinstance(ids, list) or len(ids) > 100 or
+                                any(type(i) is not int or not 0 < i < 2**63 for i in ids)):
+            raise ValueError("Invalid trial pools")
         if not isinstance(data, dict) or set(data) != {"enabled", "duration_days", "price_kopecks", "base_tickets"}:
             raise ValueError("Incomplete trial settings")
         settings = TrialSettings(**data)
     except ValueError:
         return JSONResponse({"status": "error", "msg": "Проверьте срок, цену и число билетов."},
                             status_code=422)
-    await subscriptions.configure_trial(request.app.state.db, settings)
-    return {"status": "ok", "trial": settings}
+    try:
+        async with request.app.state.db.acquire() as conn, conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock(604183, 3)")
+            if ids is None:
+                ids = await conn.fetchval(
+                    """SELECT ARRAY(SELECT pool_id FROM imperia_tariff_pools WHERE tariff_id=(
+                       SELECT max(id) FROM tariffs WHERE is_trial) ORDER BY position)"""
+                )
+            key = await subscriptions.configure_trial(conn, settings)
+            await fleet.bind(conn, key, ids)
+    except ValueError:
+        return JSONResponse({"msg": "Проверьте пулы."}, status_code=422)
+    return {"status": "ok", "trial": settings, "pool_ids": ids}
 
 
 @router.get("/api/config/files")

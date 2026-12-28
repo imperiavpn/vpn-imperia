@@ -197,8 +197,9 @@ def render(view, catalogue, query, cfg):
         content.append(TEMPLATES["login"].substitute(arrow=icon("arrow")))
     elif view in LEGAL:
         body = '<p class="draft">Проект документа. Условия ещё не утверждены.</p>'
-        body += "".join(f"<h2>{heading}</h2><p>{copy}</p>" for heading, copy in DOCUMENTS[view])
-        content.append(section(view, LEGAL[view], f'<article>{body}</article>', True))
+        rows=items(block(cfg,view)) or [dict(title=h,text=t) for h,t in DOCUMENTS[view]]
+        body += "".join(f'<h2>{text(row,"title")}</h2><p>{text(row,"text")}</p>' for row in rows)
+        content.append(section(view, text(block(cfg,view),"title",LEGAL[view]), f'<article>{body}</article>', True))
     else:
         if home or view == "pricing":
             calculator, state = selector(catalogue, query)
@@ -206,6 +207,8 @@ def render(view, catalogue, query, cfg):
         if home:
             content.append(TEMPLATES["hero"].substitute(
                 **state, line1=text(hero, "title_line1", "VPN Imperia"), line2=text(hero, "title_line2"),
+                buy_button=text(hero,"buy_button","Выбрать тариф"),login_button=text(hero,"login_button","Войти в кабинет"),
+                guide_button=text(hero,"guide_button","Как подключиться?"),
                 subtitle=text(hero, "subtitle"), arrow=icon("arrow"), shield=icon("shield"), chevron=icon("chevron"),
             ))
         sections = {"benefits": "features", "pricing": "pricing", "instructions": "steps", "faq": "faq"}
@@ -216,7 +219,7 @@ def render(view, catalogue, query, cfg):
             if key == "benefits":
                 body = benefits(data)
             elif key == "pricing":
-                body = '<p class="subheading">Итоговая цена за весь срок.</p>' + calculator
+                body = '<p class="subheading">' + text(data,"subtitle","Итоговая цена за весь срок.") + "</p>" + calculator
             elif key == "instructions":
                 body = instructions(data)
             else:
@@ -245,7 +248,7 @@ async def public_page(request: Request):
         except (asyncpg.PostgresError, OSError, TimeoutError):
             return HTMLResponse("Каталог временно недоступен. Обновите страницу через минуту.",
                                 status_code=503, headers={"Retry-After": "60"})
-    cfg = landing_store.load() if view not in LEGAL else {}
+    cfg = landing_store.load()
     return HTMLResponse(render(view, catalogue, request.query_params, cfg),
                         headers={"Cache-Control": "no-store"})
 

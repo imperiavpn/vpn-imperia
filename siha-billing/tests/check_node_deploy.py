@@ -42,6 +42,13 @@ def main():
     if sys.platform == "win32":
         bash = str(Path(os.environ["ProgramFiles"]) / "Git/bin/bash.exe")
     subprocess.run([bash, "-n", str(SCRIPT)], check=True, timeout=10)
+    # Parse the new agent without running privileged code, pin checks or network requests.
+    folder = ROOT / "node-agent" / "deploy"
+    scripts = sorted(folder.rglob("*.sh"))
+    assert len(scripts) >= 12
+    for script in scripts:
+        subprocess.run([bash, "-n", str(script)], check=True, timeout=10)
+    print(f"Agent: {len(scripts)} shell scripts parsed")
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp) / "panel fixture.db"
         db_arg = path.as_posix()

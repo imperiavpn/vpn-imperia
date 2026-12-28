@@ -201,12 +201,13 @@ async def _health_ready():
 
 @app.get("/sub/{token}", include_in_schema=False)
 async def imperia_subscription(request: Request, token: str):
-    headers = {"Cache-Control": "private, no-store", "Vary": "X-HWID"}
+    headers = {"Cache-Control": "private, no-store", "Vary": "X-HWID, User-Agent"}
     hwids = request.headers.getlist("x-hwid")
     try:
         async with request.app.state.db.acquire() as conn:
             result = await subscription_devices.fetch_subscription(
                 conn, token, hwids[0] if len(hwids) == 1 else None,
+                user_agent=request.headers.get("user-agent",""),
                 nodes=getattr(request.app.state, "subscription_nodes", subscription_devices.NODES),
             )
     except Exception as exc:

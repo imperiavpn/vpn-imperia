@@ -19,6 +19,8 @@ MIGRATIONS = (
     BASELINE.with_name("005_devices.sql"), BASELINE.with_name("006_draws.sql"),
     BASELINE.with_name("007_admin_access.sql"), BASELINE.with_name("008_api.sql"),
     BASELINE.with_name("009_retire_billing.sql"), BASELINE.with_name("010_identity.sql"),
+    BASELINE.with_name("011_admin.sql"), BASELINE.with_name("012_fleet.sql"),
+    BASELINE.with_name("013_orchestration.sql"),
 )
 
 

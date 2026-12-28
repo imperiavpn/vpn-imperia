@@ -14,6 +14,7 @@
 # и редактируется руками через SSH при деплое инстанса.
 
 import asyncio
+import hashlib
 import os
 import json
 import shutil
@@ -230,7 +231,7 @@ def read_file(name):
         return f.read()
 
 
-def save_file(name, content):
+def save_file(name, content, *, expected=None):
     path = _safe_path(name)
     meta = EDITABLE[name]
 
@@ -251,6 +252,8 @@ def save_file(name, content):
     # версию, а два одновременных сохранения сериализуются flock'ом.
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with utils.exclusive_file_lock(path + ".lock"):
+        if expected is not None and hashlib.sha256(read_file(name).encode()).hexdigest()!=expected:
+            return None
         # Бэкап — копированием и ДО подмены, чтобы целевой файл ни на миг не
         # исчезал из ФС (rename оставил бы окно «файла нет»).
         if os.path.exists(path):

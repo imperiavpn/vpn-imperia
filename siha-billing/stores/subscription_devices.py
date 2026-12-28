@@ -12,6 +12,7 @@ from core.device_access import (
 )
 from panel.imperia_local import LocalNodes
 from panel.subscription_json import aggregate
+from stores import fleet
 from stores.subscriptions import current_period
 
 log = logging.getLogger(__name__)
@@ -94,8 +95,8 @@ async def _schedule(conn, sid, period, at):
     )
 
 
-async def _sync(conn, access, device, at, nodes):
-    sources, complete = await nodes.sync(conn, access, device)
+async def _sync(conn, access, device, at, nodes, period=None):
+    sources, complete = await nodes.sync(conn, access, device, period, at)
     # First successful installation anchors the clock. Retrying one missing node
     # never extends the lifetime of the keys that were already issued.
     await conn.execute(
@@ -140,7 +141,7 @@ async def _rotate(conn, row):
     )
 
 
-async def _prepare(conn, access, fingerprint, free, settings, at, nodes):
+async def _prepare(conn, access, fingerprint, free, settings, at, nodes, period):
     sid = access["subscription_id"]
     row = await conn.fetchrow(
         "SELECT * FROM subscription_devices WHERE subscription_id=$1 AND hwid_hash=$2",
@@ -172,11 +173,11 @@ async def _prepare(conn, access, fingerprint, free, settings, at, nodes):
             )
     elif row["rotated_at"] and settings.due(row["rotated_at"], at, requested=True):
         row = await _rotate(conn, row)
-    sources = await _sync(conn, access, row, at, nodes)
+    sources = await _sync(conn, access, row, at, nodes, period)
     return row["device_num"], row["generation"], sources
 
 
-async def _still_current(conn, user_id, token, number, generation, at, nodes):
+async def _still_current(conn, user_id, token, number, generation, at, nodes, period_id, sources):
     # A reset, smaller tier, rotation or link replacement may have raced a slow fetch.
     access = await _access(conn, user_id)
     if not access or not hmac.compare_digest(token, _token(access)):
@@ -185,8 +186,21 @@ async def _still_current(conn, user_id, token, number, generation, at, nodes):
     await _enforce(conn, access, period, at, nodes)
     sid = access["subscription_id"]
     await _schedule(conn, sid, period, at)
-    if not period:
+    if not period or period["id"] != period_id:
         return False
+    if sources and sources[0].node.startswith("n"):
+        await conn.execute(fleet.LOCK)
+        current = await conn.fetch(
+            """SELECT c.node,c.client_uuid,p.label,n.revision,p.revision AS pool_revision FROM imperia_allocations a
+               JOIN imperia_nodes n ON a.node_id=n.id JOIN imperia_pools p ON a.pool_id=p.id
+               JOIN simulated_device_clients c ON c.node='n'||n.id AND c.device_num=a.device_num
+               WHERE a.period_id=$1 AND a.device_num=$2 AND a.generation=$3 AND c.subscription_id=$4
+                 AND n.enabled AND n.status NOT IN ('failed','isolated','disabled')""",
+            period_id, number, generation, sid,
+        )
+        if {(r["node"], r["client_uuid"], r["label"],(r["revision"],r["pool_revision"])) for r in current} != {
+                (s.node, s.client_uuid, s.label, s.versions) for s in sources}:
+            return False
     return await conn.fetchval(
         """UPDATE subscription_devices SET last_seen_at=greatest(last_seen_at,$3)
            WHERE subscription_id=$1 AND device_num=$2 AND state='active' AND generation=$4
@@ -194,7 +208,7 @@ async def _still_current(conn, user_id, token, number, generation, at, nodes):
     )
 
 
-async def fetch_subscription(conn, token: str, hwid: str | None, *, at=None, nodes=NODES):
+async def fetch_subscription(conn, token: str, hwid: str | None, *, at=None, nodes=NODES,user_agent=""):
     """Prepare under lock, fetch without the account lock, verify again before delivery."""
     if not TOKEN.fullmatch(token):
         return None
@@ -214,20 +228,29 @@ async def fetch_subscription(conn, token: str, hwid: str | None, *, at=None, nod
         free = await _enforce(conn, access, period, started, nodes)
         if not period:
             await _schedule(conn, access["subscription_id"], period, started)
+            fingerprint=hwid_hash(public_id,hwid)
+            if type(nodes) is LocalNodes and fingerprint and await conn.fetchval(
+                """SELECT true FROM subscription_devices WHERE subscription_id=$1
+                   AND state='paused' AND hwid_hash=$2""",access["subscription_id"],fingerprint):
+                limited=await nodes.lifeline(conn,started)
+                if limited:
+                    return limited,(await policy(conn)).update_hours
             return None
         settings = await policy(conn)
         fingerprint = hwid_hash(public_id, hwid)
-        plan = (await _prepare(conn, access, fingerprint, free, settings, started, nodes)
+        plan = (await _prepare(conn, access, fingerprint, free, settings, started, nodes, period)
                 if fingerprint else UNSUPPORTED)
         await _schedule(conn, access["subscription_id"], period, started)
         if isinstance(plan, str):
             return placeholder(plan), settings.update_hours
 
+    from stores.conn_templates import personalize
     number, generation, sources = plan
+    await personalize(conn,sources,user_agent)
     profiles = await aggregate(sources, transport=nodes.transport(sources))
     if profiles:
         async with conn.transaction():
-            if not await _still_current(conn, user_id, token, number, generation, _utc(at), nodes):
+            if not await _still_current(conn, user_id, token, number, generation, _utc(at), nodes, period["id"], sources):
                 return None
     return profiles, settings.update_hours
 
@@ -251,7 +274,7 @@ async def devices(conn, user_id: int, *, at=None, nodes=NODES):
 
 async def manage(conn, user_id: int, action: str, number: int | None = None, *, at=None, nodes=NODES):
     """Reset active/paused slots without clearing explicit bans."""
-    if action not in {"remove", "block", "unblock", "reset"}:
+    if action not in {"remove", "block", "unblock", "reset", "rotate"}:
         raise ValueError("Unknown device action")
     if (action == "reset" and number is not None) or (
             action != "reset" and (type(number) is not int or number < 1)):
@@ -271,6 +294,12 @@ async def manage(conn, user_id: int, action: str, number: int | None = None, *, 
         if number and not rows:
             raise ValueError("Unknown device")
         for row in rows:
+            if action == "rotate":
+                if row["state"] != "active" or not period:
+                    raise ValueError("No active device")
+                updated = await _rotate(conn, {"subscription_id": sid, "device_num": number})
+                await _sync(conn, access, updated, at, nodes, period)
+                continue
             if action == "reset" and row["state"] not in {"active", "paused"}:
                 continue
             if action == "remove" and row["state"] == "blocked":
@@ -298,7 +327,7 @@ async def maintain(conn, user_id: int, *, at=None, nodes=NODES):
         for row in rows:
             if row["rotated_at"] and row["rotated_at"] <= at - FORCE_AFTER:
                 row = await _rotate(conn, row)
-            await _sync(conn, access, row, at, nodes)
+            await _sync(conn, access, row, at, nodes, period)
         await _schedule(conn, sid, period, at)
 
 

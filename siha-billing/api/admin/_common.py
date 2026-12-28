@@ -181,6 +181,9 @@ def _static_version() -> str:
     static_dir = _FRONTEND_DIR / "static"
     try:
         mtimes = [
+            (static_dir / "admin_inventory.js").stat().st_mtime,
+            (static_dir / "admin_studio.js").stat().st_mtime,
+            (static_dir / "admin_nodes.js").stat().st_mtime,
             (static_dir / "admin_dashboard.js").stat().st_mtime,
             (static_dir / "admin_dashboard.css").stat().st_mtime,
         ]
@@ -197,6 +200,11 @@ def _load_dashboard() -> str:
         html
         .replace('href="/admin/static/admin_dashboard.css"',
                  f'href="/admin/static/admin_dashboard.css?v={ver}"')
+        .replace('src="/admin/static/admin_inventory.js"',
+                 f'src="/admin/static/admin_inventory.js?v={ver}"')
+        .replace('src="/admin/static/admin_studio.js"', f'src="/admin/static/admin_studio.js?v={ver}"')
+        .replace('src="/admin/static/admin_nodes.js"',
+                 f'src="/admin/static/admin_nodes.js?v={ver}"')
         .replace('src="/admin/static/admin_dashboard.js"',
                  f'src="/admin/static/admin_dashboard.js?v={ver}"')
     )

@@ -1,5 +1,6 @@
 """Offline bot presentation helpers. Account actions live in bot.imperia_api."""
 import io
+from stores.landing_store import message
 import qrcode
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -17,8 +18,8 @@ def _make_qr_png(text: str) -> bytes:
 
 def _pay_kb(url: str, amount: float) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=f"Оплатить {amount:.2f} ₽", url=url)],
-        [InlineKeyboardButton(text="Главное меню", callback_data="menu")],
+        [InlineKeyboardButton(text=message("pay_button",amount=f"{amount:.2f}"), url=url)],
+        [InlineKeyboardButton(text=message("menu_button"), callback_data="menu")],
     ])
 
 

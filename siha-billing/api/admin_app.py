@@ -44,6 +44,10 @@ from core import metrics
 from core import security_headers
 
 from api.admin import _common as common
+from api.admin.content import router as content_router
+from api.admin.inventory import router as inventory_router
+from api.admin.node_install import router as install_router
+from api.admin.orchestration import router as operations_router
 from api.admin.cabinet import router as cabinet_router
 from core import imperia
 from core.admin_access import FULL, READ_ONLY, Principal
@@ -177,6 +181,19 @@ for permissions in (READ, FULL_ONLY, PUBLIC):
         app.add_api_route(alias, endpoint, methods=[method])
         permissions.add((method, alias))
 
+app.include_router(content_router)
+FULL_ONLY.update({(verb,"/admin/api/v1/content") for verb in ("GET","POST")})
+app.include_router(inventory_router)
+app.include_router(operations_router)
+app.include_router(install_router)
+FULL_ONLY.update({("POST", "/admin/api/v1/nodes/" + path) for path in ("operation","catalog","test-panel","channels","enroll")})
+FULL_ONLY.update({("GET", "/admin/api/v1/nodes/" + path) for path in ("operations","catalog","egress-key","channels")})
+READ.update({("GET", "/admin/api/v1/tariffs"), ("GET", "/admin/api/v1/nodes"), ("GET", "/admin/api/v1/pools")})
+FULL_ONLY.update({("POST", "/admin/api/v1/" + path) for path in ("tariffs", "nodes", "nodes/check")})
+FULL_ONLY.update({("POST", "/admin/api/v1/" + path) for path in (
+    "pools", "pools/delete", "pools/subscription", "nodes/delete", "nodes/update-agents",
+)})
+FULL_ONLY.update({("GET", "/admin/api/v1/pools/subscription"), ("GET", "/admin/api/v1/nodes/updates")})
 app.include_router(cabinet_router)
 READ.add(("GET", "/admin/api/v1/summary"))
 FULL_ONLY.update({

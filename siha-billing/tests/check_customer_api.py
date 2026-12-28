@@ -238,6 +238,23 @@ async def run(conn, pool, tariff_id, first, other, admin, viewer):
     async with private_account(pool, event) as bot:
         assert (await bot.draw())["phone"] == "+00000000001"
 
+    # Changing the catalogue must not reprice this customer's current upgrade.
+    tx = conn.transaction()
+    await tx.start()
+    try:
+        changed = dict(previous=tariff_id, name="New", duration_days=90, base_tickets=2, is_active=True,
+                       tiers=[dict(device_limit=2, total_kopecks=100000), dict(device_limit=5, total_kopecks=210000)])
+        new_id = checked(await admin.post("tariffs", json=changed))["id"]
+        assert new_id != tariff_id
+        existing = checked(await first.get("profile"))["subscriptions"][0]
+        assert existing["upgrade_tiers"] == [{"device_limit": 5, "total_kopecks": 180000}]
+        old = dict(operation="upgrade", tariff_id=tariff_id, devices=5)
+        assert checked(await first.post("orders/preview", json=old))["total_kopecks"] == 180000
+        checked(await first.post("orders/preview", json=dict(old, operation="renew")), 409)
+
+    finally:
+        await tx.rollback()
+
     upgrade = dict(operation="upgrade", tariff_id=tariff_id, devices=5, order_id=str(uuid4()))
     upgrade_order = checked(await first.post("orders", json=upgrade))
     await paid(conn, upgrade_order)
@@ -261,6 +278,7 @@ async def run(conn, pool, tariff_id, first, other, admin, viewer):
     print("E2E: tiers -> repeated settlements -> promo/referral -> HWID/JSON rotation -> CSV/XLSX -> roles passed")
     assert not checked(await other.get("devices"))["items"]
     checked(await other.post("devices", json={"action": "block", "device_num": 1}), 409)
+    checked(await first.post("devices", json={"action": "rotate", "device_num": 1}))
     for action in ("block", "unblock", "remove"):
         checked(await first.post("devices", json={"action": action, "device_num": 1}))
     checked(await first.post("devices", json={"action": "reset"}))
@@ -280,6 +298,10 @@ async def run(conn, pool, tariff_id, first, other, admin, viewer):
         assert (await inbox.messages())["messages"][0]["text"] == "Тест"
     case = checked(await admin.get("support"))["items"][0]
     assert case["session_id"] == receipt["session_id"]
+    change = {"user_id": str(uid), "case": str(case["session_id"]), "phone": "+00000000004"}
+    checked(await admin.post("config/draw-phone", json=dict(change, user_id=str(second))), 422)
+    checked(await admin.post("config/draw-phone", json=change))
+    assert checked(await first.get("draw"))["phone"] == change["phone"]
     assert (await admin.get("support/file", params={"message_id": receipt["message_id"]})).content == b"sample"
     reply = dict(request_id=str(uuid4()), session_id=case["session_id"], text="Ответ")
     checked(await admin.post("support/reply", json=reply))
@@ -289,6 +311,7 @@ async def run(conn, pool, tariff_id, first, other, admin, viewer):
     assert checked(await first.get("support"))["unread"] == 0
     checked(await admin.post("support/close", json={"session_id": case["session_id"]}))
     checked(await admin.post("support/reply", json=reply), 409)
+    checked(await admin.post("config/draw-phone", json=change), 422)
     assert checked(await first.get("support"))["session"] is None
     await conn.execute("UPDATE users SET is_frozen=true WHERE user_id=$1", uid)
     checked(await first.get("profile"), 403)

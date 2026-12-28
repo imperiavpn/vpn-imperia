@@ -136,6 +136,8 @@ async def test_admin_session_and_support(monkeypatch):
 
     pool = MagicMock()
     conn = pool.acquire.return_value.__aenter__.return_value
+    conn.transaction = MagicMock()
+    conn.fetchval = AsyncMock(return_value=True)
     pool.fetchval = AsyncMock(return_value=True)
     monkeypatch.setattr(admin_app.app.state, "db", pool, raising=False)
     monkeypatch.setattr(draws, "save_phone", AsyncMock())

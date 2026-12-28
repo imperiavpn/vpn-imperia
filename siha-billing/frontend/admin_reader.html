@@ -3,13 +3,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Только чтение · VPN Imperia</title>
-<link rel="stylesheet" href="/admin/static/admin_access.css">
-</head><body>
-<main>
+<link rel="stylesheet" href="/admin/static/admin_dashboard.css">
+</head><body class="reader">
 <header><strong>VPN IMPERIA</strong><span>Администрирование</span></header>
-<nav><strong>Только чтение</strong><a href="/admin/logout">Выйти</a></nav>
+<main><div class="heading"><strong>Только чтение</strong><a href="/admin/logout">Выйти</a></div>
 <h1>Обзор сервиса</h1>
-<p>Настройки, начисления и последние оплаты. Для обновления данных перезагрузите страницу.</p>
+<div id="stats"></div>
 <output role="status">Загрузка…</output>
 <div id="summary"></div>
 <script>
@@ -34,13 +33,20 @@ function section(title, rows) {
   summary.append(block);
 }
 async function overview() {
-  const [{trial}, device, plans, billing, payments] = await Promise.all(
-    ['trial','device-policy','tariff-tickets','billing','payments'].map(async path => {
-      const response = await fetch('/admin/api/config/' + path, {cache:'no-store'});
+  const [{trial}, device, plans, billing, payments, nodes, stats, pools] = await Promise.all(
+    ['config/trial','config/device-policy','tariffs','config/billing','config/payments','nodes','summary','pools'].map(async path => {
+      const response = await fetch('/admin/api/v1/' + path, {cache:'no-store'});
       if (!response.ok) throw new Error('Проверьте доступ и откройте Mini App заново.');
       return response.json();
     }));
   const r = billing.rules;
+  for (const [label,value] of [['Аккаунты',stats.accounts],['Подписки',stats.active],['Обращения',stats.open_cases]]) {
+    const item = document.createElement('span');
+    const amount = document.createElement('strong');
+    amount.textContent = value;
+    item.append(amount,label);
+    document.querySelector('#stats').append(item);
+  }
   section('Подписка', [
     ['Пробный доступ · ' + (trial.enabled ? 'включён' : 'выключен'),
      `Дней — ${trial.duration_days} · ${rub(trial.price_kopecks)} · Билетов — ${trial.base_tickets}`],
@@ -48,7 +54,12 @@ async function overview() {
     ['Реферальные начисления', `Свыше ${rub(r.threshold_kopecks)} — ${rub(r.bonus_kopecks)}, далее ${r.rate_bps/100}%`]
   ]);
   section('Тарифы', plans.items.map(t => [t.name + (t.is_active ? '' : ' · выключен'),
-    `Дней — ${t.duration_days} · Билетов — ${t.base_tickets}`]));
+    `Дней — ${t.duration_days} · Билетов — ${t.base_tickets}` + ' · ' +
+      t.tiers.map(p => p.device_limit + ' устр. за ' + rub(p.total_kopecks)).join(' · ')]));
+  const health = {unknown:'Нет проверки', disabled:'Отключена', simulated:'Имитатор', isolated:'Проверка изолирована',
+                  failed:'Ошибка JSON', ready:'JSON доступен'};
+  section('Пулы', pools.items.map(p=>[p.label,'Нод · ' + p.node_ids.length]));
+  section('Ноды 3x-ui', nodes.items.map(n => [n.label, !n.enabled ? 'Отключена' : health[n.status]]));
   section('Розыгрыши', billing.draws.map(d => [
     d.code + (r.active_draw === d.code ? ' · идёт' : ' · завершён'),
     `Участников — ${d.participants} · Без номера — ${d.missing} · Билетов — ${d.tickets} · В эфире — ${d.eligible} · ` +

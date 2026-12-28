@@ -38,7 +38,7 @@ def test_order_contract(changes):
 
 
 @pytest.mark.parametrize("action, number", [
-    ("reset", 1), ("remove", None), ("rotate", 1), ("block", False), ("unblock", 0),
+    ("reset", 1), ("remove", None), ("rotate", None), ("rotate", 0), ("unknown", 1), ("block", False), ("unblock", 0),
 ])
 def test_devices_require_explicit_scope(action, number):
     with pytest.raises(ValidationError):

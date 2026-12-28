@@ -131,6 +131,10 @@
     el("workspace").hidden = false;
   }
 
+  function upgradeOffer(active) {
+    return catalogue.tariffs.find(t => t.id === active?.tariff_id) ||
+      (active && current.upgrade_tiers?.length ? {id:active.tariff_id,tiers:current.upgrade_tiers} : null);
+  }
   function render(items) {
     const plans = el("plans");
     plans.replaceChildren();
@@ -162,7 +166,7 @@
     el("upcoming").hidden = !upcoming;
     if (upcoming) el("upcoming").textContent = "С " + date(upcoming.starts_at,true) +
       " · " + upcoming.name + " · " + devices(upcoming.device_limit);
-    const offer = catalogue.tariffs.find(t => t.id === active?.tariff_id);
+    const offer = upgradeOffer(active);
     const higher = offer?.tiers.filter(t => t.device_limit > active.device_limit) || [];
     const subscribe = () => select(purchase ? "purchase" : "renew");
     const label = purchase ? "Купить подписку" : "Продлить";
@@ -215,9 +219,10 @@
     const change = async action => {
       await customerRequest(scoped("devices"),{action, device_num:item.device_num});
       await refresh();
-      report({remove:"Устройство отвязано.",block:"Устройство заблокировано.",unblock:"Блокировка снята."}[action]);
+      report({rotate:"Ключ обновлён. Обновите подписку на устройстве.",remove:"Устройство отвязано.",block:"Устройство заблокировано.",unblock:"Блокировка снята."}[action]);
     };
-    if (!blocked) body.append(button("Отвязать устройство",() => change("remove")));
+    if (item.state === "active") body.append(button("Обновить ключ",() => change("rotate")));
+    if (!blocked) body.append(button("Отвязать устройство",() => change("remove"),"button secondary"));
     body.append(button(blocked ? "Разблокировать" : "Заблокировать",() => change(blocked ? "unblock" : "block"),"button secondary"));
   }
 
@@ -255,7 +260,7 @@
     if (profile.pending_orders.length) throw new Error("pending_order");
     const upgrading = operation === "upgrade";
     const tail = current?.last_period, active = current?.active;
-    const offers = catalogue.tariffs.filter(t => !upgrading || t.id === active.tariff_id);
+    const offers = upgrading ? [upgradeOffer(active)].filter(Boolean) : catalogue.tariffs;
     show(upgrading ? "Добавить места" : operation === "purchase" ? "Выберите тариф" : "Продлить подписку");
     if (!offers.length) {
       body.append(node("p","Сейчас нет доступных тарифов."));

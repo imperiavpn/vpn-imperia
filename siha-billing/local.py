@@ -122,7 +122,7 @@ async def verify_pg():
         """)
         if tuple(row) != (env.APP_ROLE, env.DATABASE, env.PROFILE, False, False, False, False):
             raise RuntimeError("Wrong application role or permissions")
-        for table in ("users", "servers", "master_ips", "domain_pool",
+        for table in ("imperia_operations", "imperia_node_profiles", "imperia_node_catalog", "imperia_pools", "imperia_allocations", "imperia_agent_runs", "imperia_nodes", "users", "servers", "master_ips", "domain_pool",
                       "edge_domains", "cdn_fronts", "node_tokens",
                       "subscriptions", "subscription_periods", "subscription_orders", "subscription_checkouts",
                       "subscription_payments", "referral_entries", "subscription_access",

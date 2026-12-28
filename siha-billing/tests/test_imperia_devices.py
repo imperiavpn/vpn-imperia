@@ -89,7 +89,7 @@ async def test_http_does_not_fall_back_to_legacy_or_trust_debug_headers(monkeypa
         res = await client.get(path, headers=duplicate)
         assert res.status_code == 200 and res.json() == placeholder(UNSUPPORTED)
         assert res.headers["profile-update-interval"] == "12"
-        assert res.headers["vary"] == "X-HWID" and "no-store" in res.headers["cache-control"]
+        assert res.headers["vary"] == "X-HWID, User-Agent" and "no-store" in res.headers["cache-control"]
         assert fetch.await_args.args[-1] is None
         res = await client.get(path + "?format=plain", headers={"X-HWID": "device"})
         assert res.json() == placeholder(FULL) and fetch.await_args.args[-1] == "device"

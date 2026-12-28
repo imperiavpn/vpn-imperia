@@ -108,6 +108,10 @@ function cabinetTest(url) {
     if (api === "devices") {
       if (!post) return send({items:slots[sid]});
       assert.equal(sid,42);
+      if (data.action === "rotate") {
+        assert.equal(data.device_num,7);
+        return send({status:"ok"});
+      }
       assert.deepEqual(data,{action:"remove",device_num:7});
       slots[sid] = [];
       return send({status:"ok"});
@@ -267,6 +271,9 @@ function cabinetTest(url) {
     await click("#auto");
     await button("Включить");
     await page.locator('#auto[aria-checked=true]').waitFor();
+    await click(".slot:not(.free)");
+    await button("Обновить ключ");
+    await page.getByText(/Ключ обновлён/).waitFor();
     await click(".slot:not(.free)");
     await button("Отвязать устройство");
     await page.locator("#counter").getByText("0 из 5").waitFor();

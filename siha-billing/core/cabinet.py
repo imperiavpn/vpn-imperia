@@ -39,7 +39,7 @@ class Phone(Input):
 
 
 class DeviceAction(Input):
-    action: Literal["remove", "reset", "block", "unblock"]
+    action: Literal["remove", "reset", "block", "unblock", "rotate"]
     device_num: Number | None = None
 
     @model_validator(mode="after")

@@ -117,7 +117,13 @@ async def test_trial_admin_access_validation_and_roundtrip(monkeypatch):
     read = AsyncMock(return_value=(4, settings))
     monkeypatch.setattr(subscriptions, "configure_trial", save)
     monkeypatch.setattr(subscriptions, "trial_settings", read)
-    monkeypatch.setattr(admin_app.app.state, "db", object(), raising=False)
+    from unittest.mock import MagicMock
+    pool = MagicMock()
+    conn = pool.acquire.return_value.__aenter__.return_value
+    conn.transaction = MagicMock()
+    conn.fetchval = AsyncMock(side_effect=[[], 0])
+    pool.fetchval = AsyncMock(return_value=[])
+    monkeypatch.setattr(admin_app.app.state, "db", pool, raising=False)
     path = "/admin/api/config/trial"
     origin = f"http://{imperia.HOST}:{imperia.WEB_PORT + 1}"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=admin_app.app),
@@ -135,5 +141,5 @@ async def test_trial_admin_access_validation_and_roundtrip(monkeypatch):
             assert (await client.post(path, json=bad)).status_code == 422
         save.assert_not_awaited()
         assert (await client.post(path, json=payload)).json()["trial"] == payload
-        save.assert_awaited_once_with(admin_app.app.state.db, settings)
+        save.assert_awaited_once_with(conn, settings)
         assert (await client.get(path)).json()["trial"] == payload

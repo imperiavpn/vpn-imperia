@@ -68,3 +68,15 @@ def section_visible(cfg: dict, name: str) -> bool:
     if not isinstance(sec, dict):
         return False
     return sec.get("visible", True) is not False
+
+
+def message(key, **params):
+    """Plain text. Only literal placeholders are replaced, without expression evaluation."""
+    defaults=_example_defaults()["bot"]
+    bot=load().get("bot")
+    value=bot.get(key) if isinstance(bot,dict) else None
+    if not isinstance(value,str) or not value.strip() or key=="pay_button" and value.count("{amount}")!=1:
+        value=defaults[key]
+    for name,item in params.items():
+        value=value.replace("{"+name+"}",str(item))
+    return value
