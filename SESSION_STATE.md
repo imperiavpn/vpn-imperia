@@ -26,10 +26,13 @@
 
 ## Текущие задачи
 
-- 2026-12-27. Утверждённый 7.4 отправлен в main (`92d1080`), хеш сверен с GitHub. Утверждённый 7.5 отправлен в main (`b1508fe`), SHA совпал с GitHub, дерево после отправки чистое. 7.6 утверждён и отправлен в main (`6bff5ce`), SHA совпал с GitHub, дерево чистое после пуша. Этап 7.7 утверждён и отправлен в main (`cd39d88`), SHA совпал с GitHub, рабочее дерево после пуша чистое. Этап 7.8 утверждён и отправлен в main (`89d219f`), SHA совпал с GitHub, дерево после пуша чистое. Этап 7.9 утверждён владельцем и подготовлен к отправке в main. Далее 8.1 — дизайн-система Imperial Premium и адаптивные публичные страницы с приоритетом мобильного вида.
+- 2026-12-27. Утверждённый 7.4 отправлен в main (`92d1080`), хеш сверен с GitHub. Утверждённый 7.5 отправлен в main (`b1508fe`), SHA совпал с GitHub, дерево после отправки чистое. 7.6 утверждён и отправлен в main (`6bff5ce`), SHA совпал с GitHub, дерево чистое после пуша. Этап 7.7 утверждён и отправлен в main (`cd39d88`), SHA совпал с GitHub, рабочее дерево после пуша чистое. Этап 7.8 утверждён и отправлен в main (`89d219f`), SHA совпал с GitHub, дерево после пуша чистое. Этап 7.9 утверждён и отправлен в main (`cadf7ae`). SHA совпал с GitHub, дерево после пуша чистое. Этап 8.1 утверждён с уточнением текста «Гибкий лимит», правка внесена. После отправки 8.1 в main владелец поручил 8.2 — вход через Telegram и email, объединение аккаунтов.
+- 2026-12-27. [Дизайн-система](siha-billing/frontend/README.md) по стр. 3 и 5 утверждённого PDF. [Публичный роутер](siha-billing/api/public.py) и шаблоны `siha-billing/frontend/public/`. Адреса `/`, `/benefits`, `/pricing`, `/instructions`, `/faq`, `/terms`, `/privacy` и пять локальных ресурсов в `/assets/`. Вход показывает ограничения, покупки не выполняются, юридические страницы только черновики. Инструкции требуют сверки с клиентами на будущих живых нодах. Офлайн-просмотр на Windows — `.local-tests/imperial-premium/index.html`, в Git не входит. В этой копии кнопка копирует параметры тарифа, в приложении — URL расчёта.
+- На главной и в каталоге используются активные тарифы и тиры из PostgreSQL. Только при пустом каталоге показаны три помеченных примера из PDF с ID demo-30 и demo-90. Демо не записывается в БД. При сбое каталога 503. Параметры ссылки `tariff` и `devices`, без цены и ключей. Устаревший выбор помечается предупреждением. Тексты `landing.json` накладываются на актуальные значения `landing.json.example`.
+- Итог 8.1. Windows 657 прошли, 3 POSIX пропущены. Linux все 660 прошли. Ruff 0.9.7 полностью и отдельно UP038. В сборке 135 файлов. Chromium на обеих ОС — по 14 сценариев, 97 перехваченных запросов, 0 внешних. Публичные страницы проверены при ширине 320, 375, 396, 768, 900, 1280 и 1440 px. Проверены клавиатура и меню, интерактивный выбор, ссылка и сводка, приложения, FAQ, документы. PostgreSQL 17 test на Windows остановлен после интеграционных проверок. Новых миграций нет. При коммите включить новый api/public.py и весь frontend/public/.
 - 2026-12-27. [Миграция 009](siha-billing/scripts/009_retire_billing.sql) установлена и повторно проверена на Windows local и test и Beget test. SQL 001–009 не менять, следующий номер 010. SHA-256 версии 009 — 8ab30155d94a2d87eacc7f2ac8b84a1b499c3e52e0c55c2bb1fa3f840d9b6992. У imperia_app отозваны права на старые таблицы, обычный кошелёк заблокирован ограничением нулевого остатка. История сохранена. На Windows test одна неактивная запись plans, активных нет.
 - Итог 7.9. Из siha-billing удалены 274 файла, включая 120 тестовых модулей снятых функций. Не восстанавливать старую логику пополнений, списаний, шифрования, внешних интеграций и выдачи конфигов из кеша. Добавлены [регрессионные проверки](siha-billing/tests/test_retired_billing.py) и расширен [сквозной тест](siha-billing/tests/check_customer_api.py). Windows 630 прошли и 3 POSIX пропущены, Linux 633 прошли, без предупреждений pytest. Ruff 0.9.7 и UP038, сборка 126 файлов, имитаторы и Chromium (7 сценариев, 68 перехваченных запросов и 0 внешних). Отдельно tests/check_storage.py прошёл на Windows с --postgres-only и на Beget с Redis. Оба кластера Windows остановлены.
-- После обновления старые клиентские cookie недействительны. Сеанс v1 хранится в Redis до суток. Вход в API реализован, на прежнем лендинге заглушка. Файлы настроек прежних цен и пополнений не использовать. Этап 8 включает адаптивную публичную часть, вход и связывание способов авторизации, кабинет и Mini App, покупки, устройства и ссылку, рефералов, промокоды, билеты, телефон и поддержку. В админке — управление тарифами, нодами, доступами, розыгрышами, напоминаниями и экспортом. Перед живыми нодами нужен защищённый доступ владельца на test.klac.website. Реальные ноды, провайдеры и Telegram по-прежнему не подключены.
+- После обновления старые клиентские cookie недействительны. Сеанс v1 хранится в Redis до суток. Вход в API реализован, публичный интерфейс входа ожидает следующего этапа. Файлы настроек прежних цен и пополнений не использовать. Этап 8 включает адаптивную публичную часть, вход и связывание способов авторизации, кабинет и Mini App, покупки, устройства и ссылку, рефералов, промокоды, билеты, телефон и поддержку. В админке — управление тарифами, нодами, доступами, розыгрышами, напоминаниями и экспортом. Перед живыми нодами нужен защищённый доступ владельца на test.klac.website. Реальные ноды, провайдеры и Telegram по-прежнему не подключены.
 - [Миграция 008](siha-billing/scripts/008_api.sql) применена с проверкой повторного запуска в Windows local и test и Beget test. SHA-256 версии 008 — d58c0b2e0d2a9f114587ac2cd9825b3fa924474dcef30b45ba29c9be30f70b97.
 - [Справочник API v1](VPN_IMPERIA_API.md), [HTTP](siha-billing/api/customer.py), [общие операции](siha-billing/stores/cabinet.py), [адаптеры для обоих ботов](siha-billing/bot/imperia_api.py). Сайт и Mini App обращаются к /api/v1. Профиль, каталог, пробный, предварительный расчёт без бронирования, заказ и история, ссылка и устройства, приглашение по UUID, реферальный баланс, промокод, розыгрыш и телефон. Доверенный record_payment не доступен через клиентский API. Для /admin/api/v1 отдельный процесс и прежние проверки пары метода и пути. В просмотр добавлена сводка, персональные данные и обращения только с полным доступом.
 - [Поддержка](siha-billing/stores/cabinet_support.py) использует общий журнал, темы, историю, счётчик непрочитанных, ответы, закрытие сессий и вложения до 2 МиБ в PostgreSQL. Отправка в форум и polling выключены. Рабочие решения на проверку — сессия v1 до суток, регистрация по проверенному Telegram ID при первом входе, сайт пока только для существующего подтверждённого email, автопродление хранит выбор. Впереди подтверждение нового email и безопасное связывание способов входа, запуск реального бота, провайдер и списания. Форма /draw переведена на v1. Для Secure cookie нужен HTTPS. Тесты через ASGI.
@@ -71,6 +74,8 @@
 
 ## Beget
 
+- 2026-12-27. Обновлена закрытая тестовая сборка 8.1, SHA-256 архива проверен. Linux с изоляцией сети и секретов, Chromium, Ruff 0.9.7, UP038 прошли. На PostgreSQL 18 проверены выбор пяти устройств за 1 800 ₽ по ссылке на тестовый тариф, все прежние E2E-сценарии, Redis, TTL, GETDEL, Pub/Sub и /health/ready 200. Повторный check-pg и check-redis подтверждают очистку. Версия БД 009. Nginx, публичный доступ, платежи, боты и реальные ноды не менялись.
+
 - 2026-12-27. Сборка 7.9 установлена отдельно от 7.8 в закрытом каталоге /opt/vpn-imperia/siha-billing. Предыдущий каталог проверен на отсутствие локальных изменений и сохранён как siha-billing-78-backup. Хеш архива и 009 сверены. PostgreSQL 18.7, миграция дважды, запреты на старый биллинг и ненулевой кошелёк, API, вход, выход и отзыв роли, ротация и оба формата выгрузки прошли. Реальный Redis, все пять БД, TTL, GETDEL, Pub/Sub и /health/ready 200. Тестовые данные убраны. Приложение публично не открывалось, Nginx и службы не изменялись. Тестовые логи JSONDecodeError на двух фальшивых нодах ожидаемы при отклонении plain.
 
 - 2026-12-27. Закрытая сборка 7.8 обновлена, SHA-256 архива и 008 сверены. PostgreSQL 18.7 с миграцией 008 и повторным запуском, отдельные Linux-тесты в изоляции, интеграционные проверки ASGI с PostgreSQL и Redis. Вход по подтверждённому email, соответствие Telegram ID тому же аккаунту, запрет повторного запуска, выход через Redis. Проверка подписи отдельно с временными ключами, в тесте сессии использован имитатор результата проверки. Пройдены пять БД Redis, TTL, GETDEL, Pub/Sub и /health/ready 200. Тестовые записи очищены. Nginx, реальные ноды, боты и платежи не менялись.
@@ -88,7 +93,7 @@
 ## Карта репозитория
 
 - На старте ветка `main`, коммит `f2f932e`, рабочее дерево чистое. Старые названия каталогов сохранены.
-- `siha-billing/api/web.py` — FastAPI, предпросмотр и JSON-подписка. `api/customer.py` — маршруты кабинета. `api/admin/` и `frontend/` — админка. В `appaz-vpn/website/` есть отдельные статические страницы.
+- `siha-billing/api/web.py` — FastAPI и JSON-подписка. `api/public.py` — публичные страницы Imperial Premium. `api/customer.py` — маршруты кабинета. `api/admin/` и `frontend/` — админка. В `appaz-vpn/website/` есть отдельные статические страницы.
 - Внутри `siha-billing/` адаптеры — `bot/imperia_api.py`, поддержка — `bot/support_bot.py`. В `bot/bot.py` оставлены локальные помощники без polling. Стек включает aiogram, PostgreSQL, Redis и arq.
 - `core/` — настройки и общие модули, `stores/` — данные и бизнес-логика, `panel/` — интеграция с 3x-ui/Xray, `workers/` — фоновые задачи, `scripts/migrate.py` — миграции. CI в `.github/workflows/ci.yml` использует Python 3.11, Ruff и pytest для `siha-billing/`.
 - `appaz-vpn/` содержит также средства развёртывания VPN-нод. `ansible/`, `docs/`, прежние инструкции и хуки `.claude/` относятся к старой инфраструктуре. Не запускать по ним операции.
@@ -97,344 +102,35 @@
 
 ## Последний снимок
 
-2026-12-27T20:22:22+00:00 · `checkpoint` · HEAD `89d219f`
+2026-12-28T03:58:26+00:00 · `checkpoint` · HEAD `cadf7ae`
 
 ### Git на момент чтения
 
     ## main...origin/main
      M README.md
      M SESSION_STATE.md
-     M VPN_IMPERIA_API.md
      M VPN_IMPERIA_AUDIT.md
      M VPN_IMPERIA_PRODUCT.md
-     M siha-billing/api/admin/__init__.py
-     M siha-billing/api/admin/_common.py
-     M siha-billing/api/admin/auth.py
-     D siha-billing/api/admin/conn_templates.py
-     D siha-billing/api/admin/content.py
-     M siha-billing/api/admin/dashboard.py
-     D siha-billing/api/admin/debug_keys.py
-     D siha-billing/api/admin/edge_domains.py
-     D siha-billing/api/admin/node_tokens.py
-     D siha-billing/api/admin/payments.py
-     D siha-billing/api/admin/server_flags.py
-     D siha-billing/api/admin/servers.py
-     D siha-billing/api/admin/users.py
-     M siha-billing/api/admin_app.py
-     D siha-billing/api/admin_panel.py
-     M siha-billing/api/customer.py
      M siha-billing/api/web.py
-     M siha-billing/bot/bot.py
-     D siha-billing/bot/bot_content.py
-     M siha-billing/bot/support_bot.py
-     M siha-billing/bot/tg_session.py
-     M siha-billing/business_settings.json.example
      M siha-billing/check_package.py
-     D siha-billing/core/app_links.py
-     M siha-billing/core/arq_client.py
-     M siha-billing/core/auth.py
-     M siha-billing/core/cloudflare.py
-     M siha-billing/core/config.py
-     D siha-billing/core/crypto.py
-     D siha-billing/core/domain_blacklist.py
-     M siha-billing/core/http_client.py
-     M siha-billing/core/imperia.py
-     M siha-billing/core/metrics.py
-     D siha-billing/core/node_ssh.py
-     D siha-billing/core/rapira.py
-     M siha-billing/core/simulation.py
-     M siha-billing/core/utils.py
-     M siha-billing/frontend/admin_dashboard.html
-     M siha-billing/frontend/static/admin_dashboard.css
-     M siha-billing/frontend/static/admin_dashboard.js
-     M siha-billing/local.py
-     D siha-billing/panel/xray_anti_share.py
-     D siha-billing/panel/xray_api.py
-     D siha-billing/panel/xray_json.py
-     D siha-billing/panel/xray_reconcile.py
-     D siha-billing/panel/xray_retry.py
-     D siha-billing/scripts/audit/sub_norm_sha.py
-     D siha-billing/scripts/backfill_bypass_quota.py
-     D siha-billing/scripts/backfill_canonical_email.py
-     D siha-billing/scripts/backfill_last_online.py
-     D siha-billing/scripts/check_migration.py
-     D siha-billing/scripts/cleanup_node_ids.py
-     D siha-billing/scripts/cleanup_orphans.py
-     D siha-billing/scripts/compact_user_ids.py
-     D siha-billing/scripts/diag_config.py
-     D siha-billing/scripts/diag_payment_qr.py
-     D siha-billing/scripts/diag_proxy_pool.py
-     D siha-billing/scripts/diag_secrets.py
-     D siha-billing/scripts/diag_short_uuid.py
-     D siha-billing/scripts/diag_sub_cache.py
-     D siha-billing/scripts/diag_sub_url.py
-     D siha-billing/scripts/diag_tiers.py
-     D siha-billing/scripts/diag_time.py
-     D siha-billing/scripts/encrypt_server_passwords.py
-     D siha-billing/scripts/hard_delete_user.py
-     D siha-billing/scripts/heal_short_uuid_nodes.py
-     D siha-billing/scripts/make_test_bypass_keys.py
-     M siha-billing/scripts/migrate.py
-     D siha-billing/scripts/migrate_to_per_device.py
-     D siha-billing/scripts/notify_topup_idle_once.py
-     D siha-billing/scripts/plan_regrid_once.py
-     D siha-billing/scripts/prune_rollback_tags.py
-     D siha-billing/scripts/refund_tier_diff.py
-     D siha-billing/scripts/repair_broadcast_inactive.py
-     D siha-billing/scripts/report_phantom_resume.py
-     D siha-billing/scripts/report_unactivated_devices.py
-     D siha-billing/scripts/reset_traffic_snapshots.py
-     D siha-billing/scripts/retier_plan_devices.py
-     D siha-billing/scripts/rollback_billing.py
-     D siha-billing/scripts/systemd/sihaalert@.service
-     D siha-billing/scripts/systemd/sihaautodelete.service
-     D siha-billing/scripts/systemd/sihaautodelete.timer
-     D siha-billing/scripts/systemd/sihabackfill@.service
-     D siha-billing/scripts/systemd/sihabilling.service
-     D siha-billing/scripts/systemd/sihabilling.timer
-     D siha-billing/scripts/systemd/sihabonus.service
-     D siha-billing/scripts/systemd/sihabonus.timer
-     D siha-billing/scripts/systemd/sihabypass.service
-     D siha-billing/scripts/systemd/sihabypass.timer
-     D siha-billing/scripts/systemd/sihacleanup.service
-     D siha-billing/scripts/systemd/sihacleanup.timer
-     D siha-billing/scripts/systemd/sihageo-update.service
-     D siha-billing/scripts/systemd/sihageo-update.timer
-     D siha-billing/scripts/systemd/sihamigrate.service
-     D siha-billing/scripts/systemd/sihanotify-balance.service
-     D siha-billing/scripts/systemd/sihanotify-balance.timer
-     D siha-billing/scripts/systemd/sihanotify-bonus.service
-     D siha-billing/scripts/systemd/sihanotify-bonus.timer
-     D siha-billing/scripts/systemd/sihanotify-nudges.service
-     D siha-billing/scripts/systemd/sihanotify-nudges.timer
-     D siha-billing/scripts/systemd/sihanotify-pending.service
-     D siha-billing/scripts/systemd/sihanotify-pending.timer
-     D siha-billing/scripts/systemd/sihanotify-topup-idle.service
-     D siha-billing/scripts/systemd/sihanotify-topup-idle.timer
-     D siha-billing/scripts/systemd/sihapartner-convert.service
-     D siha-billing/scripts/systemd/sihapartner-convert.timer
-     D siha-billing/scripts/systemd/siharollback-billing.service
-     D siha-billing/scripts/systemd/sihatest-notify@.service
-     D siha-billing/scripts/test_notify.py
-     D siha-billing/scripts/test_referral_v2_setup.sql
-     D siha-billing/scripts/test_smtp.py
-     D siha-billing/scripts/unit_failed.py
-     D siha-billing/scripts/verify_inbound_client_stream.py
-     D siha-billing/stores/activation.py
-     D siha-billing/stores/admin_unlock.py
-     D siha-billing/stores/auto_delete.py
-     D siha-billing/stores/billing.py
-     D siha-billing/stores/bonus_lifecycle.py
-     D siha-billing/stores/bypass.py
-     D siha-billing/stores/bypass_settings.py
-     D siha-billing/stores/cdn_fronts_store.py
-     D siha-billing/stores/cdn_templates.py
-     D siha-billing/stores/chargeback.py
-     M siha-billing/stores/checkout.py
-     M siha-billing/stores/config_files.py
-     D siha-billing/stores/conn_templates.py
-     D siha-billing/stores/deploy_ops.py
-     D siha-billing/stores/deploy_versions.py
-     D siha-billing/stores/device_service.py
-     D siha-billing/stores/dispute.py
-     D siha-billing/stores/domain_store.py
-     D siha-billing/stores/edge_domains.py
-     D siha-billing/stores/edge_master.py
-     D siha-billing/stores/edge_preflight.py
-     D siha-billing/stores/edge_proxy.py
-     D siha-billing/stores/egress_key.py
-     D siha-billing/stores/entry_tokens.py
-     D siha-billing/stores/hwid_connections.py
-     D siha-billing/stores/inbound_overrides_store.py
-     D siha-billing/stores/master_ips.py
-     D siha-billing/stores/master_realip.py
-     D siha-billing/stores/node_alerts.py
-     D siha-billing/stores/node_cleanup.py
-     D siha-billing/stores/node_enroll.py
-     D siha-billing/stores/node_notify.py
-     D siha-billing/stores/node_orchestrator.py
-     D siha-billing/stores/node_token_auth.py
-     D siha-billing/stores/node_tokens.py
-     M siha-billing/stores/notifications.py
-     M siha-billing/stores/notifications_store.py
-     D siha-billing/stores/partner_store.py
-     D siha-billing/stores/payment_alerts.py
-     D siha-billing/stores/payment_reconcile.py
-     D siha-billing/stores/payments.py
-     D siha-billing/stores/pool_overrides.py
-     D siha-billing/stores/pool_store.py
-     D siha-billing/stores/promo_store.py
-     D siha-billing/stores/prorate.py
-     D siha-billing/stores/proxy_pool.py
-     D siha-billing/stores/server_flags.py
-     D siha-billing/stores/server_store.py
-     D siha-billing/stores/short_uuid.py
-     D siha-billing/stores/site_content_store.py
-     D siha-billing/stores/sub_buttons.py
-     M siha-billing/stores/sub_cache.py
-     D siha-billing/stores/sub_cert.py
-     D siha-billing/stores/sub_settings.py
-     D siha-billing/stores/sub_swr.py
-     M siha-billing/stores/support_store.py
-     D siha-billing/stores/telemetry_store.py
-     D siha-billing/stores/topup_idle.py
-     D siha-billing/stores/trial_store.py
-     D siha-billing/stores/users_store.py
+     M siha-billing/frontend/README.md
+     M siha-billing/landing.json.example
+     M siha-billing/stores/landing_store.py
      M siha-billing/tests/browser_offline.cjs
-     M siha-billing/tests/check_customer_api.py
+     M siha-billing/tests/browser_pages.py
      M siha-billing/tests/check_storage.py
-     M siha-billing/tests/conftest.py
-     D siha-billing/tests/smoke_xray.py
-     D siha-billing/tests/test_activation.py
-     D siha-billing/tests/test_admin_servers_pools.py
-     D siha-billing/tests/test_admin_unlock.py
-     D siha-billing/tests/test_app_bridge.py
-     D siha-billing/tests/test_app_links.py
-     M siha-billing/tests/test_audit_remediation.py
-     D siha-billing/tests/test_auto_delete.py
-     D siha-billing/tests/test_balance_change_record.py
-     D siha-billing/tests/test_billing_cache_flush.py
-     D siha-billing/tests/test_bonus_lifecycle.py
-     D siha-billing/tests/test_bot_content_cache_sentinel.py
-     D siha-billing/tests/test_bot_menu_ux.py
-     D siha-billing/tests/test_bot_v2.py
      M siha-billing/tests/test_brand.py
-     D siha-billing/tests/test_bridge_client.py
-     M siha-billing/tests/test_business_settings.py
-     D siha-billing/tests/test_bypass.py
-     D siha-billing/tests/test_bypass_settings.py
-     D siha-billing/tests/test_cabinet_js.py
-     D siha-billing/tests/test_cabinet_status.py
-     D siha-billing/tests/test_cdn_reserve.py
-     D siha-billing/tests/test_cdn_templates.py
-     D siha-billing/tests/test_chargeback.py
-     D siha-billing/tests/test_cleanup.py
-     D siha-billing/tests/test_client_update_payload.py
-     M siha-billing/tests/test_config_files.py
-     M siha-billing/tests/test_config_files_flush.py
-     D siha-billing/tests/test_conn_templates.py
-     D siha-billing/tests/test_csrf_origin.py
-     D siha-billing/tests/test_delete_confirm.py
-     D siha-billing/tests/test_deploy_ops.py
-     D siha-billing/tests/test_deploy_versions.py
-     D siha-billing/tests/test_device_resume.py
-     D siha-billing/tests/test_device_service_async.py
-     D siha-billing/tests/test_device_status_dots.py
-     D siha-billing/tests/test_device_status_label.py
-     D siha-billing/tests/test_edge_domains.py
-     D siha-billing/tests/test_edge_master.py
-     D siha-billing/tests/test_edge_preflight.py
-     D siha-billing/tests/test_edge_proxy.py
-     D siha-billing/tests/test_egress_key.py
-     D siha-billing/tests/test_eligible_inbounds.py
-     D siha-billing/tests/test_entry_tokens.py
-     M siha-billing/tests/test_error_context.py
-     D siha-billing/tests/test_fp_no_default.py
-     D siha-billing/tests/test_geo_files.py
-     D siha-billing/tests/test_hwid.py
-     D siha-billing/tests/test_hwid_connections.py
-     D siha-billing/tests/test_hysteria_two_profiles.py
-     M siha-billing/tests/test_imperia_checkout.py
-     M siha-billing/tests/test_imperia_devices.py
-     M siha-billing/tests/test_imperia_isolation.py
-     M siha-billing/tests/test_imperia_local.py
-     D siha-billing/tests/test_impersonate_frame.py
-     D siha-billing/tests/test_inbound_client_stream.py
-     D siha-billing/tests/test_invite_referral.py
-     D siha-billing/tests/test_last_online.py
-     D siha-billing/tests/test_lava.py
-     D siha-billing/tests/test_lifeline_links.py
-     D siha-billing/tests/test_limits_for_server.py
-     D siha-billing/tests/test_master_ips.py
-     D siha-billing/tests/test_master_realip.py
-     D siha-billing/tests/test_nightly_node_restart.py
-     D siha-billing/tests/test_node_alerts.py
-     D siha-billing/tests/test_node_cleanup.py
-     D siha-billing/tests/test_node_enroll.py
-     D siha-billing/tests/test_node_notify.py
-     D siha-billing/tests/test_node_orchestrator.py
-     D siha-billing/tests/test_node_ssh.py
-     D siha-billing/tests/test_node_token_auth.py
-     D siha-billing/tests/test_node_tokens.py
-     D siha-billing/tests/test_notify_greeting_daily.py
-     D siha-billing/tests/test_notify_nudges.py
-     D siha-billing/tests/test_notify_refund.py
-     M siha-billing/tests/test_notify_retry.py
-     D siha-billing/tests/test_notify_topup_kb.py
-     D siha-billing/tests/test_origin_marked_exits.py
-     D siha-billing/tests/test_panel_base_url.py
-     D siha-billing/tests/test_panel_path_label.py
-     D siha-billing/tests/test_panel_timeout.py
-     D siha-billing/tests/test_partial_billing.py
-     D siha-billing/tests/test_partner.py
-     D siha-billing/tests/test_pay_site_only.py
-     D siha-billing/tests/test_payment_alerts.py
-     D siha-billing/tests/test_payment_disputed.py
-     D siha-billing/tests/test_payment_methods.py
-     D siha-billing/tests/test_payment_network_errors.py
-     D siha-billing/tests/test_payment_proxy_fallback.py
-     D siha-billing/tests/test_payment_reconcile.py
-     D siha-billing/tests/test_payment_selfheal.py
-     D siha-billing/tests/test_pending_activation.py
-     D siha-billing/tests/test_phantom_resume.py
-     D siha-billing/tests/test_pool_overrides.py
-     D siha-billing/tests/test_promo_censor.py
-     D siha-billing/tests/test_promo_extend.py
-     D siha-billing/tests/test_prorate.py
-     D siha-billing/tests/test_proxy_pool.py
-     D siha-billing/tests/test_reconcile.py
-     D siha-billing/tests/test_refund_flag.py
-     D siha-billing/tests/test_resolve_inbound_by_port.py
-     D siha-billing/tests/test_resume_xray_defer.py
-     D siha-billing/tests/test_rotate_inplace.py
-     D siha-billing/tests/test_rotate_limits.py
-     D siha-billing/tests/test_server_flags.py
-     D siha-billing/tests/test_server_store_async.py
-     D siha-billing/tests/test_short_uuid.py
-     D siha-billing/tests/test_site_content_listener.py
-     D siha-billing/tests/test_sticky_resolution.py
-     D siha-billing/tests/test_sub_activated_notify.py
-     D siha-billing/tests/test_sub_buttons.py
-     D siha-billing/tests/test_sub_cert.py
-     D siha-billing/tests/test_sub_failsoft.py
-     D siha-billing/tests/test_sub_fetch_budget.py
-     D siha-billing/tests/test_sub_filter_decision.py
-     D siha-billing/tests/test_sub_norm_sha.py
-     D siha-billing/tests/test_sub_settings.py
-     D siha-billing/tests/test_sub_swr.py
-     D siha-billing/tests/test_sub_warm.py
-     M siha-billing/tests/test_subscriptions.py
-     M siha-billing/tests/test_support_sessions.py
-     M siha-billing/tests/test_support_store.py
-     D siha-billing/tests/test_sync_orphan_heal.py
-     D siha-billing/tests/test_telemetry_store.py
-     D siha-billing/tests/test_template_client_stream.py
-     D siha-billing/tests/test_tg_webapp.py
-     D siha-billing/tests/test_tgwebapp_session_clear.py
-     D siha-billing/tests/test_topup_idle.py
-     D siha-billing/tests/test_topup_needed.py
-     D siha-billing/tests/test_transient_panel_error.py
-     D siha-billing/tests/test_unit_failed.py
-     D siha-billing/tests/test_vless_id.py
-     D siha-billing/tests/test_xray_api_pool.py
-     D siha-billing/tests/test_xray_json.py
-     D siha-billing/tests/test_xray_retry_stale.py
-     M siha-billing/verify_offline.py
-     M siha-billing/workers/arq_worker.py
-     D siha-billing/workers/auto_delete.py
-     D siha-billing/workers/bonus_lifecycle.py
-     D siha-billing/workers/broadcast.py
-     D siha-billing/workers/bypass_billing.py
-     D siha-billing/workers/cleanup.py
-     D siha-billing/workers/notify_balance.py
-     D siha-billing/workers/notify_bonus_reminder.py
-     D siha-billing/workers/notify_nudges.py
-     D siha-billing/workers/notify_pending_activation.py
-     D siha-billing/workers/notify_topup_idle.py
-     D siha-billing/workers/partner_convert.py
-     D siha-billing/workers/traffic_collector.py
-    ?? siha-billing/scripts/009_retire_billing.sql
-    ?? siha-billing/tests/test_retired_billing.py
+     M siha-billing/tests/test_landing_render.py
+     M siha-billing/tests/test_landing_seo.py
+    ?? siha-billing/api/public.py
+    ?? siha-billing/frontend/public/crown.svg
+    ?? siha-billing/frontend/public/hero.html
+    ?? siha-billing/frontend/public/imperial.css
+    ?? siha-billing/frontend/public/pricing.html
+    ?? siha-billing/frontend/public/public.css
+    ?? siha-billing/frontend/public/public.js
+    ?? siha-billing/frontend/public/seal.svg
+    ?? siha-billing/frontend/public/shell.html
 
 <details>
 <summary>Решения, задачи и Beget на момент снимка</summary>
@@ -465,10 +161,13 @@
 
 ### Текущие задачи
 
-- 2026-12-27. Утверждённый 7.4 отправлен в main (`92d1080`), хеш сверен с GitHub. Утверждённый 7.5 отправлен в main (`b1508fe`), SHA совпал с GitHub, дерево после отправки чистое. 7.6 утверждён и отправлен в main (`6bff5ce`), SHA совпал с GitHub, дерево чистое после пуша. Этап 7.7 утверждён и отправлен в main (`cd39d88`), SHA совпал с GitHub, рабочее дерево после пуша чистое. Этап 7.8 утверждён и отправлен в main (`89d219f`), SHA совпал с GitHub, дерево после пуша чистое. Этап 7.9 утверждён владельцем и подготовлен к отправке в main. Далее 8.1 — дизайн-система Imperial Premium и адаптивные публичные страницы с приоритетом мобильного вида.
+- 2026-12-27. Утверждённый 7.4 отправлен в main (`92d1080`), хеш сверен с GitHub. Утверждённый 7.5 отправлен в main (`b1508fe`), SHA совпал с GitHub, дерево после отправки чистое. 7.6 утверждён и отправлен в main (`6bff5ce`), SHA совпал с GitHub, дерево чистое после пуша. Этап 7.7 утверждён и отправлен в main (`cd39d88`), SHA совпал с GitHub, рабочее дерево после пуша чистое. Этап 7.8 утверждён и отправлен в main (`89d219f`), SHA совпал с GitHub, дерево после пуша чистое. Этап 7.9 утверждён и отправлен в main (`cadf7ae`). SHA совпал с GitHub, дерево после пуша чистое. Этап 8.1 утверждён с уточнением текста «Гибкий лимит», правка внесена. После отправки 8.1 в main владелец поручил 8.2 — вход через Telegram и email, объединение аккаунтов.
+- 2026-12-27. [Дизайн-система](siha-billing/frontend/README.md) по стр. 3 и 5 утверждённого PDF. [Публичный роутер](siha-billing/api/public.py) и шаблоны `siha-billing/frontend/public/`. Адреса `/`, `/benefits`, `/pricing`, `/instructions`, `/faq`, `/terms`, `/privacy` и пять локальных ресурсов в `/assets/`. Вход показывает ограничения, покупки не выполняются, юридические страницы только черновики. Инструкции требуют сверки с клиентами на будущих живых нодах. Офлайн-просмотр на Windows — `.local-tests/imperial-premium/index.html`, в Git не входит. В этой копии кнопка копирует параметры тарифа, в приложении — URL расчёта.
+- На главной и в каталоге используются активные тарифы и тиры из PostgreSQL. Только при пустом каталоге показаны три помеченных примера из PDF с ID demo-30 и demo-90. Демо не записывается в БД. При сбое каталога 503. Параметры ссылки `tariff` и `devices`, без цены и ключей. Устаревший выбор помечается предупреждением. Тексты `landing.json` накладываются на актуальные значения `landing.json.example`.
+- Итог 8.1. Windows 657 прошли, 3 POSIX пропущены. Linux все 660 прошли. Ruff 0.9.7 полностью и отдельно UP038. В сборке 135 файлов. Chromium на обеих ОС — по 14 сценариев, 97 перехваченных запросов, 0 внешних. Публичные страницы проверены при ширине 320, 375, 396, 768, 900, 1280 и 1440 px. Проверены клавиатура и меню, интерактивный выбор, ссылка и сводка, приложения, FAQ, документы. PostgreSQL 17 test на Windows остановлен после интеграционных проверок. Новых миграций нет. При коммите включить новый api/public.py и весь frontend/public/.
 - 2026-12-27. [Миграция 009](siha-billing/scripts/009_retire_billing.sql) установлена и повторно проверена на Windows local и test и Beget test. SQL 001–009 не менять, следующий номер 010. SHA-256 версии 009 — 8ab30155d94a2d87eacc7f2ac8b84a1b499c3e52e0c55c2bb1fa3f840d9b6992. У imperia_app отозваны права на старые таблицы, обычный кошелёк заблокирован ограничением нулевого остатка. История сохранена. На Windows test одна неактивная запись plans, активных нет.
 - Итог 7.9. Из siha-billing удалены 274 файла, включая 120 тестовых модулей снятых функций. Не восстанавливать старую логику пополнений, списаний, шифрования, внешних интеграций и выдачи конфигов из кеша. Добавлены [регрессионные проверки](siha-billing/tests/test_retired_billing.py) и расширен [сквозной тест](siha-billing/tests/check_customer_api.py). Windows 630 прошли и 3 POSIX пропущены, Linux 633 прошли, без предупреждений pytest. Ruff 0.9.7 и UP038, сборка 126 файлов, имитаторы и Chromium (7 сценариев, 68 перехваченных запросов и 0 внешних). Отдельно tests/check_storage.py прошёл на Windows с --postgres-only и на Beget с Redis. Оба кластера Windows остановлены.
-- После обновления старые клиентские cookie недействительны. Сеанс v1 хранится в Redis до суток. Вход в API реализован, на прежнем лендинге заглушка. Файлы настроек прежних цен и пополнений не использовать. Этап 8 включает адаптивную публичную часть, вход и связывание способов авторизации, кабинет и Mini App, покупки, устройства и ссылку, рефералов, промокоды, билеты, телефон и поддержку. В админке — управление тарифами, нодами, доступами, розыгрышами, напоминаниями и экспортом. Перед живыми нодами нужен защищённый доступ владельца на test.klac.website. Реальные ноды, провайдеры и Telegram по-прежнему не подключены.
+- После обновления старые клиентские cookie недействительны. Сеанс v1 хранится в Redis до суток. Вход в API реализован, публичный интерфейс входа ожидает следующего этапа. Файлы настроек прежних цен и пополнений не использовать. Этап 8 включает адаптивную публичную часть, вход и связывание способов авторизации, кабинет и Mini App, покупки, устройства и ссылку, рефералов, промокоды, билеты, телефон и поддержку. В админке — управление тарифами, нодами, доступами, розыгрышами, напоминаниями и экспортом. Перед живыми нодами нужен защищённый доступ владельца на test.klac.website. Реальные ноды, провайдеры и Telegram по-прежнему не подключены.
 - [Миграция 008](siha-billing/scripts/008_api.sql) применена с проверкой повторного запуска в Windows local и test и Beget test. SHA-256 версии 008 — d58c0b2e0d2a9f114587ac2cd9825b3fa924474dcef30b45ba29c9be30f70b97.
 - [Справочник API v1](VPN_IMPERIA_API.md), [HTTP](siha-billing/api/customer.py), [общие операции](siha-billing/stores/cabinet.py), [адаптеры для обоих ботов](siha-billing/bot/imperia_api.py). Сайт и Mini App обращаются к /api/v1. Профиль, каталог, пробный, предварительный расчёт без бронирования, заказ и история, ссылка и устройства, приглашение по UUID, реферальный баланс, промокод, розыгрыш и телефон. Доверенный record_payment не доступен через клиентский API. Для /admin/api/v1 отдельный процесс и прежние проверки пары метода и пути. В просмотр добавлена сводка, персональные данные и обращения только с полным доступом.
 - [Поддержка](siha-billing/stores/cabinet_support.py) использует общий журнал, темы, историю, счётчик непрочитанных, ответы, закрытие сессий и вложения до 2 МиБ в PostgreSQL. Отправка в форум и polling выключены. Рабочие решения на проверку — сессия v1 до суток, регистрация по проверенному Telegram ID при первом входе, сайт пока только для существующего подтверждённого email, автопродление хранит выбор. Впереди подтверждение нового email и безопасное связывание способов входа, запуск реального бота, провайдер и списания. Форма /draw переведена на v1. Для Secure cookie нужен HTTPS. Тесты через ASGI.
@@ -509,6 +208,8 @@
 - На Windows PostgreSQL 17.5 в `D:\BD\PostgreSQL\17\bin`. Оба кластера local и test в .imperia/ на 55432 и 55433 остановлены. Повторный запуск миграций и права проверены. В test выполнен tests/check_storage.py --postgres-only. Не повторять init. Локальный Redis на Windows не установлен.
 
 ### Beget
+
+- 2026-12-27. Обновлена закрытая тестовая сборка 8.1, SHA-256 архива проверен. Linux с изоляцией сети и секретов, Chromium, Ruff 0.9.7, UP038 прошли. На PostgreSQL 18 проверены выбор пяти устройств за 1 800 ₽ по ссылке на тестовый тариф, все прежние E2E-сценарии, Redis, TTL, GETDEL, Pub/Sub и /health/ready 200. Повторный check-pg и check-redis подтверждают очистку. Версия БД 009. Nginx, публичный доступ, платежи, боты и реальные ноды не менялись.
 
 - 2026-12-27. Сборка 7.9 установлена отдельно от 7.8 в закрытом каталоге /opt/vpn-imperia/siha-billing. Предыдущий каталог проверен на отсутствие локальных изменений и сохранён как siha-billing-78-backup. Хеш архива и 009 сверены. PostgreSQL 18.7, миграция дважды, запреты на старый биллинг и ненулевой кошелёк, API, вход, выход и отзыв роли, ротация и оба формата выгрузки прошли. Реальный Redis, все пять БД, TTL, GETDEL, Pub/Sub и /health/ready 200. Тестовые данные убраны. Приложение публично не открывалось, Nginx и службы не изменялись. Тестовые логи JSONDecodeError на двух фальшивых нодах ожидаемы при отклонении plain.
 

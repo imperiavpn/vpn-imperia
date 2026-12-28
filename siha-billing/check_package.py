@@ -10,6 +10,7 @@ BASE = Path(__file__).resolve().parent
 BUNDLE = BASE.parent / ".imperia" / "vpn-imperia-local.zip"
 COMPONENTS = ("api", "bot", "core", "frontend", "panel", "stores", "workers")
 FIXED = {
+    "frontend/public/crown.svg", "frontend/public/seal.svg",
     "local.py", "requirements.txt", "scripts/__init__.py",
     "scripts/001_imperia.sql", "scripts/002_subscriptions.sql", "scripts/003_checkout.sql", "scripts/004_billing.sql", "scripts/005_devices.sql", "scripts/006_draws.sql", "scripts/007_admin_access.sql", "scripts/008_api.sql", "scripts/009_retire_billing.sql",
     "scripts/migrate.py", "scripts/system_control.py", "core/email_rules.json",

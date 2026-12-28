@@ -4,7 +4,7 @@ const { execFileSync } = require("node:child_process");
 const path = require("node:path");
 const { chromium } = require("playwright-core");
 
-async function check(browser, { url, html, csp }) {
+async function check(browser, { url, html, csp }, assets) {
   const { origin, hostname } = new URL(url);
   assert.equal(hostname, "127.0.0.1");
   const ctx = await browser.newContext({ offline: true, serviceWorkers: "block" });
@@ -30,6 +30,7 @@ async function check(browser, { url, html, csp }) {
       denied.push(req.resourceType());
       return route.abort();
     }
+    if (assets[target.pathname]) return route.fulfill(assets[target.pathname]);
     if (req.url() === url && req.isNavigationRequest()) {
       return route.fulfill({ contentType: "text/html; charset=utf-8", body: html,
                              headers: { "Content-Security-Policy": csp } });
@@ -117,6 +118,12 @@ async function check(browser, { url, html, csp }) {
     document.addEventListener("securitypolicyviolation", () => window.reportViolation());
   });
   const page = await ctx.newPage();
+  if (new URL(url).pathname in views) {
+    page.setDefaultTimeout(5000);
+    page.on("pageerror", error => denied.push(error.message));
+    await page.emulateMedia({reducedMotion:"reduce"});
+    await page.setViewportSize({width:396,height:820});
+  }
   const mini = new URL(url).pathname === "/admin/mini";
   const hash = mini ? "#tgWebAppData=" + encodeURIComponent("signed=fixture&user=example") : "";
   await page.goto(url + hash, { waitUntil: "domcontentloaded", timeout: 10000 });
@@ -144,11 +151,7 @@ async function check(browser, { url, html, csp }) {
       {telegram_id, old_role:"read_only", role:null}
     ]);
   }
-  if (new URL(url).pathname === "/") {
-    await page.evaluate(() => openAuth("login"));
-    await page.locator("#login-preview button").click();
-    assert.equal(await page.locator("#login-preview").isVisible(), false);
-  }
+  if (new URL(url).pathname in views) await checkPublic(page, new URL(url));
   if (new URL(url).pathname === "/draw") {
     page.setDefaultTimeout(4000);
     await page.getByText("WINTER · Билетов 3").waitFor();
@@ -260,17 +263,84 @@ async function check(browser, { url, html, csp }) {
   await ctx.close();
 }
 
+const views = {
+  "/":"home", "/benefits":"benefits", "/pricing":"pricing", "/instructions":"instructions",
+  "/faq":"faq", "/terms":"terms", "/privacy":"privacy"
+};
+
+async function checkPublic(page, url) {
+  const view = views[url.pathname];
+  assert.equal(await page.locator("html").getAttribute("data-view"),view);
+  assert.equal(await page.locator("h1").count(),1);
+  for (const width of [320,375,396,768,900,1280,1440]) {
+    const height = width < 500 ? 820 : 900;
+    await page.setViewportSize({width,height});
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+              view + " overflow at " + width);
+    if (view === "home" && process.env.IMPERIA_SHOTS && [396,1440].includes(width)) {
+      await page.screenshot({path:path.join(process.env.IMPERIA_SHOTS,"home-"+width+".png"),fullPage:true});
+    }
+  }
+  await page.setViewportSize({width:396,height:820});
+  if (view === "home") {
+    assert.ok(await page.locator(".medallion img").evaluate(img => img.naturalWidth > 0));
+    await page.locator(".grid-button").click();
+    await page.locator("#navigation").waitFor();
+    await page.keyboard.press("Tab");
+    assert.ok(await page.locator("#navigation a").first().evaluate(a => document.activeElement === a));
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator("#navigation").isVisible(),false);
+    await page.locator(".actions [data-open=account]").click();
+    await page.locator("#account .close").click();
+    await page.locator(".actions .primary").click();
+    assert.equal(new URL(page.url()).hash,"#pricing");
+    await page.locator(".tier:visible").last().click();
+    assert.equal(await page.locator(".receipt [data-total]").innerText(),"1 800 ₽");
+    await page.locator(".period").first().click();
+    assert.equal(await page.locator(".tier:visible").count(),1);
+    assert.equal(await page.locator(".receipt [data-total]").innerText(),"300 ₽");
+    assert.equal(await page.locator(".offer strong").innerText(),"1 месяц · 2 устройства");
+    await page.locator(".period").last().click();
+    await page.locator(".tier:visible").last().click();
+    await page.locator("[data-open=review]").click();
+    assert.equal(await page.locator("#review [data-limit]").innerText(),"5");
+    assert.equal(await page.locator("#review [data-total]").innerText(),"1 800 ₽");
+    const link = new URL(await page.locator("#share-url").inputValue());
+    assert.equal(link.origin,url.origin);
+    assert.equal(link.pathname + link.search, "/pricing?tariff=demo-90&devices=5");
+    await page.locator("#copy-choice").click();
+    await page.locator("#copy-status:not(:empty)").waitFor();
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator("#review").isVisible(),false);
+  }
+  if (view === "pricing") {
+    assert.equal(await page.locator(".receipt [data-total]").innerText(),url.search ? "1 800 ₽" : "900 ₽");
+    await page.setViewportSize({width:1280,height:800});
+    await page.locator(".period input:checked").focus();
+    await page.keyboard.press("ArrowLeft");
+    assert.equal(await page.locator(".receipt [data-total]").innerText(),"300 ₽");
+  }
+  if (view === "instructions" || view === "faq") {
+    const item = page.locator("details").last();
+    await item.locator("summary").click();
+    assert.ok(await item.locator("p").isVisible());
+    await item.locator("summary").click();
+    assert.ok(!await item.locator("p").isVisible());
+  }
+  if (view === "terms" || view === "privacy") assert.ok(await page.locator(".draft").isVisible());
+}
+
 async function main() {
-  const pages = JSON.parse(execFileSync(process.argv[2] || "python",
+  const {pages,assets} = JSON.parse(execFileSync(process.argv[2] || "python",
     ["-I", "-B", path.join(__dirname, "browser_pages.py")], {encoding: "utf8", maxBuffer: 8 << 20}));
-  assert.equal(pages.length, 7);
+  assert.equal(pages.length, 14);
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_BIN || undefined, headless: true,
     args: ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND",
            "--disable-component-update", "--disable-sync", "--no-first-run"]
   });
   try {
-    for (const page of pages) await check(browser, page);
+    for (const page of pages) await check(browser, page, assets);
   } finally {
     await browser.close();
   }

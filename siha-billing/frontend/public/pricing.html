@@ -1,0 +1,35 @@
+<div class="calculator" data-example="$demo">
+  <div class="controls">
+    <fieldset>
+      <legend>Срок подписки</legend>
+      <div class="options periods">$periods</div>
+    </fieldset>
+    $tiers
+    <noscript><p>Для интерактивного выбора включите JavaScript. Все варианты указаны ниже.</p>$price_list</noscript>
+  </div>
+  <div class="panel receipt">
+    <div aria-live="polite" aria-atomic="true">
+      <div class="receipt-head">$shield <strong data-choice>$choice</strong></div>
+      <p data-description>$description</p>
+      <div class="total"><span data-duration>$duration</span><strong data-total>$total</strong></div>
+    </div>
+    <button class="button primary" type="button" data-open="review">Проверить выбор $arrow</button>
+    $example
+  </div>
+</div>
+<dialog id="review" aria-labelledby="review-title">
+  <form method="dialog"><button class="close" aria-label="Закрыть">×</button></form>
+  <span class="overline">Ваш выбор</span>
+  <h2 id="review-title">Подписка VPN Imperia</h2>
+  <dl>
+    <div><dt>Тариф</dt><dd data-name>$name</dd></div>
+    <div><dt>Срок</dt><dd data-days>$days</dd></div>
+    <div><dt>Устройства</dt><dd data-limit>$limit</dd></div>
+  </dl>
+  <div class="total"><span>Итого за весь срок</span><strong data-total>$total</strong></div>
+  <p>Это предварительный расчёт. Оформление и оплата пока недоступны.</p>
+  <button type="button" class="button primary" id="copy-choice">Скопировать ссылку на тариф</button>
+  <input id="share-url" aria-label="Ссылка на тариф" readonly hidden>
+  <span role="status" id="copy-status"></span>
+  <form method="dialog"><button class="text-link">Изменить тариф</button></form>
+</dialog>

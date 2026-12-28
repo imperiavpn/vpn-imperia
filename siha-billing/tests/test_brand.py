@@ -164,10 +164,6 @@ def test_icon_pulse_in_phone_mock():
     assert "@keyframes svGlow{0%,100%{opacity:0.85}50%{opacity:0}}" in css
     assert brand.PULSE_SEC == 6.0                                   # медленно (владелец)
     assert "@media (prefers-reduced-motion:reduce){.sv-pulse,.sv-pulse .sv-glow{animation:none}}" in css
-    assert css in w._LOGO_STYLE                                     # стиль есть на страницах
-    from stores import landing_store
-    hero = w._landing_sections_html(landing_store.load(), [], [], "https://t.me/bot")
-    assert 'class="sv-pulse"' in hero
 
 
 def test_favicon_svg_is_self_contained():
@@ -176,38 +172,26 @@ def test_favicon_svg_is_self_contained():
     assert svg and 'href="data:image/png;base64,' in svg and "/api/" not in svg
 
 
-def test_pages_use_brand():
-    page = w._doc_page(title="Тарифы", body="<p>y</p>")
-    assert 'class="siha-brand"' in page
-    assert "/api/brand/favicon-32.png?v=" in page
-    assert "@keyframes siha-brandSec" in page
-    assert "/logo.png?v=3" not in page and "sihaGlow" not in page
+def test_pages_use_imperial_brand():
+    from api import public
+    page = public.render("", [], {}, {})
+    assert "/assets/seal.svg" in page and "/assets/crown.svg" in page
+    assert "siha-brand" not in page and "/api/brand/" not in page
+
 
 def test_brand_routes():
     ok = w._brand_file_response("logo-sec.webp")
     assert ok.status_code == 200 and ok.media_type == "image/webp"
     assert w._brand_file_response("../core/config.py").status_code == 404
     ico = asyncio.run(w.favicon_ico())
-    assert ico.status_code == 200 and ico.media_type == "image/x-icon"
+    assert ico.status_code == 200 and ico.media_type == "image/svg+xml" and ico.path.name == "crown.svg"
 
 
-def test_landing_phone_mock_brand_and_servers():
-    # Телефон-макет hero: лого с втягиванием цепей, щит siha, 5 серверов с SVG-флагами.
-    from stores import landing_store
-    html = w._landing_sections_html(landing_store.load(), [], [], "https://t.me/bot")
-    assert "sb-wires" in html and "sv-shield.webp" in html
-    assert "logo-wide-main.webp" in html                        # «SIHA VPN / SECURE»
-    for code, name, lo, hi in w._HERO_SERVERS:
-        assert f'id="ping-{code}"' in html and name in html
-        assert w._flag_svg(code).startswith("<span")              # SVG, не эмодзи
-        assert f"set('ping-{code}',r({lo},{hi}));" in w._LANDING_JS
-    codes = {c: (lo, hi) for c, _n, lo, hi in w._HERO_SERVERS}
-    assert codes["fr"] == (110, 140) and codes["fi"] == (95, 115)
-    assert w._flag_svg("xx") == ""
-    # ≥150 мс — жёлтым, остальные зелёным
-    rows = w._hero_server_rows()
-    assert 'id="ping-us" class="text-yellow-400"' in rows
-    assert 'id="ping-fi" class="text-green-400"' in rows
+def test_no_fabricated_pings_on_home():
+    from api import public
+    page = public.render("", [], {}, {})
+    assert "ping-" not in page and "Math.random" not in page
+    assert "sv-shield.webp" not in page
 
 
 def test_logo_stretch_keeps_height():
@@ -227,9 +211,6 @@ def test_phone_logo_starts_half_period_later():
     h = brand.logo_html(30, variant="retract", layout="wide", delay=brand.PHONE_DELAY_SEC)
     assert ";--sb-dl:16s" in h
     assert "--sb-dl" not in brand.header_logo_html()                 # шапка — дефолт 1 с
-    from stores import landing_store
-    hero = w._landing_sections_html(landing_store.load(), [], [], "https://t.me/bot")
-    assert "--sb-dl:16s" in hero
 
 
 def test_header_logo_is_single_source():
@@ -237,8 +218,6 @@ def test_header_logo_is_single_source():
     assert brand.header_logo_html() == brand.logo_html(44, height_sm=52, stretch=1.8)
     assert brand.header_logo_html(sm=False) == brand.logo_html(44, stretch=1.8)
     assert "--sb-a:2.5283" in brand.header_logo_html()      # 1.4046 × 1.8
-    page = w._doc_page(title="Тарифы", body="<p>y</p>")
-    assert "--sb-h:44px;--sb-hs:52px;--sb-a:2.5283" in page
 
 
 def test_header_layers_sharp_on_retina():

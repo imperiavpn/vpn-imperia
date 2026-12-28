@@ -1,15 +1,4 @@
-# landing_store.py — контент главной страницы (лендинга), редактируемый из
-# админки. Хранится в landing.json (config_files, вне git; fallback на
-# landing.json.example). Тарифы и приложения на лендинге НЕ хранятся здесь —
-# они подтягиваются из БД / apps.json; тут только заголовки этих секций и
-# полностью редактируемые секции (hero, статистика, шаги, локации, российские
-# сервисы, преимущества, FAQ, футер).
-#
-# load() всегда возвращает полный словарь: пользовательские значения
-# накладываются поверх дефолтов (deep-merge), поэтому отсутствующий/битый ключ
-# не роняет рендер. Читается на каждый запрос лендинга (дёшево, один инстанс),
-# кэш не нужен.
-
+"""Local text overrides for the public site. Prices always come from the catalogue."""
 from __future__ import annotations
 
 import json
@@ -21,24 +10,10 @@ log = logging.getLogger(__name__)
 
 _FILE = "landing.json"
 
-# Порядок секций на странице (сверху вниз). Тарифы/приложения — авто-секции.
-SECTION_ORDER = ("hero", "stats", "steps", "locations", "ru_services",
-                 "features", "apps", "pricing", "faq", "footer")
-
-
 def _example_defaults() -> dict:
-    """Дефолты = содержимое landing.json.example (единый источник правды, не
-    дублируем структуру в коде). Если example нет/битый — минимальный каркас."""
-    try:
-        raw = config_files.read_file(_FILE)   # отдаёт .example, если файла нет
-        data = json.loads(raw)
-        if isinstance(data, dict):
-            return data
-    except Exception as e:
-        log.warning("landing defaults read failed: %s", e)
-    return {"hero": {"visible": True, "title_line1": "VPN Imperia",
-                     "title_line2": "", "subtitle": "", "marquee": [],
-                     "cta_primary": "Подключиться", "cta_secondary": ""}}
+    from pathlib import Path
+    example = Path(__file__).resolve().parents[1] / "landing.json.example"
+    return json.loads(example.read_text(encoding="utf-8"))
 
 
 def _deep_merge(base: dict, over: dict) -> dict:

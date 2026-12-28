@@ -55,7 +55,7 @@ async def check_redis():
     print("Redis: five isolated databases, TTL, GETDEL and Pub/Sub passed")
 
 
-async def check_pages(pool, name, with_redis, user):
+async def check_pages(pool, name, with_redis, user, tariff_id):
     from api import web
     web.app.state.db = pool
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
@@ -63,7 +63,14 @@ async def check_pages(pool, name, with_redis, user):
         for path in ("/", "/pricing"):
             res = await client.get(path)
             assert res.status_code == 200 and name in res.text, (path, res.status_code)
-            assert "90 дн. · 2 устр. — 900 ₽ / 5 устр. — 1800 ₽" in res.text
+            assert 'data-example="false"' in res.text and 'value="demo-90"' not in res.text
+            assert 'data-days="90 дней"' in res.text
+            assert 'data-price="900 ₽" data-devices="2 устройства"' in res.text
+            assert 'data-price="1 800 ₽" data-devices="5 устройств"' in res.text
+        choice = await client.get("/pricing", params={"tariff": tariff_id, "devices": 5})
+        assert choice.status_code == 200 and f"{name} · 5 устройств" in choice.text
+        assert "<strong data-total>1 800 ₽</strong>" in choice.text
+        assert "Вариант по ссылке недоступен" not in choice.text
         if with_redis:
             ready = await client.get("/health/ready")
             assert ready.status_code == 200 and ready.json() == {"status": "ready"}
@@ -782,7 +789,7 @@ async def run(with_redis):
                 start = datetime.now(UTC) - timedelta(days=61, minutes=1)
                 await exercise(owner, pool, user, tariff_id, start)
                 await exercise_devices(pool, user, start)
-                await check_pages(pool, name, with_redis, user)
+                await check_pages(pool, name, with_redis, user, tariff_id)
             finally:
                 # Delete only this run's unique test data, never flush a DB.
                 async with owner.transaction():

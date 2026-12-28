@@ -12,7 +12,7 @@ from core import imperia, offline
 
 offline.install(isolated=True)
 import httpx
-from api import admin_app, web
+from api import admin_app, public, web
 from core.admin_access import FULL, READ_ONLY, Principal
 from check_package import check_text
 
@@ -23,7 +23,15 @@ async def render():
     pool.acquire.return_value.__aenter__.return_value = AsyncMock()
     web.app.state.db = pool
     admin = f"http://{imperia.HOST}:{imperia.WEB_PORT + 1}"
-    for app, origin, path in [(web.app, imperia.SITE, "/"),
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app), base_url=imperia.SITE) as client:
+        assets = {}
+        for file in public.ASSETS:
+            response = await client.get("/assets/" + file)
+            response.raise_for_status()
+            assets["/assets/" + file] = {"contentType": response.headers["content-type"], "body": response.text}
+    public_pages = [(web.app, imperia.SITE, "/" + key) for key in public.PAGES]
+    public_pages.append((web.app, imperia.SITE, "/pricing?tariff=demo-90&devices=5"))
+    for app, origin, path in [*public_pages,
                               (web.app, imperia.SITE, "/draw"),
                               (admin_app.app, admin, "/admin/login"),
                               (admin_app.app, admin, "/admin/mini"),
@@ -37,7 +45,7 @@ async def render():
                                      base_url=origin) as client:
             with patch.object(web.auth, "read_session", AsyncMock(return_value=1 if path == "/draw" else None)), \
                     patch.object(admin_app, "principal", AsyncMock(return_value=actor)), \
-                    patch.object(web.subscriptions, "catalogue", AsyncMock(return_value=[])):
+                    patch.object(public.subscriptions, "catalogue", AsyncMock(return_value=[])):
                 response = await client.get(path)
             response.raise_for_status()
             check_text(path, response.text)
@@ -45,7 +53,7 @@ async def render():
                           "csp": response.headers["content-security-policy"]})
     if offline.denied:
         raise RuntimeError(f"Unexpected attempts while rendering: {dict(offline.denied)}")
-    print(json.dumps(pages, ensure_ascii=True))
+    print(json.dumps({"pages": pages, "assets": assets}, ensure_ascii=True))
 
 
 if __name__ == "__main__":

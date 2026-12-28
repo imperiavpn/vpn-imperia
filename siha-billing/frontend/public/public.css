@@ -1,0 +1,174 @@
+/* Mobile composition follows the 396 × 820 public screen in the prototype. */
+.skip { position: absolute; z-index: 4; left: 12px; top: -80px; background: var(--surface); padding: 10px }
+.skip:focus { top: 8px }
+.top { position: relative; z-index: 2 }
+.bar,.wordmark,.foot,.up { display: flex; align-items: center }
+.bar { justify-content: space-between; min-height: 76px }
+.wordmark { font-weight: 600; font-size: 1.24rem; letter-spacing: -.025em; gap: 9px; white-space: nowrap }
+.grid-button,.up,.close { width: 44px; height: 44px; background: var(--surface); border-radius: 14px }
+.grid-button { display: grid; grid-template-columns: repeat(2,6px); place-content: center; gap: 4px }
+.grid-button span { border-radius: 2px; height: 6px; background: var(--gold) }
+.grid-button[aria-expanded=true] { outline: 1px solid var(--copper) }
+.bar nav {
+  display: none; position: absolute; inset: 100% var(--gutter) auto; padding: 14px 20px 20px;
+  border-radius: var(--radius); background: var(--surface); box-shadow: 0 24px 60px #0009;
+  border: 1px solid var(--stroke);
+}
+.bar nav.open { display: grid }
+.bar nav a,.foot nav a { display: flex; align-items: center; min-height: 44px }
+.bar nav a { font-size: .957rem }
+.bar nav .button { margin-top: 12px; --tap: 44px; color: var(--gold) }
+.bar nav a:hover, nav [aria-current],.foot nav a:hover,.up:hover { color: var(--gold) }
+
+/* Hero and circular guilloché */
+.hero { position: relative; overflow: hidden }
+.hero-grid {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  min-height: min(840px, 100svh - 76px); padding: 8px 0 clamp(36px,6svh,78px);
+}
+.medallion { position: relative; width: clamp(130px,min(43vw,21svh),216px); margin: 0 auto clamp(16px,2.4svh,28px) }
+.medallion img { width: 100%; height: auto; position: relative }
+.intro { text-align: center; max-width: 430px; width: 100%; overflow-wrap: anywhere }
+.intro h1 { font: 400 clamp(1.7rem,8.35vw,2.35rem)/1.18 var(--display); letter-spacing: -.023em }
+.lead { font-size: clamp(.88rem,3.8vw,1rem); line-height: 1.6; margin: clamp(18px,3svh,30px) auto 0; text-wrap: balance }
+.offer,.receipt-head { display: flex; gap: 12px; align-items: center; text-align: left }
+.offer { margin: clamp(25px,4.7svh,42px) 0 20px; padding: 13px 15px; min-height: 68px; border: 1px solid transparent }
+.offer:hover { border-color: var(--copper) }
+.shield { color: var(--gold) }
+.offer .chevron { margin-left: auto; width: 17px; color: var(--muted) }
+.offer strong, .receipt-head strong { font-weight: 600; font-size: .96rem }
+small { color: var(--muted); line-height: 1.5; font-size: .83rem }
+.offer small { display: block; font-size: .79rem }
+.actions { display: grid; gap: 12px }
+.actions .arrow { display: none }
+.intro .text-link { margin-top: 20px; font-size: .92rem }
+.example { text-align: center; display: block; margin-top: 15px; color: #969ba4; font-size: .8rem }
+.section { border-top: 1px solid var(--stroke); padding-block: clamp(52px,8vw,100px) }
+html:not([data-view=home]) main { min-height: 72svh }
+.section h1, .section h2 { font-size: clamp(1.75rem,4vw,2.45rem) }
+.section h1 { font: 400 clamp(2.2rem,5vw,3.6rem)/1.1 var(--display) }
+.section :is(h1,h2) { margin-bottom: 32px }
+.section .subheading { margin-top: -20px; margin-bottom: 32px }
+.benefits,.guide ol { list-style: none; padding: 0; display: grid; gap: 32px }
+.benefits li, .guide li { display: grid; grid-template-columns: 35px 1fr; gap: 6px 12px }
+.benefits svg,.guide li::before { color: var(--gold); width: 28px; height: 28px; grid-row: span 2 }
+.benefits p,.guide p, details p { font-size: .96rem }
+.guide { display: grid; align-items: start; gap: 32px }
+.guide ol { counter-reset: step }
+.guide li { counter-increment: step }
+.guide li::before { content: counter(step, decimal-leading-zero); font: 1.5rem/1 var(--display) }
+.guide aside { padding: clamp(20px,4vw,32px) }
+.guide .overline, #review .overline { display: block; margin-bottom: 12px }
+.guide aside h3 { margin-bottom: 8px }
+.guide aside > p { margin-bottom: 20px }
+.guide small { display: block; margin-top: 18px }
+details { border-top: 1px solid var(--stroke) }
+details:last-of-type { border-bottom: 1px solid var(--stroke) }
+summary { display: flex; align-items: center; justify-content: space-between; gap: 1rem; cursor: pointer; font-weight: 600; padding-block: 18px; list-style: none }
+summary::-webkit-details-marker { display: none }
+summary::after { content: "+"; color: var(--gold); font: 1.35rem/1 var(--body) }
+details[open] summary::after { content: "−" }
+details[open] summary { color: var(--gold) }
+details p { padding-bottom: 20px; max-width: 65ch }
+.faq { max-width: 850px }
+.faq summary { font-size: 1.05rem }
+
+/* Price selector */
+.calculator { display: grid; gap: 26px; align-items: start; overflow-wrap: anywhere }
+.controls,fieldset { min-width: 0 }
+fieldset { padding: 0; border: 0 }
+fieldset + fieldset { margin-top: 26px }
+legend { font-size: .93rem; margin-bottom: 12px; padding: 0; font-weight: 600 }
+.options { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit,minmax(min(126px,100%),1fr)) }
+.options label { position: relative; cursor: pointer; min-width: 0 }
+.options input { position: absolute; opacity: 0; margin: 0; inset: 0; width: 100%; height: 100%; cursor: pointer }
+.options label > span {
+  display: flex; min-height: var(--tap); height: 100%; padding: 12px 8px; align-items: center; justify-content: center;
+  background: var(--surface); border: 1px solid var(--stroke); border-radius: 14px;
+  font-weight: 600; font-size: .93rem; transition: background var(--ease), border-color var(--ease);
+}
+.options .period > span { flex-direction: column; align-items: flex-start; padding: 16px 30px 16px 14px; gap: 4px }
+.period strong { font-size: 1rem; font-weight: 600; max-width: 100% }
+.period small { font-weight: 400 }
+.period .icon { position: absolute; width: 18px; right: 10px; top: 16px; opacity: 0 }
+.options input:checked + span { background: #2a251e; color: var(--gold); border-color: var(--gold) }
+.options input:checked + span .icon { opacity: 1 }
+.options input:focus-visible + span { outline: 2px solid var(--gold); outline-offset: 3px }
+.options label:hover input:not(:checked) + span { border-color: var(--copper) }
+.fixed { font-size: .86rem; margin-top: 10px }
+.receipt { padding: clamp(18px,4vw,32px); border: 1px solid var(--stroke) }
+.receipt-head strong { font-size: 1.05rem }
+.receipt p:not(:empty) { margin-top: 12px; font-size: .95rem }
+.total,dl div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px }
+.total { padding: 16px 0 22px; border-top: 1px solid var(--stroke); margin-top: 19px }
+.total strong { color: var(--gold); font-variant-numeric: tabular-nums; font-weight: 600; font-size: 1.65rem; line-height: 1.25 }
+dl div { padding: 12px 0; border-top: 1px solid var(--stroke) }
+dt { color: var(--muted) }
+dd { font-weight: 600; text-align: right }
+dl + .total { margin: 0 }
+body:has(dialog[open]) { overflow: hidden }
+dialog {
+  width: min(430px,100% - 32px); padding: clamp(22px,6vw,34px); color: var(--paper);
+  border: 1px solid var(--stroke); overflow-wrap: anywhere;
+}
+dialog::backdrop { background: #07080bcc; backdrop-filter: blur(6px) }
+dialog .close { position: absolute; top: 8px; right: 8px; font-size: 26px; line-height: 1; color: var(--muted) }
+dialog h2 { font-size: 1.55rem; margin: 14px 0 20px }
+dialog p { margin-bottom: 22px; font-size: .95rem }
+dialog .text-link { margin-top: 10px; width: 100% }
+#copy-status { display: block; color: var(--success); margin-top: 8px; font-size: .9rem }
+#share-url { border: 1px solid var(--stroke); width: 100%; border-radius: 8px; padding: 10px }
+footer { border-top: 1px solid var(--stroke) }
+.foot { padding: 32px 0; gap: 20px; flex-wrap: wrap; justify-content: space-between }
+.foot nav { width: 100%; order: 1; font-size: .9rem; color: var(--muted) }
+.up { justify-content: center; transform: rotate(-90deg) }
+:is(#privacy,#terms) .wrap { max-width: 780px }
+:is(#privacy,#terms) h1 { overflow-wrap: anywhere }
+.section article h2 { font-size: 1.24rem; margin: 32px 0 10px }
+.draft { margin-bottom: 20px; color: var(--gold); border-left: 2px solid; padding-left: 16px }
+
+@media (min-width: 720px) {
+  .benefits { grid-template-columns: repeat(3,1fr) }
+  .benefits li { display: block }
+  .benefits svg { margin-bottom: 24px; width: 34px; height: 34px }
+  .benefits h3 { margin-bottom: 12px; font-size: 1.26rem }
+  .calculator,.guide { grid-template-columns: 1.2fr 1fr; gap: 6vw }
+  .guide ol { padding-top: 18px }
+  .foot nav { width: auto; display: flex; gap: 24px; order: 0 }
+  .options { grid-template-columns: repeat(auto-fit,minmax(min(142px,100%),1fr)) }
+}
+@media (min-width: 900px) {
+  .bar { min-height: 88px }
+  .top { border-bottom: 1px solid #ffffff0f }
+  .grid-button,.actions .secondary { display: none }
+  .bar nav { display: flex; align-items: center; gap: clamp(18px,2.6vw,42px); position: static; box-shadow: none; padding: 0; border: 0; background: none }
+  .bar nav a { color: #c8c9cd }
+  .bar nav [aria-current] { color: var(--gold) }
+  .bar nav .button { width: auto; margin: 0; border-radius: 13px; font-size: .9rem; padding: 10px 16px }
+  .bar .arrow { width: 18px }
+  .hero-grid { display: grid; grid-template-columns: 56% 44%; min-height: clamp(600px,78vh,790px); padding: 64px 0 }
+  .intro { max-width: 100%; text-align: left; grid-area: 1 / 1 }
+  .intro h1 { font-size: clamp(3rem,5.25vw,4.45rem); line-height: 1.07; letter-spacing: -.035em }
+  .lead { max-width: 430px; margin: 26px 0 0; font-size: 1.125rem; text-wrap: initial }
+  .offer { max-width: 430px; margin: 34px 0 22px; padding: 15px 20px; gap: 16px }
+  .offer .shield { width: 26px; height: 26px }
+  .actions { display: inline-flex; vertical-align: middle }
+  .actions .button { min-width: 212px }
+  .actions .arrow { display: block }
+  .intro .text-link { vertical-align: middle; margin: 0 0 0 26px }
+  .intro .example { text-align: left; margin-top: 18px }
+  .medallion { width: 95%; grid-area: 1 / 2; isolation: isolate; transform: translateX(2%) }
+  .medallion::before,.medallion::after { content: ""; position: absolute; aspect-ratio: 1; border-radius: 50%; left: 50%; top: 50%; transform: translate(-50%,-50%); z-index: -1 }
+  .medallion::before { width: 180%; background: radial-gradient(circle,#b98d471a,transparent 65%) }
+  .medallion::after { width: 111%; border: 1px solid #eac88926; box-shadow: 0 0 0 55px #101215,0 0 0 56px #eac88913,0 0 0 135px #101215,0 0 0 136px #eac8890b }
+  .medallion { margin: 0 auto }
+  .intro { position: relative; z-index: 1 }
+  .faq { margin-left: auto }
+  #faq .wrap { display: grid; grid-template-columns: 35% 1fr; gap: 50px }
+  #faq .faq { width: 100% }
+}
+@media (min-width: 900px) and (max-width: 1020px) {
+  .bar nav { gap: 14px }
+  .bar nav a,.bar nav .button { font-size: .85rem }
+  .wordmark { font-size: 1.1rem }
+}

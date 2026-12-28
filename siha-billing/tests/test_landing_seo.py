@@ -1,28 +1,23 @@
-from __future__ import annotations
+"""Only profile-controlled origins appear in metadata."""
+import json
+import re
 
-import api.web as w
+import pytest
 
-
-def test_landing_seo_head_has_ld_and_meta():
-    head = w._landing_seo_head()
-    assert "application/ld+json" in head
-    assert '"alternateName"' in head
-    assert "Imperia VPN" in head          # алиас бренда для Google
-    assert 'name="description"' in head
-    assert 'property="og:description"' in head
-    assert 'rel="canonical"' in head
+from api import public
+from core import imperia
+from stores import landing_store
 
 
-def test_doc_page_injects_head_extra():
-    head = w._landing_seo_head()
-    html = w._doc_page(title="Кабинет", body="<p>x</p>", head_extra=head)
-    assert "<p>x</p>" in html
-    assert "application/ld+json" in html
-    assert "<title>Кабинет | VPN Imperia</title>" in html
-
-
-def test_doc_page_default_head_extra_empty():
-    # Остальные doc-страницы не передают head_extra — .format не должен падать.
-    html = w._doc_page(title="Тарифы", body="<p>y</p>")
-    assert "<p>y</p>" in html
-    assert "<title>Тарифы | VPN Imperia</title>" in html
+@pytest.mark.parametrize("view", public.PAGES)
+def test_public_metadata(view):
+    html = public.render(view, [], {}, landing_store.load())
+    schema = re.search(r'<script type="application/ld\+json">([^<]+)</script>', html)
+    data = json.loads(schema[1])
+    assert data["name"] == "VPN Imperia" and data["alternateName"] == "Imperia VPN"
+    assert data["url"] == imperia.SITE + "/"
+    assert 'name="description"' in html and 'property="og:description"' in html
+    assert f'rel="canonical" href="{imperia.SITE}/{view}"' in html
+    assert f"<title>{public.PAGES[view]} | VPN Imperia</title>" in html
+    assert 'content="noindex,nofollow"' in html
+    assert html.count("<h1") == 1
