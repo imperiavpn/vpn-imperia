@@ -8,7 +8,8 @@ const { chromium } = require("playwright-core");
 async function check(browser, { url, html, csp }, assets, pages) {
   const { origin, hostname } = new URL(url);
   assert.equal(hostname, "127.0.0.1");
-  const ctx = await browser.newContext({ offline: true, serviceWorkers: "block" });
+  const touch = ["/mini","/admin/mini"].includes(new URL(url).pathname);
+  const ctx = await browser.newContext({offline:true,serviceWorkers:"block",isMobile:touch,hasTouch:touch});
   const denied = [];
   let requests = 0;
   const billing = {rules:{threshold_kopecks:10000, bonus_kopecks:5000, rate_bps:1000,
@@ -336,6 +337,28 @@ async function check(browser, { url, html, csp }, assets, pages) {
     await page.waitForURL(origin + "/admin", {timeout:5000});
     assert.equal(new URL(page.url()).hash,"");
   }
+  const author = "Muhammad Amadi (@MuhammadAmadi, type.92@mail.ru)";
+  assert.ok(html.includes(`<meta name="author" content="` + author + `">`));
+  assert.equal(await page.locator('meta[name="author"]').getAttribute("content"),author);
+  if (new URL(url).pathname.startsWith("/admin")) {
+    const signature = page.locator("footer.signature");
+    assert.equal(await signature.textContent(),"Разработка и поддержка: @MuhammadAmadi · type.92@mail.ru");
+    assert.ok(await signature.isVisible());
+  }
+  if (["/admin/login","/admin/access","/draw"].includes(new URL(url).pathname)) {
+    for (const width of [320,396,768,1440]) {
+      await page.setViewportSize({width,height:width===768?360:800});
+      await checkFit(page, new URL(url).pathname);
+    }
+  }
+  if (new URL(url).pathname === "/admin/login") {
+    await page.setViewportSize({width:320,height:480});
+    await page.locator("#pass").fill("demo-password");
+    await page.keyboard.press("Enter");
+    await page.getByText("Вход недоступен. Повторите попытку.").waitFor({timeout:3000});
+    assert.ok(await page.locator("form button").isEnabled());
+    await checkFit(page,"admin login failure");
+  }
   if (new URL(url).pathname === "/admin/access") {
     page.setDefaultTimeout(4000);
     page.on("dialog", dialog => dialog.accept());
@@ -432,9 +455,9 @@ async function check(browser, { url, html, csp }, assets, pages) {
   if (new URL(url).pathname === "/admin" || mini) {
     await page.locator(viewer ? "#summary section" : "#plan-list article").first().waitFor({timeout:5000});
     await page.locator("#stats strong").first().waitFor({timeout:5000});
-    for (const width of [320,375,768,900,mini?396:1440]) {
+    for (const width of [320,375,768,899,900,1024,mini?396:1440]) {
       await page.setViewportSize({width,height:mini?820:940});
-      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),"admin overflow "+width);
+      await checkFit(page,viewer?"reader":"admin");
     }
     if (!viewer) {
       assert.ok(await page.locator(".layout nav button").evaluateAll(items=>items.every(b=>b.scrollWidth<=b.clientWidth)));
@@ -451,7 +474,20 @@ async function check(browser, { url, html, csp }, assets, pages) {
     assert.equal(await page.locator('[href="/admin/access"]').count(),0);
   } else if (new URL(url).pathname === "/admin" || mini) {
     page.setDefaultTimeout(4000);
+    if (mini) {
+      const toggle = page.getByRole("button",{name:"Все разделы"});
+      await page.setViewportSize({width:320,height:560});
+      await toggle.tap();
+      await checkFit(page,"expanded sections");
+      assert.ok(await page.locator("#sections").evaluate(n=>n.scrollWidth<=n.clientWidth));
+      await page.keyboard.press("Escape");
+      assert.equal(await toggle.getAttribute("aria-expanded"),"false");
+      await page.setViewportSize({width:396,height:820});
+      await toggle.tap();
+      assert.equal(await toggle.getAttribute("aria-expanded"),"true");
+    }
     await page.locator("#tab-files").click();
+    assert.equal(await page.locator("#sections-toggle").getAttribute("aria-expanded"),"false");
     const editor = page.locator("#file-editor");
     await page.waitForFunction(() => document.querySelector("#file-editor textarea").value === "{}");
     await editor.locator("textarea").fill('{"SESSION_TTL_DAYS":1}');
@@ -751,6 +787,8 @@ async function check(browser, { url, html, csp }, assets, pages) {
     return [...actions].filter(el => ["href", "src", "action", "formaction", "poster"].some(attr => {
       const value = el.getAttribute(attr);
       if (!value || value.startsWith("data:image/")) return false;
+      if (attr==="href" && el.matches("footer a.credit") && value==="https://t.me/MuhammadAmadi" &&
+          el.rel==="noopener noreferrer" && el.target==="_blank") return false;
       const link = new URL(value, document.baseURI);
       return link.origin !== location.origin || link.username || link.password;
     })).length;
@@ -767,25 +805,55 @@ const views = {
   "/cabinet":"cabinet", "/mini":"mini", "/login":"login", "/faq":"faq", "/terms":"terms", "/privacy":"privacy"
 };
 
+async function checkFit(page,screen) {
+  const clipped = await page.evaluate(() => {
+    const issues = [];
+    if (document.documentElement.scrollWidth>innerWidth) issues.push("page");
+    for (const el of document.querySelectorAll("button,a,dialog[open],h1,h2,footer")) {
+      if (!el.clientWidth || el.closest(".desk-title")) continue;
+      if (el.scrollWidth>el.clientWidth+1 && getComputedStyle(el).overflowX!=="auto")
+        issues.push(el.id || el.className || el.tagName);
+    }
+    return issues;
+  });
+  assert.deepEqual(clipped,[],screen+" overflow at "+page.viewportSize().width+" "+JSON.stringify(clipped));
+}
+
 async function checkPublic(page, url) {
   const view = views[url.pathname];
   assert.equal(await page.locator("html").getAttribute("data-view"),view);
   assert.equal(await page.locator("h1").count(),1);
+  const credit = page.locator("footer a.credit");
+  assert.equal(await credit.innerText(),"Разработка: @MuhammadAmadi");
+  assert.equal(await credit.getAttribute("href"),"https://t.me/MuhammadAmadi");
   if (view === "login" && !url.search) await page.locator("#via-tg").waitFor();
   if ((view === "cabinet" || view === "mini") && url.search !== "?guest") {
     await page.locator("#workspace").waitFor();
   }
-  for (const width of [320,375,396,768,900,1280,1440]) {
+  for (const width of [320,375,396,720,768,899,900,1024,1280,1440]) {
     const height = width < 500 ? 820 : 900;
     await page.setViewportSize({width,height});
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
-              view + " overflow at " + width);
+    await checkFit(page,view);
+    assert.ok(await credit.isVisible());
+    if (["cabinet","mini"].includes(view) && !url.search)
+      assert.equal(await page.locator('a[href="/login?settings"]:visible').count(),1);
     if ((view === "home" || (view === "login" && !url.search)) && process.env.IMPERIA_SHOTS && [396,1440].includes(width)) {
       await page.screenshot({path:path.join(process.env.IMPERIA_SHOTS,view+"-"+width+".png"),fullPage:true});
     }
   }
   await page.setViewportSize({width:396,height:820});
+  if (view === "login" && !url.search) {
+    await page.setViewportSize({width:740,height:320});
+    await checkFit(page,"short login");
+    assert.equal(await page.locator(".crest").isVisible(),false);
+    await page.setViewportSize({width:396,height:820});
+  }
   if (view === "home") {
+    await page.setViewportSize({width:740,height:320});
+    await page.locator(".grid-button").click();
+    assert.ok(await page.locator("#navigation").evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight));
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({width:396,height:820});
     assert.ok(await page.locator(".medallion img").evaluate(img => img.naturalWidth > 0));
     await page.locator(".grid-button").click();
     await page.locator("#navigation").waitFor();

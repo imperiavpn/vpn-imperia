@@ -2,11 +2,12 @@
 <html lang="ru"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="author" content="Muhammad Amadi (@MuhammadAmadi, type.92@mail.ru)">
 <title>Только чтение · VPN Imperia</title>
 <link rel="stylesheet" href="/admin/static/admin_dashboard.css">
 </head><body class="reader">
-<header><strong>VPN IMPERIA</strong><span>Администрирование</span></header>
-<main><div class="heading"><strong>Только чтение</strong><a href="/admin/logout">Выйти</a></div>
+<header><strong><svg width="29" height="29" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M2 6l5 6 5-8 5 8 5-6-3 11H5ZM6 20h12"/></svg>VPN Imperia</strong><span>Только чтение</span><a href="/admin/logout">Выйти</a></header>
+<main>
 <h1>Обзор сервиса</h1>
 <div id="stats"></div>
 <output role="status">Загрузка…</output>
@@ -75,4 +76,6 @@ async function overview() {
 overview().catch(e => {statusLine.textContent = e.message;});
 </script>
 </main>
+<footer class="signature">Разработка и поддержка: <span>@MuhammadAmadi · type.92@mail.ru</span></footer>
+
 </body></html>

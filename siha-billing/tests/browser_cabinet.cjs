@@ -247,6 +247,12 @@ function cabinetTest(url) {
     const size = mini ? 396 : 1440;
     await page.setViewportSize({width:size,height:mini ? 820 : 940});
     await shot("cabinet-"+size);
+    if (mini) {
+      await page.locator('.dock a[href="#slots"]').tap();
+      await page.locator('.dock a[href="#slots"][aria-current="location"]').waitFor();
+      await page.locator('.dock a[href="#overview"]').tap();
+      await page.locator('.dock a[href="#overview"][aria-current="location"]').waitFor();
+    }
     assert.equal(await page.locator("#counter").innerText(),"2 из 2");
     await click("#upgrade");
     await button("Рассчитать доплату");

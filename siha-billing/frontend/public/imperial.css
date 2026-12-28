@@ -23,6 +23,7 @@
 *, *::before, *::after { box-sizing: border-box }
 [hidden] { display: none !important }
 html { background: var(--graphite); color: var(--paper); font: 100%/1.55 var(--body) }
+main { overflow-wrap: anywhere }
 body,h1,h2,h3,p,dl,dd,ul,ol,fieldset { margin: 0 }
 button, input, select { font: inherit; color: inherit }
 a { color: inherit; text-decoration: none }

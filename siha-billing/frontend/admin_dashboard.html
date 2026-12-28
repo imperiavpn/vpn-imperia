@@ -1,5 +1,6 @@
 <!DOCTYPE html><html lang="ru"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="author" content="Muhammad Amadi (@MuhammadAmadi, type.92@mail.ru)">
 <title>VPN Imperia | Админ-панель</title>
 <link rel="stylesheet" href="/admin/static/admin_dashboard.css">
 </head>
@@ -8,7 +9,14 @@
 <main>
 <div class="intro"><h1>Управление</h1><div id="stats" aria-live="polite"></div></div>
 <div class="layout">
-<nav aria-label="Разделы">
+<div class="section-menu">
+<button id="sections-toggle" aria-label="Все разделы" aria-controls="sections" aria-expanded="false">
+  <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+    <rect x="2" y="2" width="6" height="6" rx="1.5"/><rect x="12" y="2" width="6" height="6" rx="1.5"/>
+    <rect x="2" y="12" width="6" height="6" rx="1.5"/><rect x="12" y="12" width="6" height="6" rx="1.5"/>
+  </svg>
+</button>
+<nav id="sections" aria-label="Разделы">
   <button id="tab-plans">Тарифы</button>
   <button id="tab-trial">Пробный доступ</button>
   <button id="tab-nodes">Ноды 3x-ui</button>
@@ -25,6 +33,7 @@
   <a href="/admin/access">Администраторы ↗</a>
   <button id="tab-files">Файлы</button>
 </nav>
+</div>
 <div class="views">
   <section id="view-trial" class="hidden" aria-labelledby="trial-title">
     <h2 id="trial-title">Пробный доступ</h2>
@@ -484,6 +493,8 @@
       <div class="pair"><button id="op-preview">Показать план</button><button class="primary" id="op-apply">Применить</button></div>
     </dialog>
 </main>
+<footer class="signature">Разработка и поддержка: <span>@MuhammadAmadi · type.92@mail.ru</span></footer>
+
 <script src="/admin/static/admin_inventory.js" defer></script>
 <script src="/admin/static/admin_nodes.js" defer></script>
 <script src="/admin/static/admin_studio.js" defer></script>

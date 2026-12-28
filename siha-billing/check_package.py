@@ -10,7 +10,7 @@ BASE = Path(__file__).resolve().parent
 BUNDLE = BASE.parent / ".imperia" / "vpn-imperia-local.zip"
 COMPONENTS = ("api", "bot", "core", "frontend", "panel", "stores", "workers")
 FIXED = {
-    "frontend/public/crown.svg", "frontend/public/seal.svg",
+    "frontend/public/humans.txt", "frontend/public/crown.svg", "frontend/public/seal.svg",
     "local.py", "requirements.txt", "scripts/__init__.py",
     "scripts/001_imperia.sql", "scripts/002_subscriptions.sql", "scripts/003_checkout.sql", "scripts/004_billing.sql", "scripts/005_devices.sql", "scripts/006_draws.sql", "scripts/007_admin_access.sql", "scripts/008_api.sql", "scripts/009_retire_billing.sql", "scripts/010_identity.sql", "scripts/011_admin.sql", "scripts/012_fleet.sql", "scripts/013_orchestration.sql",
     "scripts/migrate.py", "scripts/system_control.py", "core/email_rules.json",
@@ -38,6 +38,12 @@ def package_paths():
 
 
 def check_text(name, text):
+    # Only the literal, user-activated footer link is external. Never exempt asset URLs.
+    if Path(name).as_posix() in {"frontend/public/shell.html", "siha-billing/frontend/public/shell.html"}:
+        text = text.replace(
+            '<a class="credit" href="https://t.me/MuhammadAmadi" target="_blank" '
+            'rel="noopener noreferrer">Разработка: @MuhammadAmadi</a>', "", 1,
+        )
     if name.endswith(".html") and re.search(
             r"""(?i)\b(?:src|href|action)\s*=\s*["'](?:https?:)?//""", text):
         raise ValueError(f"{name}: remote HTML destination")

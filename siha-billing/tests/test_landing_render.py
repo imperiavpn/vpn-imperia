@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 
+import check_package
 from api import public, web
 from core import imperia
 from core.subscriptions import Tier
@@ -101,7 +102,8 @@ def test_defaults_and_demo_are_never_real_tariffs():
     assert "3 месяца · 2 устройства" in html and "90 дней доступа за 900 ₽" in html
     assert all(f'id="{key}"' in html for key in public.SECTIONS)
     assert all(name in html for name in ("Happ", "INCY", "v2rayTun"))
-    assert not any(token in html for token in ("vless://", "t.me/", "api.happ", "onclick="))
+    without_credit = html.replace('href="https://t.me/MuhammadAmadi"', "", 1)
+    assert not any(token in without_credit for token in ("vless://", "t.me/", "api.happ", "onclick="))
 
 
 def test_html_and_attribute_escaping(catalogue):
@@ -143,3 +145,29 @@ def test_partial_local_override_preserves_defaults(tmp_path, monkeypatch):
     data = landing_store.load()
     assert data["hero"]["title_line1"] == "Проверка"
     assert data["hero"]["title_line2"] and data["faq"]["items"]
+
+
+@pytest.mark.asyncio
+async def test_humans_is_public_text_only(pool):
+    async with browser() as client:
+        response = await client.get("/humans.txt")
+        assert response.status_code == 200 and not response.cookies
+        assert response.headers["content-type"].startswith("text/plain")
+        assert all(key in response.text for key in ("Muhammad Amadi", "@MuhammadAmadi", "type.92@mail.ru"))
+        head = await client.head("/humans.txt")
+        assert head.status_code == 200 and not head.content
+        assert head.headers["content-length"] == str(len(response.content))
+        assert (await client.post("/humans.txt")).status_code == 403
+        assert (await client.get("/assets/humans.txt")).status_code == 403
+        pool.acquire.assert_not_called()
+
+
+def test_package_only_exempts_one_exact_credit_link():
+    path = "frontend/public/shell.html"
+    shell = public.TEMPLATES["shell"].template
+    check_package.check_text(path, shell)
+    url = "https://t.me/MuhammadAmadi"
+    for invalid in [shell + shell, shell.replace(url, url + "?start=another"),
+                    shell + f'<img src="{url}">', shell.replace("noopener noreferrer", "opener")]:
+        with pytest.raises(ValueError, match="remote HTML destination"):
+            check_package.check_text(path, invalid)

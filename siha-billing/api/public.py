@@ -24,7 +24,9 @@ SECTIONS = {"benefits": "Преимущества", "pricing": "Тарифы", "
 LEGAL = {"terms": "Пользовательское соглашение", "privacy": "Политика конфиденциальности"}
 PAGES = {"": "Один VPN для всех ваших устройств", **SECTIONS, **LEGAL, "login": "Войти в кабинет",
          "cabinet": "Личный кабинет", "mini": "Личный кабинет"}
-PUBLIC_PATHS = {"/" + name for name in PAGES} | {"/assets/" + name for name in ASSETS}
+FILES = {"/assets/" + name: mime for name, mime in ASSETS.items()}
+FILES["/humans.txt"] = "text/plain"
+PUBLIC_PATHS = {"/" + name for name in PAGES} | FILES.keys()
 
 # Illustrations from the signed-off PDF. Non-numeric IDs cannot be sent as tariff IDs.
 EXAMPLES = (
@@ -255,9 +257,9 @@ async def public_page(request: Request):
 
 async def public_file(request: Request):
     name = request.url.path.rsplit("/", 1)[-1]
-    return FileResponse(ROOT / name, media_type=ASSETS[name], headers={"Cache-Control": "no-cache"})
+    return FileResponse(ROOT / name, media_type=FILES[request.url.path], headers={"Cache-Control": "no-cache"})
 
 
 for path in sorted(PUBLIC_PATHS):
-    handler = public_file if path.startswith("/assets/") else public_page
+    handler = public_file if path in FILES else public_page
     router.add_api_route(path, handler, methods=["GET", "HEAD"], include_in_schema=False)

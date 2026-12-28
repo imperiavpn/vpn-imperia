@@ -325,8 +325,42 @@ function switchTab(name) {
   drawFiles.hidden = true;
   actions[name]();
 }
-for (const tab of document.querySelectorAll('nav button')) {
-  tab.onclick = () => switchTab(tab.id.slice(4));
+const sectionToggle = document.getElementById('sections-toggle');
+const sectionMenu = sectionToggle.parentElement;
+const narrowMenu = matchMedia('(max-width:899px)');
+function expandSections(open) {
+  sectionToggle.setAttribute('aria-expanded', String(open));
+  sectionMenu.classList.toggle('open', open);
+  const selected = sectionMenu.querySelector('[aria-pressed=true]');
+  const nav = document.getElementById('sections');
+  if (open) {
+    nav.scrollTop = 0;
+    sectionToggle.scrollIntoView({block:'start'});
+  } else if (selected) {
+    selected.scrollIntoView({block:'nearest',inline:'center'});
+  }
+}
+sectionToggle.onclick = () => expandSections(!sectionMenu.classList.contains('open'));
+sectionMenu.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && sectionMenu.classList.contains('open')) {
+    expandSections(false);
+    sectionToggle.focus();
+  }
+});
+narrowMenu.addEventListener('change', () => {
+  sectionMenu.classList.remove('open');
+  sectionToggle.setAttribute('aria-expanded', 'false');
+});
+for (const tab of sectionMenu.querySelectorAll('button[id^="tab-"]')) {
+  tab.setAttribute('aria-controls', 'view-' + tab.id.slice(4));
+  tab.onclick = () => {
+    switchTab(tab.id.slice(4));
+    if (narrowMenu.matches) expandSections(false);
+    else {
+      const views = document.querySelector('.views');
+      if (views.getBoundingClientRect().top < 0) views.scrollIntoView({block:'start'});
+    }
+  };
 }
 loadStats();
 switchTab('plans');

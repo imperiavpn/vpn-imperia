@@ -83,7 +83,8 @@ fieldset .heading h3,fieldset h3:first-child { margin:0 }
   .intro { grid-template-columns:1fr 56%; align-items:center; margin-bottom:36px }
   #stats span { grid-template-columns:auto 1fr; align-items:center; gap:13px; padding:18px }
   .layout { grid-template-columns:224px minmax(0,1fr); gap:44px }
-  .layout nav { position:sticky; top:14px; align-self:start; display:grid; gap:4px; padding:6px }
+  .section-menu { position:sticky; top:14px; align-self:start }
+  .layout nav { display:grid; grid-template-columns:minmax(0,1fr); gap:4px; padding:6px }
   .layout nav :is(button,a) { background:none; border-color:transparent }
   .layout nav [aria-pressed=true] { background:#332c22; border-color:#655337 }
 }
@@ -127,8 +128,23 @@ fieldset .heading h3,fieldset h3:first-child { margin:0 }
 #node-filter,.node-grid>*,#node>fieldset>* { min-width:0 }
 #node-exits .picker { margin-top:12px }
 
-.layout nav {max-height:calc(100svh - 28px)}
+.layout nav {max-height:calc(100svh - 28px);min-width:0}
+#sections-toggle {display:none}
+@media(max-width:899px) {
+  .section-menu {display:grid;grid-template-columns:44px minmax(0,1fr);gap:8px;align-items:start}
+  #sections-toggle {display:grid;place-items:center;padding:0;margin-top:3px}
+  #sections-toggle[aria-expanded=true] {border-color:#a28250;background:#332c22}
+  .section-menu.open {grid-template-columns:1fr}
+  .open #sections-toggle {width:fit-content;padding:0 12px;display:flex;align-items:center;gap:10px}
+  .open #sections-toggle::after {content:"Свернуть"}
+  .open #sections {display:grid;align-items:stretch;grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr));max-height:60dvh}
+  .open #sections :is(a,button) {white-space:normal;display:flex;align-items:center}
+  #sections :focus-visible {outline-offset:-3px}
+}
 .layout nav :is(a,button) {padding:10px 12px}
+@media(min-width:900px) {
+  #sections :is(a,button) {white-space:normal}
+}
 #copy-form,#template-form,#input-form,#view-tokens form,#domain-form {max-width:none}
 #view-tokens h3,#template-list,#copy-title,#inputs-info {margin-bottom:14px}
 #view-tokens,#view-inputs,#view-templates,#view-content {overflow-wrap:anywhere}
@@ -154,3 +170,14 @@ fieldset .heading h3,fieldset h3:first-child { margin:0 }
   .copy-layout {grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}
   .copy-layout aside {position:sticky;top:24px}
 }
+
+@media(max-width:899px){
+  #template-form textarea,.node-grid textarea {font-size:1rem}
+  header a, .heading a {display:inline-flex;align-items:center;min-height:44px}
+}
+body {display:flex;flex-direction:column;min-height:100svh}
+header,main {margin-block:0}
+main {flex:1}
+.signature {width:min(1130px,90%);margin:0 auto;border-top:1px solid var(--line);padding:18px 0 max(22px,env(safe-area-inset-bottom));
+  color:#979da6;font-size:.8rem;line-height:1.75;text-align:center;text-wrap:balance;overflow-wrap:anywhere}
+.signature span {color:#b4afa4}

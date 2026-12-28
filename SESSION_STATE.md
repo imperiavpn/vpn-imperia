@@ -2,6 +2,8 @@
 
 ## Ключевые решения
 
+- 2026-12-28. 8.5 утверждён. Авторство 8.6 по решению владельца — Muhammad Amadi (@MuhammadAmadi, type.92@mail.ru). В футере сайта ссылка на Telegram, в подвале админки контакты, в HTML meta author и в корне сайта /humans.txt. Подписи обозначают автора, их можно скопировать. Не включать публичный доступ до следующей команды.
+
 - 2026-12-28. Дополнение 8.5. Exit ↔ бек по IPIP. Сохранить мосты РФ через Origin, CDN не использовать. Выделить разделы шаблонов, Inbounds, токенов с выбором флага и CMS сайта и бота. Изменения и секреты доступны только полному администратору.
 
 - 2026-12-28. Требование владельца к парку 40+ серверов — сохранять механизмы f2f932e при адаптации без старых хардкодов. Различать связи Origin → Exit и независимый дополнительный выход Exit → бек. У роли просмотра нет действий и доступа к конфиденциальным параметрам.
@@ -33,6 +35,11 @@
 - Контекст хранится в этом файле. Перед сжатием сохраняется один последний снимок рабочих записей и Git. Переписка, содержимое файлов, секреты и сетевые проверки в снимок не входят.
 
 ## Текущие задачи
+
+- 2026-12-28. **Этап 8.6 утверждён для отправки в main.** Этап 8.5 зафиксирован и отправлен в main `e7ccb6d6b94fa9d8accc601fddd7ff25f48adbf2`, локальный и удалённый SHA совпали, дерево было чистым. Ниже исторические записи.
+- Сайт и авторизация адаптированы к малой высоте, в кабинете и Mini App обновлены навигация и переключение нескольких подписок. В полной админке добавлено раскрытие всех разделов на телефоне. Оформление роли просмотра и входа, ошибки сети, подписи и статический GET/HEAD /humans.txt проверены на стенде. Ссылка в публичном футере открывается только по нажатию. Демонстрация с синтетическими данными обновлена в `.local-tests/imperial-premium/admin-full.html` и `admin-reader.html`, снимки в `.imperia/` вне Git.
+- Windows 856 прошли, 3 POSIX пропущены. PostgreSQL 17 test прошёл и остановлен. Linux 859 прошли. На каждой ОС Ruff 0.9.7 и UP038, 172 файла сборки. Chromium по 30 сценариев и 947 перехваченных запросов без внешнего трафика. Ширины от 320 до 1440 px, проверены тач-эмуляция Mini App, обе роли, клавиатура и альбомные экраны. Живой клиент Telegram и реальные 3x-ui не использовались.
+- После проверки отдельным шагом подготовить защищённый вход владельца на test.klac.website. Запуск админки на loopback, HTTPS-прокси только нужных маршрутов, явная аутентификация без доверия входным заголовкам клиента, проверка ограничений и сессий обеих ролей. В api/admin/auth.py есть ветка с почтовым кодом, но /admin/verify-code не открыт в api/admin_app.py и доставка не подключена. Не считать второй фактор работающим. Затем ограничить доверенный транспорт новой тестовой нодой для самостоятельного добавления владельцем. Реальные 3x-ui, агент, получение JSON и выдачу по HWID проверить отдельно. Текущая выдача LocalNodes остаётся имитацией.
 
 - 2026-12-28. **Этап 8.5 утверждён владельцем** для фиксации в main поверх `864ed8e`. Завершена дополнительная сверка управляемых разделов с локальным `f2f932e`. К живому SihaVPN и его панели не обращались. [Матрица](VPN_IMPERIA_SERVERS.md), [API](VPN_IMPERIA_API.md), [интерфейс](siha-billing/frontend/static/admin_studio.js). Записи о прежних результатах 8.5 ниже исторические.
 - Мост РФ Origin → Vision Exit → бек IPIP. Синхронизация xHTTP сохраняет пути выходов и наследует клиентскую часть шаблона на /sub. CDN отключён. Отдельные вкладки шаблонов, Inbounds, токенов нод и контента. Правила fingerprint по ОС/клиенту с весами, флаги и [flag-tag], пакетное чтение панелей, общие и индивидуальные адреса, настройки транспортов и пулов. Исправлена обработка фильтра при обновлении Inbounds. Для Lifeline по умолчанию выключено обслуживание истёкших подписок, только тестовая модель ограниченного входа для ранее привязанного HWID. Ночные задачи не запускались.
@@ -124,6 +131,8 @@
 
 ## Beget
 
+- 2026-12-28. Обновлена закрытая тестовая сборка `imperia-stage86.zip`, SHA-256 `8ac1e25d9dac29090f995bd6559c26d14491f9f47883195cbb154dfcf80d9720`. Прогон Linux в изолированной сети, журнал verification-stage86.log. PostgreSQL 18 и Redis прошли, /health/ready 200 внутри ASGI, тестовые реестры и 5 баз Redis пусты после проверок. Миграций после 013 не было. Nginx и службы не менялись. Публично остаётся заглушка, сайт, /humans.txt и админка ещё не опубликованы. Боты и платежи не запускались.
+
 - 2026-12-28. Обновлена только закрытая тестовая сборка, архив imperia-stage85-studio.zip, SHA-256 `cea33e46917e6de59df8fc7d2831a4cef25c95bb66faf403053193b4f33dd1a7`. Схема 013 без новых миграций. Linux verification-studio.log, Ruff 0.9.7, UP038, PostgreSQL 18, Redis и внутренний /health/ready 200 прошли, 5 БД Redis пусты до и после. Публичный Nginx и службы не менялись. Внешние подключения к нодам, реальные туннели и выдача токенов вне тестовых транзакций не выполнялись.
 
 - 2026-12-28. Только новый тестовый Beget. Миграции по 013, проверены повторный проход, PostgreSQL, Redis (5 пустых БД до и после), ASGI ready 200 и интеграции с имитаторами. Исходники агента в тестовом архиве доступны для проверки синтаксиса и подписи. Установки на хосте, вызовов реальных нод, изменения Nginx и запуска публичных приложений не было.
@@ -166,113 +175,44 @@
 
 ## Последний снимок
 
-2026-12-28T07:05:35+00:00 · `checkpoint` · HEAD `864ed8e`
+2026-12-28T07:18:03+00:00 · `checkpoint` · HEAD `e7ccb6d`
 
 ### Git на момент чтения
 
     ## main...origin/main
      M README.md
      M SESSION_STATE.md
-     M VPN_IMPERIA_API.md
      M VPN_IMPERIA_AUDIT.md
-     M VPN_IMPERIA_PRODUCT.md
-     M siha-billing/api/admin/_common.py
-     M siha-billing/api/admin/billing.py
-     M siha-billing/api/admin/dashboard.py
-     M siha-billing/api/admin_app.py
      M siha-billing/api/public.py
-     M siha-billing/api/web.py
-     M siha-billing/bot/bot.py
-     M siha-billing/bot/support_bot.py
      M siha-billing/check_package.py
-     M siha-billing/core/cabinet.py
-     M siha-billing/frontend/README.md
+     M siha-billing/frontend/admin_access.html
      M siha-billing/frontend/admin_dashboard.html
      M siha-billing/frontend/admin_login.html
      M siha-billing/frontend/admin_mini.html
+     M siha-billing/frontend/admin_no_password.html
      M siha-billing/frontend/admin_reader.html
+     M siha-billing/frontend/admin_verify_code.html
+     M siha-billing/frontend/draw_profile.html
+     M siha-billing/frontend/public/cabinet.css
      M siha-billing/frontend/public/cabinet.js
-     M siha-billing/frontend/public/hero.html
+     M siha-billing/frontend/public/imperial.css
+     M siha-billing/frontend/public/login.css
+     M siha-billing/frontend/public/public.css
+     M siha-billing/frontend/public/shell.html
      M siha-billing/frontend/static/admin_access.css
      M siha-billing/frontend/static/admin_dashboard.css
      M siha-billing/frontend/static/admin_dashboard.js
-     M siha-billing/landing.json.example
-     M siha-billing/local.py
-     M siha-billing/panel/imperia_local.py
-     M siha-billing/panel/subscription_json.py
-     M siha-billing/scripts/migrate.py
-     M siha-billing/stores/cabinet.py
-     M siha-billing/stores/config_files.py
-     M siha-billing/stores/landing_store.py
-     M siha-billing/stores/subscription_devices.py
-     M siha-billing/stores/subscriptions.py
      M siha-billing/tests/browser_cabinet.cjs
      M siha-billing/tests/browser_offline.cjs
-     M siha-billing/tests/browser_pages.py
-     M siha-billing/tests/check_customer_api.py
-     M siha-billing/tests/check_node_deploy.py
-     M siha-billing/tests/check_storage.py
-     M siha-billing/tests/test_customer_api.py
-     M siha-billing/tests/test_imperia_admin_access.py
-     M siha-billing/tests/test_imperia_devices.py
-     M siha-billing/tests/test_imperia_draws.py
-     M siha-billing/tests/test_imperia_local.py
-     M siha-billing/tests/test_subscription_checkout.py
-     M siha-billing/tests/test_subscriptions.py
-    ?? VPN_IMPERIA_SERVERS.md
-    ?? node-agent/.gitattributes
-    ?? node-agent/deploy/apply-templates.sh
-    ?? node-agent/deploy/bind-nginx-ip.sh
-    ?? node-agent/deploy/enable-exit-relay.sh
-    ?? node-agent/deploy/install-backend-key.sh
-    ?? node-agent/deploy/lib/ssh-harden.sh
-    ?? node-agent/deploy/lib/xui-db.sh
-    ?? node-agent/deploy/migrate-unix-sockets.sh
-    ?? node-agent/deploy/net-stabilize.sh
-    ?? node-agent/deploy/node-agent.sh
-    ?? node-agent/deploy/release.py
-    ?? node-agent/deploy/set-egress-ip.sh
-    ?? node-agent/deploy/setup-egress.sh
-    ?? node-agent/deploy/update-agent.sh
-    ?? siha-billing/api/admin/content.py
-    ?? siha-billing/api/admin/inventory.py
-    ?? siha-billing/api/admin/node_install.py
-    ?? siha-billing/api/admin/orchestration.py
-    ?? siha-billing/core/node_profile.py
-    ?? siha-billing/core/node_selection.py
-    ?? siha-billing/core/node_ssh.py
-    ?? siha-billing/frontend/static/admin_inventory.js
-    ?? siha-billing/frontend/static/admin_nodes.js
-    ?? siha-billing/frontend/static/admin_studio.js
-    ?? siha-billing/panel/node_control.py
-    ?? siha-billing/panel/pool_json.py
-    ?? siha-billing/scripts/011_admin.sql
-    ?? siha-billing/scripts/012_fleet.sql
-    ?? siha-billing/scripts/013_orchestration.sql
-    ?? siha-billing/stores/agent_updates.py
-    ?? siha-billing/stores/conn_templates.py
-    ?? siha-billing/stores/edge_proxy.py
-    ?? siha-billing/stores/egress_key.py
-    ?? siha-billing/stores/fleet.py
-    ?? siha-billing/stores/node_enroll.py
-    ?? siha-billing/stores/node_markers.py
-    ?? siha-billing/stores/node_orchestrator.py
-    ?? siha-billing/stores/node_runtime.py
-    ?? siha-billing/stores/pool_overrides.py
-    ?? siha-billing/tests/check_fleet.py
-    ?? siha-billing/tests/check_orchestration.py
-    ?? siha-billing/tests/test_admin_inventory.py
-    ?? siha-billing/tests/test_admin_studio.py
-    ?? siha-billing/tests/test_fleet.py
-    ?? siha-billing/tests/test_nightly_node_restart.py
-    ?? siha-billing/tests/test_node_orchestrator.py
-    ?? siha-billing/tests/test_node_runtime.py
-    ?? siha-billing/tests/test_node_ssh.py
+     M siha-billing/tests/test_landing_render.py
+    ?? siha-billing/frontend/public/humans.txt
 
 <details>
 <summary>Решения, задачи и Beget на момент снимка</summary>
 
 ### Ключевые решения
+
+- 2026-12-28. 8.5 утверждён. Авторство 8.6 по решению владельца — Muhammad Amadi (@MuhammadAmadi, type.92@mail.ru). В футере сайта ссылка на Telegram, в подвале админки контакты, в HTML meta author и в корне сайта /humans.txt. Подписи обозначают автора, их можно скопировать. Не включать публичный доступ до следующей команды.
 
 - 2026-12-28. Дополнение 8.5. Exit ↔ бек по IPIP. Сохранить мосты РФ через Origin, CDN не использовать. Выделить разделы шаблонов, Inbounds, токенов с выбором флага и CMS сайта и бота. Изменения и секреты доступны только полному администратору.
 
@@ -305,6 +245,11 @@
 - Контекст хранится в этом файле. Перед сжатием сохраняется один последний снимок рабочих записей и Git. Переписка, содержимое файлов, секреты и сетевые проверки в снимок не входят.
 
 ### Текущие задачи
+
+- 2026-12-28. **Этап 8.6 утверждён для отправки в main.** Этап 8.5 зафиксирован и отправлен в main `e7ccb6d6b94fa9d8accc601fddd7ff25f48adbf2`, локальный и удалённый SHA совпали, дерево было чистым. Ниже исторические записи.
+- Сайт и авторизация адаптированы к малой высоте, в кабинете и Mini App обновлены навигация и переключение нескольких подписок. В полной админке добавлено раскрытие всех разделов на телефоне. Оформление роли просмотра и входа, ошибки сети, подписи и статический GET/HEAD /humans.txt проверены на стенде. Ссылка в публичном футере открывается только по нажатию. Демонстрация с синтетическими данными обновлена в `.local-tests/imperial-premium/admin-full.html` и `admin-reader.html`, снимки в `.imperia/` вне Git.
+- Windows 856 прошли, 3 POSIX пропущены. PostgreSQL 17 test прошёл и остановлен. Linux 859 прошли. На каждой ОС Ruff 0.9.7 и UP038, 172 файла сборки. Chromium по 30 сценариев и 947 перехваченных запросов без внешнего трафика. Ширины от 320 до 1440 px, проверены тач-эмуляция Mini App, обе роли, клавиатура и альбомные экраны. Живой клиент Telegram и реальные 3x-ui не использовались.
+- После проверки отдельным шагом подготовить защищённый вход владельца на test.klac.website. Запуск админки на loopback, HTTPS-прокси только нужных маршрутов, явная аутентификация без доверия входным заголовкам клиента, проверка ограничений и сессий обеих ролей. В api/admin/auth.py есть ветка с почтовым кодом, но /admin/verify-code не открыт в api/admin_app.py и доставка не подключена. Не считать второй фактор работающим. Затем ограничить доверенный транспорт новой тестовой нодой для самостоятельного добавления владельцем. Реальные 3x-ui, агент, получение JSON и выдачу по HWID проверить отдельно. Текущая выдача LocalNodes остаётся имитацией.
 
 - 2026-12-28. **Этап 8.5 утверждён владельцем** для фиксации в main поверх `864ed8e`. Завершена дополнительная сверка управляемых разделов с локальным `f2f932e`. К живому SihaVPN и его панели не обращались. [Матрица](VPN_IMPERIA_SERVERS.md), [API](VPN_IMPERIA_API.md), [интерфейс](siha-billing/frontend/static/admin_studio.js). Записи о прежних результатах 8.5 ниже исторические.
 - Мост РФ Origin → Vision Exit → бек IPIP. Синхронизация xHTTP сохраняет пути выходов и наследует клиентскую часть шаблона на /sub. CDN отключён. Отдельные вкладки шаблонов, Inbounds, токенов нод и контента. Правила fingerprint по ОС/клиенту с весами, флаги и [flag-tag], пакетное чтение панелей, общие и индивидуальные адреса, настройки транспортов и пулов. Исправлена обработка фильтра при обновлении Inbounds. Для Lifeline по умолчанию выключено обслуживание истёкших подписок, только тестовая модель ограниченного входа для ранее привязанного HWID. Ночные задачи не запускались.
@@ -395,6 +340,8 @@
 - На Windows PostgreSQL 17.5 в `D:\BD\PostgreSQL\17\bin`. Оба кластера local и test в .imperia/ на 55432 и 55433 остановлены. Повторный запуск миграций и права проверены. В test выполнен tests/check_storage.py --postgres-only. Не повторять init. Локальный Redis на Windows не установлен.
 
 ### Beget
+
+- 2026-12-28. Обновлена закрытая тестовая сборка `imperia-stage86.zip`, SHA-256 `8ac1e25d9dac29090f995bd6559c26d14491f9f47883195cbb154dfcf80d9720`. Прогон Linux в изолированной сети, журнал verification-stage86.log. PostgreSQL 18 и Redis прошли, /health/ready 200 внутри ASGI, тестовые реестры и 5 баз Redis пусты после проверок. Миграций после 013 не было. Nginx и службы не менялись. Публично остаётся заглушка, сайт, /humans.txt и админка ещё не опубликованы. Боты и платежи не запускались.
 
 - 2026-12-28. Обновлена только закрытая тестовая сборка, архив imperia-stage85-studio.zip, SHA-256 `cea33e46917e6de59df8fc7d2831a4cef25c95bb66faf403053193b4f33dd1a7`. Схема 013 без новых миграций. Linux verification-studio.log, Ruff 0.9.7, UP038, PostgreSQL 18, Redis и внутренний /health/ready 200 прошли, 5 БД Redis пусты до и после. Публичный Nginx и службы не менялись. Внешние подключения к нодам, реальные туннели и выдача токенов вне тестовых транзакций не выполнялись.
 

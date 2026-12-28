@@ -2,6 +2,15 @@
 
 (() => {
   const el = id => document.getElementById(id);
+  function highlightSection() {
+    const target = location.hash === "#slots" ? "#slots" : "#overview";
+    for (const link of document.querySelectorAll(':is(.dock,#navigation) a[href^="#"]')) {
+      if (link.hash === target) link.setAttribute("aria-current", "location");
+      else link.removeAttribute("aria-current");
+    }
+  }
+  window.addEventListener("hashchange", highlightSection);
+  highlightSection();
   const sheet = el("sheet"), body = el("body");
   const mini = document.documentElement.dataset.view === "mini";
   const query = new URLSearchParams(location.search);

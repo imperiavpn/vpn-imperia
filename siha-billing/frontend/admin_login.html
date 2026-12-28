@@ -1,23 +1,40 @@
 <!DOCTYPE html><html lang="ru"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="author" content="Muhammad Amadi (@MuhammadAmadi, type.92@mail.ru)">
 <title>VPN Imperia | Вход в админку</title>
 <link rel="stylesheet" href="/admin/static/admin_access.css">
 </head><body><main>
 <header><strong>VPN IMPERIA</strong><span>Администрирование</span></header>
 <h1>Вход в админку</h1>
-<form onsubmit="event.preventDefault();doLogin()">
+<form method="post">
   <label>Пароль администратора<input id="pass" type="password" autocomplete="current-password" required autofocus></label>
   <button class="primary">Войти</button>
   <output id="err" role="status"></output>
 </form>
 </main>
+<footer class="signature">Разработка и поддержка: <span>@MuhammadAmadi · type.92@mail.ru</span></footer>
+
 <script>
-async function doLogin(){
-  const err=document.getElementById('err'); err.classList.add('hidden');
-  const r=await fetch('/admin/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:document.getElementById('pass').value})});
-  const j=await r.json();
-  if(j.status==='ok'){location.href='/admin';}
-  else if(j.status==='2fa_required'){location.href='/admin/verify-code';}
-  else {err.innerText=j.msg||'Ошибка'; err.classList.remove('hidden');}
-}
+const form = document.querySelector('form');
+const err = document.getElementById('err');
+const submit = form.querySelector('button');
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (submit.disabled) return;
+  submit.disabled = true;
+  err.textContent = 'Проверяем доступ…';
+  try {
+    const response = await fetch('/admin/login', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({password:document.getElementById('pass').value})});
+    const result = await response.json();
+    if (response.ok && result.status === 'ok') return location.replace('/admin');
+    if (response.ok && result.status === '2fa_required') return location.replace('/admin/verify-code');
+    err.textContent = result.msg || 'Вход недоступен. Повторите попытку.';
+  } catch {
+    err.textContent = 'Нет ответа от сервера. Попробуйте ещё раз.';
+  } finally {
+    submit.disabled = false;
+  }
+});
 </script></body></html>

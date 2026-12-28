@@ -14,7 +14,7 @@
   border-radius: var(--radius); background: var(--surface); box-shadow: 0 24px 60px #0009;
   border: 1px solid var(--stroke);
 }
-.bar nav.open { display: grid }
+.bar nav.open { display: grid; max-height: calc(100dvh - 90px); overflow-y: auto; overscroll-behavior: contain }
 .bar nav a,.foot nav a { display: flex; align-items: center; min-height: 44px }
 .bar nav a { font-size: .957rem }
 .bar nav .button { margin-top: 12px; --tap: 44px; color: var(--gold) }
@@ -56,7 +56,7 @@ html:not([data-view=home]) main { min-height: 72svh }
 .guide { display: grid; align-items: start; gap: 32px }
 .guide ol { counter-reset: step }
 .guide li { counter-increment: step }
-.guide li::before { content: counter(step, decimal-leading-zero); font: 1.5rem/1 var(--display) }
+.guide li::before { white-space: nowrap; width: auto; content: counter(step, decimal-leading-zero); font: 1.5rem/1 var(--display) }
 .guide aside { padding: clamp(20px,4vw,32px) }
 .guide .overline, #review .overline { display: block; margin-bottom: 12px }
 .guide aside h3 { margin-bottom: 8px }
@@ -119,7 +119,10 @@ dialog .text-link { margin-top: 10px; width: 100% }
 #copy-status { display: block; color: var(--success); margin-top: 8px; font-size: .9rem }
 #share-url { border: 1px solid var(--stroke); width: 100%; border-radius: 8px; padding: 10px }
 footer { border-top: 1px solid var(--stroke) }
-.foot { padding: 32px 0; gap: 20px; flex-wrap: wrap; justify-content: space-between }
+.byline { padding-bottom: max(14px,env(safe-area-inset-bottom)) }
+.credit { display: inline-flex; align-items: center; min-height: 44px; color: #979da6; font-size: .8rem }
+.credit:hover,.credit:focus-visible { color: var(--gold); text-decoration: underline; text-underline-offset: .25em }
+.foot { padding: 24px 0 0; gap: 10px 20px; flex-wrap: wrap; justify-content: space-between }
 .foot nav { width: 100%; order: 1; font-size: .9rem; color: var(--muted) }
 .up { justify-content: center; transform: rotate(-90deg) }
 :is(#privacy,#terms) .wrap { max-width: 780px }
@@ -134,7 +137,6 @@ footer { border-top: 1px solid var(--stroke) }
   .benefits h3 { margin-bottom: 12px; font-size: 1.26rem }
   .calculator,.guide { grid-template-columns: 1.2fr 1fr; gap: 6vw }
   .guide ol { padding-top: 18px }
-  .foot nav { width: auto; display: flex; gap: 24px; order: 0 }
   .options { grid-template-columns: repeat(auto-fit,minmax(min(142px,100%),1fr)) }
 }
 @media (min-width: 900px) {
@@ -146,6 +148,7 @@ footer { border-top: 1px solid var(--stroke) }
   .bar nav [aria-current] { color: var(--gold) }
   .bar nav .button { width: auto; margin: 0; border-radius: 13px; font-size: .9rem; padding: 10px 16px }
   .bar .arrow { width: 18px }
+  .foot nav { width: auto; display: flex; gap: 24px; order: 0 }
   .hero-grid { display: grid; grid-template-columns: 56% 44%; min-height: clamp(600px,78vh,790px); padding: 64px 0 }
   .intro { max-width: 100%; text-align: left; grid-area: 1 / 1 }
   .intro h1 { font-size: clamp(3rem,5.25vw,4.45rem); line-height: 1.07; letter-spacing: -.035em }
