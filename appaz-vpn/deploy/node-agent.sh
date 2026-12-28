@@ -860,7 +860,24 @@ NGXPP
       audit set-panel-proxy "$RAW" nginx-fail; exit 1
     fi ;;
 
+  edge-route)
+    dest="${ARGS[0]:-}"
+    is_ipv4 "$dest" || { emit false edge-route "IPv4 required"; exit 2; }
+    uid=$(id -u www-data) || exit 1
+    route=$(ip -j -4 route get "$dest" uid "$uid" ipproto tcp dport 443) || exit 1
+    dev=$(jq -er '.[0].dev' <<<"$route") || exit 1
+    src=$(jq -er '.[0].prefsrc' <<<"$route") || exit 1
+    if ! jq -e '.[0] | (.table // "main") as $t | ($t=="main" or $t==254)' <<<"$route" >/dev/null ||
+        ! [[ "$dev" =~ ^[a-zA-Z0-9._-]+$ ]] || ! is_ipv4 "$src" ||
+        ! ip -j -d link show dev "$dev" | jq -e '.[0].link_type=="ether" and (.[0].linkinfo.info_kind // "" | IN("ipip","wireguard","tun","veth","gre")|not)' >/dev/null; then
+        emit false edge-route "Маршрут через туннель или вне main"; exit 1
+    fi
+    emit true edge-route "main" "\"source\":\"$src\",\"dev\":\"$dev\""
+    exit 0 ;;
   set-edge-site)
+    set +x
+    RAW="[redacted]"
+    umask 077
     # set-edge-site <base64(JSON {domain, conf, cert, key, dry_run, remove})> — раскатка
     # edge-домена (эпик разделения доменов/IP): ОТДЕЛЬНЫЙ nginx server-блок
     # /etc/nginx/conf.d/edge-<domain>.conf (server_name <domain> → матчится по SNI ПЕРЕД
@@ -869,7 +886,12 @@ NGXPP
     # Мульти-IP нода: `listen 443` конфа переписывается на `listen <HTTP-IP>:443`
     # (edge_rewrite_listen, иначе SNI уходит на маскировку — см. коммент выше).
     # ENV для тестов: APPAZ_EDGE_CONF_DIR, APPAZ_EDGE_CERT_DIR, APPAZ_EDGE_LISTEN_IPS.
-    b64=""; for a in "${ARGS[@]+"${ARGS[@]}"}"; do [ -z "$b64" ] && b64="$a"; done
+    b64=""
+    if [[ "${ARGS[0]:-}" == --stdin ]]; then
+        IFS= read -r b64 || exit 2
+    elif [[ -z "${SSH_ORIGINAL_COMMAND:-}" ]]; then
+        b64="${ARGS[0]:-}"  # offline tests
+    fi
     [ -n "$b64" ] || { emit false set-edge-site "нет аргумента (base64 JSON)"; audit set-edge-site "$RAW" no-arg; exit 2; }
     command -v jq >/dev/null 2>&1 || { emit false set-edge-site "jq не установлен"; audit set-edge-site "$RAW" no-jq; exit 3; }
     spec=$(printf '%s' "$b64" | base64 -d 2>/dev/null) \
@@ -877,7 +899,7 @@ NGXPP
     printf '%s' "$spec" | jq -e . >/dev/null 2>&1 \
       || { emit false set-edge-site "спека не JSON"; audit set-edge-site "$RAW" bad-json; exit 2; }
     domain=$(jq -r '.domain // ""' <<<"$spec")
-    { [[ "$domain" =~ ^[a-z0-9.-]{3,253}$ ]] && [[ "$domain" == *.* ]]; } \
+    { [[ "$domain" =~ ^[a-z0-9.-]{3,253}$ ]] && [[ "$domain" == *.* && "$domain" != *..* && "$domain" != .* ]]; } \
       || { emit false set-edge-site "domain — хост (a-z0-9.-, с точкой)"; audit set-edge-site "$RAW" bad-domain; exit 2; }
     dry=$(jq -r 'if .dry_run==false then "0" else "1" end' <<<"$spec")
     remove=$(jq -r 'if .remove==true then "1" else "0" end' <<<"$spec")
@@ -927,23 +949,22 @@ NGXPP
       audit set-edge-site "$RAW" dry; exit 0
     fi
     acquire_lock
-    mkdir -p "$CDIR" 2>/dev/null || true; chmod 700 "$CDIR" 2>/dev/null || true
-    { [ -f "$CDIR/cert.crt" ] && cp -a "$CDIR/cert.crt" "$CDIR/cert.crt.bak.$(date +%s)" 2>/dev/null; } || true
-    { [ -f "$CDIR/private.key" ] && cp -a "$CDIR/private.key" "$CDIR/private.key.bak.$(date +%s)" 2>/dev/null; } || true
-    printf '%s' "$cert" > "$CDIR/cert.crt"; chmod 600 "$CDIR/cert.crt" 2>/dev/null || true
-    printf '%s' "$key" > "$CDIR/private.key"; chmod 600 "$CDIR/private.key" 2>/dev/null || true
-    { [ -f "$CONF" ] && cp -a "$CONF" "$CONF.bak.$(date +%s)" 2>/dev/null; } || true
-    printf '%s\n' "$conf" > "$CONF"
-    if nginx -t >/dev/null 2>&1; then
-      systemctl reload nginx >/dev/null 2>&1 || true
-      emit true set-edge-site "edge-домен $domain раскатан (server-блок + серт); nginx reload" "\"changed\":true,\"dry_run\":false"
+    mkdir -p "$CDIR" || exit 1
+    chmod 700 "$CDIR" || exit 1
+    printf '%s\n' "$cert" > "$CDIR/cert.crt" || exit 1
+    printf '%s\n' "$key" > "$CDIR/private.key" || exit 1
+    chmod 600 "$CDIR/private.key" || exit 1
+    printf '%s\n' "$conf" > "$CONF" || exit 1
+    if nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1; then
+      emit true set-edge-site "edge-домен $domain раскатан; nginx reload" "\"changed\":true,\"dry_run\":false"
       audit set-edge-site "$RAW" ok; exit 0
-    else
-      cb=$(ls -1t "$CONF".bak.* 2>/dev/null | head -1); { [ -n "$cb" ] && cp -a "$cb" "$CONF"; } || rm -f "$CONF"
-      emit false set-edge-site "nginx -t провал после $domain — откат конфига"
-      audit set-edge-site "$RAW" nginx-fail; exit 1
-    fi ;;
-
+    fi
+    restore_edge(){ if [[ -n "$2" ]]; then printf '%s\n' "$2" >"$1"; else rm -f -- "$1"; fi; }
+    restore_edge "$CONF" "$have_conf"
+    restore_edge "$CDIR/cert.crt" "$have_cert"
+    restore_edge "$CDIR/private.key" "$have_key"
+    emit false set-edge-site "nginx -t/reload: откат $domain"
+    audit set-edge-site "$RAW" nginx-fail; exit 1 ;;
   update-agent)
     # update-agent <base_url> — самообновление deploy/ (node-agent.sh + lib) с мастера
     # штатным update-agent.sh. Позволяет бэкенду обновить агента на ВСЕХ нодах ОДНОЙ

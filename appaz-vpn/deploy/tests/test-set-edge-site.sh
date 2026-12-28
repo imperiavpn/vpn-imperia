@@ -42,7 +42,7 @@ export PATH="$BIN:$PATH" FAKE_STATE="$STATE"
 export SCRIPT_DIR="$HERE/.." AGENT_LOG="$STATE/agent.log" AGENT_LOCK="$STATE/agent.lock"
 CONF_DIR="$STATE/conf.d"; CERT_DIR="$STATE/ssl-edge"; mkdir -p "$CONF_DIR" "$CERT_DIR"
 export APPAZ_EDGE_CONF_DIR="$CONF_DIR" APPAZ_EDGE_CERT_DIR="$CERT_DIR"
-DOM="sihavpn.site"
+DOM="example.invalid"
 CONF="$CONF_DIR/edge-$DOM.conf"
 CDIR="$CERT_DIR/$DOM"
 
@@ -51,12 +51,12 @@ ok(){ echo "  PASS: $1"; }
 bad(){ echo "  FAIL: $1"; FAILED=1; }
 reset(){ : > "$STATE/nginx.log"; : > "$STATE/systemctl.log"; rm -rf "$CONF" "$CONF".bak.* "$CDIR" 2>/dev/null; export FAKE_NGINX_RC=0; }
 b64(){ printf '%s' "$1" | base64 | tr -d '\n'; }
-run(){ bash "$AGENT" set-edge-site "$(b64 "$1")" 2>/dev/null; }
+run(){ bash "$AGENT" set-edge-site --stdin <<<"$(b64 "$1")" 2>/dev/null; }
 
-CONF_TXT='server { listen 443 ssl; server_name sihavpn.site; location / { proxy_pass https://1.2.3.4; } }'
-SPEC_DRY=$(jq -cn --arg c "$CONF_TXT" '{domain:"sihavpn.site",conf:$c,cert:"CERTPEM",key:"KEYPEM",dry_run:true}')
-SPEC_LIVE=$(jq -cn --arg c "$CONF_TXT" '{domain:"sihavpn.site",conf:$c,cert:"CERTPEM",key:"KEYPEM",dry_run:false}')
-SPEC_RM='{"domain":"sihavpn.site","remove":true,"dry_run":false}'
+CONF_TXT='server { listen 443 ssl; server_name example.invalid; location / { proxy_pass https://1.2.3.4; } }'
+SPEC_DRY=$(jq -cn --arg c "$CONF_TXT" '{domain:"example.invalid",conf:$c,cert:"CERTPEM",key:"KEYPEM",dry_run:true}')
+SPEC_LIVE=$(jq -cn --arg c "$CONF_TXT" '{domain:"example.invalid",conf:$c,cert:"CERTPEM",key:"KEYPEM",dry_run:false}')
+SPEC_RM='{"domain":"example.invalid","remove":true,"dry_run":false}'
 SPEC_BAD=$(jq -cn --arg c "$CONF_TXT" '{domain:"not a domain",conf:$c,cert:"C",key:"K",dry_run:false}')
 
 echo "== 1) dry_run=true — ничего не пишем, changed:true =="
@@ -73,7 +73,7 @@ reset
 OUT=$(run "$SPEC_LIVE")
 [ "$(jq -r .ok <<<"$OUT")" = true ] && ok "ok:true" || bad "ok:true ($OUT)"
 [ "$(jq -r .changed <<<"$OUT")" = true ] && ok "changed:true" || bad "changed:true"
-grep -q 'server_name sihavpn.site;' "$CONF" && ok "conf записан" || bad "conf не записан"
+grep -q 'server_name example.invalid;' "$CONF" && ok "conf записан" || bad "conf не записан"
 [ "$(cat "$CDIR/cert.crt")" = "CERTPEM" ] && ok "cert.crt записан" || bad "cert.crt не записан"
 [ "$(cat "$CDIR/private.key")" = "KEYPEM" ] && ok "private.key записан" || bad "private.key не записан"
 grep -q 'reload nginx' "$STATE/systemctl.log" && ok "nginx reload вызван" || bad "reload не вызван"
@@ -112,8 +112,8 @@ grep -q 'reload nginx' "$STATE/systemctl.log" && ok "nginx reload вызван" 
 
 # Многострочный conf (как реальный build_edge_server_block) — awk-замена listen работает
 # по ОТДЕЛЬНОЙ строке `listen 443 ssl;`, а не inline.
-CONF_ML=$'server {\n    listen 443 ssl;\n    listen [::]:443 ssl;\n    server_name sihavpn.site;\n    location / { proxy_pass https://1.2.3.4; }\n}'
-SPEC_ML=$(jq -cn --arg c "$CONF_ML" '{domain:"sihavpn.site",conf:$c,cert:"CERTPEM",key:"KEYPEM",dry_run:false}')
+CONF_ML=$'server {\n    listen 443 ssl;\n    listen [::]:443 ssl;\n    server_name example.invalid;\n    location / { proxy_pass https://1.2.3.4; }\n}'
+SPEC_ML=$(jq -cn --arg c "$CONF_ML" '{domain:"example.invalid",conf:$c,cert:"CERTPEM",key:"KEYPEM",dry_run:false}')
 
 echo "== 7) мульти-IP (APPAZ_EDGE_LISTEN_IPS) — listen на конкретных IP, wildcard убран =="
 reset
@@ -142,4 +142,5 @@ grep -qE '^[[:space:]]*listen[[:space:]]+443[[:space:]]+ssl;[[:space:]]*$' "$CON
 unset APPAZ_EDGE_LISTEN_IPS
 
 echo
+if grep -qE 'CERTPEM|KEYPEM|eyJ' "$AGENT_LOG"; then bad "секрет в аудите"; fi
 [ "$FAILED" = 0 ] && { echo "ВСЕ PASS"; exit 0; } || { echo "ЕСТЬ FAIL"; exit 1; }

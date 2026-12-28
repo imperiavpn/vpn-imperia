@@ -478,9 +478,10 @@
     <div class="bg-gray-800 rounded-2xl p-4 border border-gray-700 mb-4">
       <div class="flex items-center justify-between gap-2 flex-wrap mb-1">
         <div class="font-bold"><i class="fa-solid fa-server mr-2 text-cyan-400"></i> IP мастера</div>
+        <button onclick="loadEdgeDomains()" class="text-sm text-cyan-300 px-2 py-1">↻ Обновить сейчас</button>
         <button onclick="openMasterIpsModal()" class="text-sm bg-cyan-500/20 text-cyan-300 hover:bg-cyan-500/30 px-3 py-1.5 rounded-lg font-semibold"><i class="fa-solid fa-sliders mr-1"></i> Настроить</button>
       </div>
-      <p class="text-xs text-gray-500 mb-2">Публичные IPv4/IPv6 мастера. <b class="text-gray-300">Входящий</b> = бэкенд ставит этот IP в авто-A-записи (сними у заблокированного — он перестанет попадать в DNS, но принимать трафик продолжит). <b class="text-gray-300">Исходящий</b> = выход в интернет. Один IP → обе галочки обязательны.</p>
+      <p class="text-xs text-gray-500 mb-2">Проверка интерфейсов каждые 3 минуты. Входящий IP разрешён для DNS. Метка «Маршрут ОС» показывает фактический выбор сети.</p>
       <div id="master-ips-summary" class="text-sm text-gray-400">…</div>
     </div>
 
@@ -494,9 +495,12 @@
         <div class="font-bold text-lg"><i class="fa-solid fa-server mr-2 text-cyan-400"></i> IP мастера</div>
         <button onclick="closeMasterIpsModal()" class="text-gray-400 hover:text-white"><i class="fa-solid fa-xmark text-xl"></i></button>
       </div>
-      <p class="text-xs text-gray-500 mb-3">Галочка «входящий» — только для бэкенда (авто-A-записи); IP принимает трафик всегда. Нужен хотя бы один входящий и хотя бы один исходящий. Один IP → обе галочки стоят и не снимаются. Маршрутизация — позже.</p>
+      <p class="text-xs text-gray-500 mb-3">Входящие адреса используются только у доменов с выбранным мастером. Флаг «Исходящий» разрешает использование адреса, сохраняя системный маршрут.</p>
+      <label class="block text-sm mb-2"><input id="mip-auto" type="checkbox"> Автоматически включать новые IP в DNS</label>
+      <label class="block text-sm mb-3"><input id="mip-sync" type="checkbox"> Синхронизировать DNS в Cloudflare при изменении IP мастера</label>
+      <p class="text-xs text-gray-400 mb-3">Только для ранее опубликованных доменов. Ручные и внешние адреса сохраняются при сканировании.</p>
       <div class="flex items-center gap-2 mb-3">
-        <input id="mip-new" type="text" placeholder="добавить IP (напр. 203.0.113.7)" class="flex-1 bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-sm font-mono">
+        <input id="mip-new" type="text" placeholder="Ручной / внешний IPv4 или IPv6" class="flex-1 bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-sm font-mono">
         <button onclick="mipAdd()" class="bg-green-600/20 text-green-300 hover:bg-green-600/30 px-3 py-2 rounded-lg text-sm font-semibold whitespace-nowrap"><i class="fa-solid fa-plus mr-1"></i> Добавить</button>
       </div>
       <div id="mip-rows" class="space-y-2"></div>
@@ -1435,20 +1439,19 @@
     </select>
     <label class="text-xs text-gray-400">DNS-провайдер</label>
     <select id="ed-provider" class="inp mb-3">
-      <option value="selectel" selected>Selectel (A-записи вручную)</option>
-      <option value="cloudflare">Cloudflare (A-записи через API)</option>
+      <option value="selectel" selected>Selectel (A/AAAA-записи вручную)</option>
+      <option value="cloudflare">Cloudflare (A/AAAA-записи через API)</option>
       <option value="manual">Другой (вручную)</option>
     </select>
     <label class="inline-flex items-center gap-2 text-sm mb-3"><input type="checkbox" id="ed-proxied"> proxied (только Cloudflare — оранжевое облако)</label>
     <label class="inline-flex items-center gap-2 text-sm mb-3"><input type="checkbox" id="ed-enabled" checked> включён</label>
+    <label class="block text-sm mb-3"><input id="ed-follow" type="checkbox"> Включать в DNS входящие IP мастера</label>
     <label class="inline-flex items-center gap-2 text-sm mb-1"><input type="checkbox" id="ed-serve-lk"> 🖥 отдавать для ссылки ЛК в боте</label>
     <p class="text-xs text-gray-600 mb-3">Кнопка «Личный кабинет» в боте даст ссылку через этот домен (round-robin, если отмечено несколько). У sub-домена к пути подписки добавятся маршруты ЛК (<code>/auth/</code>,<code>/cabinet</code>,<code>/api/</code>) — лендинг и админка остаются недоступны. <b>После включения — «Раскатать живьём» + включить флаг <code>LK_EDGE_DOMAINS_ENABLED</code>.</b></p>
-    <label class="text-xs text-gray-400">Путь серта на мастере (необязательно)</label>
-    <input id="ed-mcert" class="inp mb-1" placeholder="/etc/letsencrypt/live/<domain>">
-    <p class="text-xs text-gray-600 mb-3">Каталог с <code>fullchain.pem</code>+<code>privkey.pem</code> для раздачи на ноды. Пусто → дефолт certbot. Укажи, если суффикс (напр. <code>…/sihavpn.site-0001</code>).</p>
+    <input id="ed-mcert" type="hidden"><p class="text-xs text-gray-400 mb-2">Сертификат DNS-01 через Cloudflare на мастере. Автоматическое продление.</p>
     <label class="text-xs text-gray-400">CNAME-цель (необязательно, только Cloudflare)</label>
-    <input id="ed-cname" class="inp mb-1" placeholder="напр. cdn.provider.net (пусто = A-записи)">
-    <p class="text-xs text-gray-600 mb-3">Задан → CF-пуш ведёт <b>один CNAME</b> на эту цель вместо A-записей (A и CNAME несовместимы — A снесутся). Для cdn-домена, фронтящего внешний CDN. Пусто → обычные A-записи по целям.</p>
+    <input id="ed-cname" class="inp mb-1" placeholder="напр. cdn.provider.net (пусто = A/AAAA-записи)">
+    <p class="text-xs text-gray-600 mb-3">Задан → CF-пуш ведёт <b>один CNAME</b> на эту цель вместо A/AAAA-записей (A и CNAME несовместимы — A снесутся). Для cdn-домена, фронтящего внешний CDN. Пусто → обычные A/AAAA-записи по целям.</p>
     <label class="text-xs text-gray-400">Заметка (необязательно)</label>
     <input id="ed-notes" class="inp mb-4" placeholder="напр. основной CDN">
     <button onclick="saveEdgeDomain()" class="w-full bg-green-600 hover:bg-green-500 font-bold py-3 rounded-xl"><i class="fa-solid fa-check mr-1"></i> Сохранить</button>
@@ -1709,5 +1712,5 @@
 <script src="/admin/static/owner.js?v=5" defer></script>
 <link rel="stylesheet" href="/admin/static/node_presets.css?v=4">
 <script src="/admin/static/node_presets.js?v=7" defer></script>
-<script src="/admin/static/admin_dashboard.js?v=panel2" defer></script>
+<script src="/admin/static/admin_dashboard.js?v=edge2" defer></script>
 </body></html>

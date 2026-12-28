@@ -109,9 +109,13 @@ def build_edge_server_block(domain: str, *, purpose: str, sub_path: str,
     body_mb = max(1, int(max_body_mb or 25))
     body = (f"        proxy_pass https://{mhost};\n"
             "        proxy_ssl_server_name on;\n"
+            f"        proxy_ssl_name {dom};\n"
+            "        proxy_ssl_verify on;\n"
+            "        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;\n"
+            "        proxy_ssl_verify_depth 4;\n"
             f"        proxy_set_header Host {dom};\n"
             "        proxy_set_header X-Real-IP $remote_addr;\n"
-            "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
+            "        proxy_set_header X-Forwarded-For $remote_addr;\n"
             "        proxy_set_header X-Forwarded-Proto $scheme;\n"
             "        proxy_http_version 1.1;\n"
             "        proxy_read_timeout 120s;")
@@ -122,7 +126,6 @@ def build_edge_server_block(domain: str, *, purpose: str, sub_path: str,
 server {{
     listen 443 ssl;
     listen [::]:443 ssl;
-    http2 on;
     server_name {dom};
 
     ssl_certificate     {cert};
@@ -136,6 +139,31 @@ server {{
     client_max_body_size {body_mb}m;
     add_header X-Content-Type-Options "nosniff" always;
 
+    location ~* ^/(admin|api/admin|grafana)(/|$) {{ return 404; }}
+    location ~ "^/appaz-deploy/[a-f0-9]{{16,64}}/(bootstrap[.]sh|appaz-vpn[.]tar[.]gz(?:[.]sha256)?|backend_node_key[.]pub)$" {{
+        limit_except GET {{ deny all; }}
+        access_log off;
+        error_log /dev/null emerg;
+        proxy_max_temp_file_size 0;
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+{body}
+    }}
+    location ~* ^/appaz-deploy(?:/|$) {{ access_log off; return 404; }}
+    location ~ ^/api/node/(?:token-auth|enroll-bek|egress-pubkey|server-flags|install/(?:start|preset|servers|zones|dns|proxy|telegram|event|finish))$ {{
+        limit_except GET POST {{ deny all; }}
+        access_log off;
+        error_log /dev/null emerg;
+        client_max_body_size 64k;
+        client_body_buffer_size 64k;
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+{body}
+    }}
+    location ~* ^/api/node(/|$) {{ return 404; }}
+    location = /.well-known/imperia-edge-check {{
+{body}
+    }}
 {locations}
 }}
 """

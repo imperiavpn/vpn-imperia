@@ -72,7 +72,7 @@ echo "$OUT" | grep -q 'ip rule add to 203.0.113.9 table main pref 90' && ok "ip 
 echo "$OUT" | grep -q 'ip rule add fwmark 0x1 table main pref 100' && ok "ip rule fwmark→main (ответы входящим)" || bad "нет rule pref 100"
 echo "$OUT" | grep -q 'ip rule add table 51 pref 200' && ok "ip rule default→туннель pref 200" || bad "нет rule pref 200"
 echo "$OUT" | grep -q 'ip route add default dev siha-egress table 51' && ok "default route в таблице 51" || bad "нет default route"
-echo "$OUT" | grep -q 'conntrack --ctstate NEW .*CONNMARK --set-mark 0x1' && ok "connmark set на входящих" || bad "нет connmark set"
+echo "$OUT" | grep -q 'conntrack --ctdir ORIGINAL .*CONNMARK --set-mark 0x1' && ok "connmark set на входящих" || bad "нет connmark set"
 echo "$OUT" | grep -q 'OUTPUT .*CONNMARK --restore-mark' && ok "connmark restore на OUTPUT" || bad "нет connmark restore"
 
 echo "== 1b) via + MASTER_IPS — к мастеру ПРЯМО (deploy-прокси нода не гонит мастер через туннель) =="
@@ -85,8 +85,8 @@ echo "$OUT2" | grep -q 'ip rule add to 198.51.100.9 table main pref 90' && ! ech
   && ok "битый master-IP отфильтрован, валидный применён" || bad "фильтр master-IP сломан: $OUT2"
 
 echo "== 1c) via + MASTER_HOSTS — нода РЕЗОЛВИТ хост САМА → direct (надёжнее master-резолва) =="
-OUT=$(env "${VIA_ENV[@]}" MASTER_HOSTS="stability.example" FAKE_RESOLVE="stability.example=138.16.179.223" DRY_RUN=1 bash "$AGENT" 2>&1)
-echo "$OUT" | grep -q 'ip rule add to 138.16.179.223 table main pref 90' && ok "MASTER_HOSTS резолвится на ноде → direct" || bad "нет rule для резолва хоста: $OUT"
+OUT=$(env "${VIA_ENV[@]}" MASTER_HOSTS="stability.example" FAKE_RESOLVE="stability.example=198.51.100.27" DRY_RUN=1 bash "$AGENT" 2>&1)
+echo "$OUT" | grep -q 'ip rule add to 198.51.100.27 table main pref 90' && ok "MASTER_HOSTS резолвится на ноде → direct" || bad "нет rule для резолва хоста: $OUT"
 
 echo "== 2) gw dry-run — план (FORWARD + MASQUERADE + ufw lockdown) =="
 OUT=$(env "${GW_ENV[@]}" DRY_RUN=1 bash "$AGENT" 2>&1)
@@ -113,10 +113,16 @@ grep -q 'ip route replace default dev siha-egress table 51' "$LOG" && ok "defaul
 echo "== 4b) via APPLY ставит master-direct правило ПО ФАКТУ (регресс: apply-ветка его не ставила) =="
 : > "$LOG"
 env "${VIA_ENV[@]}" MASTER_IPS="198.51.100.7" MASTER_HOSTS="stability.example" \
-  FAKE_RESOLVE="stability.example=138.16.179.223" DRY_RUN=0 bash "$AGENT" >/dev/null 2>&1
+  FAKE_RESOLVE="stability.example=198.51.100.27" DRY_RUN=0 bash "$AGENT" >/dev/null 2>&1
 grep -q 'ip rule add to 198.51.100.7 table main pref 90' "$LOG" && ok "master-IP → main ПРИМЕНЁН" || bad "apply не поставил master-IP: $(grep 'rule add' "$LOG")"
-grep -q 'ip rule add to 138.16.179.223 table main pref 90' "$LOG" && ok "резолв MASTER_HOSTS → main ПРИМЕНЁН" || bad "apply не поставил резолв хоста"
+grep -q 'ip rule add to 198.51.100.27 table main pref 90' "$LOG" && ok "резолв MASTER_HOSTS → main ПРИМЕНЁН" || bad "apply не поставил резолв хоста"
 
+echo "== split-horizon: skip local answers and keep valid IPs =="
+: > "$LOG"
+env "${VIA_ENV[@]}" MASTER_IPS="127.0.0.1 198.51.100.7 127.0.0.9" MASTER_HOSTS="stability.example" \
+ FAKE_RESOLVE="stability.example=198.51.100.7" DRY_RUN=0 bash "$AGENT" >/dev/null 2>&1
+[[ $(grep -c 'rule add to 198.51.100.7 table main pref 90' "$LOG") == 1 ]] &&
+ ! grep -q 'rule add to 127[.]' "$LOG" && ok "без loopback и дублей" || bad "некорректная фильтрация"
 echo "== 4c) via APPLY сносит РУЧНОЙ конфликтующий ipip-туннель к тому же беку (идемпотентность) =="
 : > "$LOG"
 env "${VIA_ENV[@]}" FAKE_CONFLICT_TUN=1 DRY_RUN=0 bash "$AGENT" >/dev/null 2>&1; rc=$?

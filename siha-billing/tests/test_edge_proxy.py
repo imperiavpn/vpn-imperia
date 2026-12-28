@@ -119,10 +119,15 @@ def test_build_edge_block_serve_lk_has_cabinet_not_landing():
     assert "location /admin" not in blk        # админку НЕ проксируем
 
 
-def test_build_edge_block_no_lk_single_location():
+def test_build_edge_block_no_lk_with_route_probe():
     blk = ep.build_edge_server_block(
         "hrump.cfd", purpose="sub", sub_path="b4dcf197",
         master_addr="stability.sihavpn.site", serve_lk=False)
-    assert blk.count("location ") == 1
+    assert blk.count("location /") == 1
+    assert "location ~* ^/(admin|api/admin|grafana)" in blk
+    assert "appaz-vpn[.]tar[.]gz" in blk and "bootstrap[.]sh" in blk
+    assert "limit_except GET" in blk and "access_log off;" in blk
+    assert "location = /.well-known/imperia-edge-check {" in blk
+    assert "proxy_ssl_verify on;" in blk
     assert "location /b4dcf197/ {" in blk
     assert "/auth/" not in blk and "/cabinet" not in blk

@@ -1,0 +1,30 @@
+[Unit]
+Description=Renew due VPN Imperia access certificates via DNS-01
+Wants=network-online.target
+After=network-online.target imperia-edge-restore.service
+Requires=imperia-edge.socket
+[Service]
+Type=oneshot
+User=imperiabase
+WorkingDirectory=/srv/imperia-base/repo/siha-billing
+Environment=IMPERIA_OWNER_DIR=/var/lib/imperia-owner
+Environment=IMPERIA_EDGE_KNOWN_HOSTS=/etc/imperia-edge-known-hosts
+EnvironmentFile=/etc/imperia-install.conf
+LoadCredential=NODE_SSH_KEY:/root/imperia-base/backend
+LoadCredentialEncrypted=DB_PASS:/etc/credstore.encrypted/imperia-base/DB_PASS
+LoadCredentialEncrypted=SERVERS_FERNET_KEY:/etc/credstore.encrypted/imperia-base/SERVERS_FERNET_KEY
+LoadCredentialEncrypted=ADMIN_SECRET:/etc/credstore.encrypted/imperia-base/ADMIN_SECRET
+LoadCredentialEncrypted=ADMIN_PASSWORD_HASH:/etc/credstore.encrypted/imperia-base/ADMIN_PASSWORD_HASH
+LoadCredentialEncrypted=SESSION_SECRET:/etc/credstore.encrypted/imperia-base/SESSION_SECRET
+LoadCredentialEncrypted=BOT_TOKEN:/etc/credstore.encrypted/imperia-base/BOT_TOKEN
+LoadCredentialEncrypted=NODE_BRIDGE_UUID:/etc/credstore.encrypted/imperia-base/NODE_BRIDGE_UUID
+BindReadOnlyPaths=/srv/imperia-base/hosts:/etc/hosts
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+ReadWritePaths=/var/lib/imperia-owner
+UMask=0077
+ExecStart=/srv/imperia-base/venv/bin/python -B -m stores.edge_renew

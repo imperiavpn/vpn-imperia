@@ -62,6 +62,63 @@ err(){ echo -e "${RED}[egress]${NC} $*" >&2; }
 is_ipv4(){ local o IFS=.; [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1; for o in $1; do [ "$o" -le 255 ] 2>/dev/null || return 1; done; return 0; }
 is_cidr(){ [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ ]] && is_ipv4 "${1%/*}"; }
 
+# Only unicast WAN addresses belong in a direct-to-master rule. Never trust a
+# split-horizon answer such as 127.0.0.1 from the master's private /etc/hosts.
+master_candidate(){
+  is_ipv4 "$1" || return 1
+  local a b c d
+  IFS=. read -r a b c d <<<"$1"
+  (( a>0 && a<224 && a!=10 && a!=127 && !(a==169 && b==254) &&
+     !(a==100 && b>=64 && b<=127) && !(a==172 && b>=16 && b<=31) &&
+     !(a==192 && b==168) && !(a==198 && (b==18 || b==19)) ))
+}
+
+master_direct_ips(){
+  {
+    for ip in ${MASTER_IPS:-}; do
+      if master_candidate "$ip"; then printf '%s\n' "$ip"; fi
+    done
+    for host in ${MASTER_HOSTS:-}; do
+      [[ "$host" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || continue
+      while read -r ip _; do
+        if master_candidate "$ip"; then printf '%s\n' "$ip"; fi
+      done < <(getent ahostsv4 "$host" 2>/dev/null || true)
+    done
+  } | sort -u
+}
+
+RULE_FILE=/etc/imperia-master-routes
+VIA_FILE=/etc/imperia-egress-via
+RESTORE=0
+ensure_main(){
+  local dst=$1
+  if ! ip -4 rule show pref 90 | awk -v d="$dst" '$0 ~ /lookup main/ {for(i=1;i<=NF;i++) if($i==d || $i==d"/32") seen=1} END{exit !seen}'; then
+    ip rule add to "$dst" table main pref 90
+  fi
+}
+check_main(){
+  local dst=$1
+  ip -j -4 route get "$dst" uid "$(id -u www-data)" ipproto tcp dport 443 |
+    jq -e --arg wan "$WAN_IFACE" --arg src "$WANIP" '.[0] | (.table // "main") as $t |
+      ($t=="main" or $t==254) and .dev==$wan and .prefsrc==$src' >/dev/null ||
+    { err "Маршрут к $dst не через main/$WAN_IFACE с $WANIP"; return 1; }
+}
+if [[ "${1:-}" == --restore-master ]]; then
+  RESTORE=1
+  [[ -s "$RULE_FILE" ]] || { err "Нет списка адресов мастера"; exit 1; }
+  MASTER_IPS=$(cat "$RULE_FILE")
+  MASTER_HOSTS=""
+  direct=$(master_direct_ips)
+  [[ -n "$direct" ]] || { err "Нет пригодных IPv4 мастера"; exit 1; }
+  if [[ ! -s "$VIA_FILE" ]]; then
+    # Upgrade path for nodes with a legacy direct-only unit.
+    for ip in $direct; do ensure_main "$ip"; done
+    exit 0
+  fi
+  read -r PEER_IP TUN_NAME TUN_LOCAL TUN_REMOTE TABLE_ID FWMARK <"$VIA_FILE"
+  ROLE=via; DRY_RUN=0; REMOVE=0
+fi
+
 # ── валидация ──
 case "$ROLE" in gw|via) ;; *) err "ROLE должен быть gw (бек) или via (exit), а не '$ROLE'"; exit 2;; esac
 is_ipv4 "$PEER_IP" || { err "PEER_IP='$PEER_IP' — укажи IPv4 другого конца"; exit 2; }
@@ -71,7 +128,7 @@ if [ "$REMOVE" != "1" ]; then
 fi
 [[ "$TUN_NAME" =~ ^[a-zA-Z0-9_-]{1,15}$ ]] || { err "TUN_NAME='$TUN_NAME' — [a-zA-Z0-9_-], ≤15 симв."; exit 2; }
 if [ "$ROLE" = "via" ]; then
-  [[ "$TABLE_ID" =~ ^[0-9]{1,4}$ ]] || { err "TABLE_ID='$TABLE_ID' — число"; exit 2; }
+  [[ "$TABLE_ID" =~ ^[1-9][0-9]{0,3}$ && "$TABLE_ID" != 253 && "$TABLE_ID" != 254 && "$TABLE_ID" != 255 ]] || { err "TABLE_ID='$TABLE_ID' — число"; exit 2; }
   [[ "$FWMARK" =~ ^0x[0-9a-fA-F]+$|^[0-9]+$ ]] || { err "FWMARK='$FWMARK' — 0xN или N"; exit 2; }
 fi
 
@@ -112,18 +169,6 @@ ufw allow from $PEER_IP
 CMD
   for p in ${SSH_PORTS_RESOLVED}; do echo "ufw allow ${p}/tcp"; done
 }
-# (via) IP(ы) мастера для direct-правила (pref 90 → table main): явные MASTER_IPS + резолв
-# MASTER_HOSTS НА НОДЕ (её IP назначения). Уникальные валидные IPv4. Резолв на ноде надёжнее
-# master-резолва (у мастера хост мог резолвиться в другой/пустой IP — боевой баг ноя-2026).
-master_direct_ips(){
-  {
-    for _m in ${MASTER_IPS:-}; do is_ipv4 "$_m" && echo "$_m"; done
-    for _h in ${MASTER_HOSTS:-}; do
-      getent ahostsv4 "$_h" 2>/dev/null | awk '{print $1}' | while read -r _ip; do is_ipv4 "$_ip" && echo "$_ip"; done
-    done
-  } | sort -u
-}
-
 plan_via(){
   cat <<CMD
 ip link del $TUN_NAME
@@ -143,7 +188,7 @@ CMD
   cat <<CMD
 ip rule add fwmark $FWMARK table main pref 100
 ip rule add table $TABLE_ID pref 200
-iptables -t mangle -A PREROUTING -i $WAN_IFACE -m conntrack --ctstate NEW -m comment --comment $MARK -j CONNMARK --set-mark $FWMARK
+iptables -t mangle -A PREROUTING -i $WAN_IFACE -m conntrack --ctdir ORIGINAL -m comment --comment $MARK -j CONNMARK --set-mark $FWMARK
 iptables -t mangle -A OUTPUT -m comment --comment $MARK -j CONNMARK --restore-mark
 CMD
 }
@@ -184,14 +229,18 @@ strip_marked(){
     done
   done
 }
-# снять наши ip rule (по pref) и таблицу
+# Drop only this tunnel's rules. Remove the catch-all first to keep management reachable.
 strip_rules(){
-  # pref 90 — их МОЖЕТ быть несколько (анти-петля на бек + каждый МАСТЕР-IP) → снимаем ВСЕ.
-  # Кап 16 — защита от зацикливания, если `ip rule del` врёт rc=0 (реальных правил единицы).
-  local _n=0; while [ "$_n" -lt 16 ] && ip rule del pref 90 2>/dev/null; do _n=$((_n+1)); done
-  ip rule del pref 100 2>/dev/null || true
-  ip rule del pref 200 2>/dev/null || true
-  ip route flush table "$TABLE_ID" 2>/dev/null || true
+  local ip previous_peer=""
+  ip rule del table "$TABLE_ID" pref 200 2>/dev/null || true
+  ip rule del fwmark "$FWMARK" table main pref 100 2>/dev/null || true
+  if [[ "${APPAZ_EGRESS_TEST:-0}" != 1 ]]; then
+    if [[ -s "$VIA_FILE" ]]; then read -r previous_peer _ <"$VIA_FILE"; fi
+    for ip in "$PEER_IP" "$previous_peer" $(cat "$RULE_FILE" 2>/dev/null || true); do
+      if is_ipv4 "$ip"; then ip rule del to "$ip" table main pref 90 2>/dev/null || true; fi
+    done
+  fi
+  ip route del default dev "$TUN_NAME" table "$TABLE_ID" 2>/dev/null || true
 }
 # Снести ЛЮБОЙ конфликтующий ipip-туннель к НАШЕМУ peer — даже созданный ВРУЧНУЮ под ДРУГИМ именем.
 # Ядро ключует ipip по endpoints (local+remote), не по имени: при ручном туннеле к тому же беку наш
@@ -209,22 +258,41 @@ strip_conflicting_tunnels(){
     done
 }
 
+if [[ "$ROLE" == via && "${APPAZ_EGRESS_TEST:-0}" != 1 && "$RESTORE" == 0 ]]; then
+  if [[ "$REMOVE" != 1 ]]; then
+    direct=$(master_direct_ips)
+    [[ -n "$direct" ]] || { err "Нет прямых адресов мастера. Маршруты не изменены."; exit 1; }
+  fi
+  if [[ -f /etc/systemd/system/imperia-master-routes.service ]]; then
+    systemctl disable --now imperia-master-routes.service >/dev/null
+  fi
+fi
 log "снимаю прежние наши правила (идемпотентность)"
-strip_marked
 [ "$ROLE" = "via" ] && strip_rules
-ip link del "$TUN_NAME" 2>/dev/null || true
+strip_marked
+reuse=0
+if [[ "$ROLE" == via && "$REMOVE" != 1 && "${APPAZ_EGRESS_TEST:-0}" != 1 ]] &&
+   ip -j -d link show dev "$TUN_NAME" 2>/dev/null |
+   jq -e --arg peer "$PEER_IP" --arg wan "$WANIP" '.[0].linkinfo | .info_kind=="ipip" and .info_data.remote==$peer and .info_data.local==$wan' >/dev/null; then
+  reuse=1
+else
+  ip link del "$TUN_NAME" 2>/dev/null || true
+fi
 
 if [ "$REMOVE" = "1" ]; then
   [ "$ROLE" = "gw" ] && { iptables -t nat -D POSTROUTING -o "$WAN_IFACE" -j MASQUERADE 2>/dev/null || true; }
+  if [[ "$ROLE" == via && "${APPAZ_EGRESS_TEST:-0}" != 1 ]]; then rm -f -- "$RULE_FILE" "$VIA_FILE"; fi
   log "✓ ГОТОВО: egress-правила сняты ($ROLE). Туннель $TUN_NAME удалён."
   exit 0
 fi
 
 # туннель — СНАЧАЛА снести конфликтующие ipip к тому же беку (ручные/остаток прошлой попытки),
 # иначе `ip tunnel add` упрётся в «File exists» (ядро ключует ipip по local+remote, не по имени).
+if [[ "$reuse" == 0 ]]; then
 strip_conflicting_tunnels
 ip tunnel add "$TUN_NAME" mode ipip local "$WANIP" remote "$PEER_IP" 2>/dev/null \
   || ip link add "$TUN_NAME" type ipip local "$WANIP" remote "$PEER_IP" 2>/dev/null || true
+fi
 # Явная диагностика вместо тихого падения на `ip link set up` (боевой кейс: вручную
 # настроенная нода → туннель не создавался → via.ok=false с невнятным сообщением).
 ip link show "$TUN_NAME" >/dev/null 2>&1 \
@@ -254,15 +322,44 @@ else
     || { mkdir -p "$(dirname "$SYSCTL_CONF")" 2>/dev/null || true
          { echo 'net.ipv4.conf.all.rp_filter=2'; echo "net.ipv4.conf.${WAN_IFACE}.rp_filter=2"; echo 'net.ipv4.ip_forward=1'; } >> "$SYSCTL_CONF"; }
   ip route replace default dev "$TUN_NAME" table "$TABLE_ID"
-  ip rule add to "$PEER_IP" table main pref 90
-  # МАСТЕР/РАЗДАЧА → main (direct): БЫЛ БАГ — apply-ветка не ставила эти правила (только plan_via
-  # для dry-run), из-за чего живьём трафик ноды к мастеру шёл через бек → update-agent/enroll
-  # таймаут (боевой кейс ноя-2026). Ставим и MASTER_IPS, и резолв MASTER_HOSTS на ноде.
-  for _m in $(master_direct_ips); do ip rule add to "$_m" table main pref 90 2>/dev/null || true; done
+  ensure_main "$PEER_IP"
+  if [[ "${APPAZ_EGRESS_TEST:-0}" == 1 ]]; then direct=$(master_direct_ips); fi
+  for ip in $direct; do ensure_main "$ip"; done
+  # Restore marks for replies before switching the default for new client flows.
   ip rule add fwmark "$FWMARK" table main pref 100
-  ip rule add table "$TABLE_ID" pref 200
-  iptables -t mangle -A PREROUTING -i "$WAN_IFACE" -m conntrack --ctstate NEW -m comment --comment "$MARK" -j CONNMARK --set-mark "$FWMARK"
+  iptables -t mangle -A PREROUTING -i "$WAN_IFACE" -m conntrack --ctdir ORIGINAL -m comment --comment "$MARK" -j CONNMARK --set-mark "$FWMARK"
   iptables -t mangle -A OUTPUT -m comment --comment "$MARK" -j CONNMARK --restore-mark
-  log "✓ ГОТОВО (exit): egress клиентов → туннель $TUN_NAME → бек $PEER_IP; вход/управление на main-IP."
-  log "  Проверка: ip rule ; ip route show table $TABLE_ID ; на беке tcpdump -ni $TUN_NAME"
+  ip rule add table "$TABLE_ID" pref 200
+  if [[ "${APPAZ_EGRESS_TEST:-0}" != 1 ]]; then
+    for ip in $direct; do
+      check_main "$ip" || { ip rule del table "$TABLE_ID" pref 200; exit 1; }
+    done
+    if [[ "$RESTORE" == 0 ]]; then
+      umask 077
+      printf '%s\n' "$direct" > "$RULE_FILE.new"
+      printf '%s %s %s %s %s %s\n' "$PEER_IP" "$TUN_NAME" "$TUN_LOCAL" "$TUN_REMOTE" "$TABLE_ID" "$FWMARK" > "$VIA_FILE.new"
+      mv -f "$RULE_FILE.new" "$RULE_FILE"
+      mv -f "$VIA_FILE.new" "$VIA_FILE"
+      cat >/etc/systemd/system/imperia-master-routes.service.new <<'UNIT'
+[Unit]
+Description=Restore Imperia IPIP and direct routes to master
+After=network-online.target ufw.service
+Wants=network-online.target
+Before=nginx.service x-ui.service
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/appaz-vpn/deploy/setup-egress.sh --restore-master
+RemainAfterExit=true
+Restart=on-failure
+RestartSec=10
+[Install]
+WantedBy=multi-user.target
+UNIT
+      chmod 644 /etc/systemd/system/imperia-master-routes.service.new
+      mv -f /etc/systemd/system/imperia-master-routes.service.new /etc/systemd/system/imperia-master-routes.service
+      systemctl daemon-reload
+      systemctl enable --now imperia-master-routes.service
+    fi
+  fi
+  log "✓ IPIP $TUN_NAME → $PEER_IP, прямые исключения мастера проверены."
 fi

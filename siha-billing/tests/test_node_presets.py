@@ -18,6 +18,14 @@ from stores import node_presets as np
 
 
 class Presets(unittest.IsolatedAsyncioTestCase):
+    def test_master_loopback(self):
+        from stores import node_orchestrator as no
+        with patch.object(no.config,"EDGE_MASTER_ADDR","master.example.invalid"), \
+             patch.object(no.config,"EDGE_MASTER_IPS","8.8.8.8, 127.0.0.1"), \
+             patch.object(no.socket,"getaddrinfo",return_value=[(2,1,6,"",("127.0.0.1",0))]):
+            self.assertEqual(no._master_ips(),["8.8.8.8"])
+            self.assertIn("master.example.invalid",no._master_hosts())
+
     def test_rules(self):
         for rule in ("allow 22/tcp; true", "allow 8888/tcp", "deny 80/tcp", "allow 2500:3200/tcp",
                      "allow 0/tcp", "allow 65536/udp", "limit 33:35/tcp", "allow $(id)/tcp"):
@@ -190,6 +198,11 @@ class Presets(unittest.IsolatedAsyncioTestCase):
                         INSERT INTO servers SELECT i,'Card'||i,'🇱🇻 Латвия',CASE WHEN i=6 THEN '' ELSE 'lv.example.invalid' END,
                         '192.0.2.1',i NOT IN (3,6),'hidden-login','hidden-pass','hidden-token','hidden-path'
                         FROM generate_series(1,43) i""")
+                    await c.execute("""ALTER TABLE servers ADD COLUMN is_origin boolean DEFAULT false;
+                        ALTER TABLE servers ADD COLUMN bek_host text;
+                        UPDATE servers SET is_origin=true WHERE id=7;
+                        UPDATE servers SET bek_host='192.0.2.55' WHERE id IN (1,3,5,42);
+                        UPDATE servers SET bek_host='hidden-login:pw@invalid' WHERE id=10""")
                     await c.execute(np.SERVER_HEALTH_SCHEMA.replace("CREATE TABLE","CREATE TEMP TABLE").replace(
                         ");",") ON COMMIT DROP;"))
                     now=datetime.now(timezone.utc)
@@ -201,6 +214,15 @@ class Presets(unittest.IsolatedAsyncioTestCase):
                     from types import SimpleNamespace
                     with patch.object(ni.app.state,"db",SimpleNamespace(acquire=acquire)):
                         cards=(await call("servers",session=a))["servers"]
+                        await call("servers",403,picker="bek")
+                        exits=(await call("servers",session=a,picker="bek"))["servers"]
+                    self.assertEqual([r["id"] for r in exits],[3,4,6,42]+[i for i in range(1,44)
+                        if i not in (1,3,4,5,6,7,10,42)]+[1,5,10])
+                    self.assertEqual(exits[0]["bek"],"192.0.2.55")
+                    self.assertFalse(exits[1]["bek"])
+                    self.assertNotIn("hidden-",json.dumps(exits))
+                    for item in exits:
+                        self.assertEqual(set(item),{"id","name","display_name","address","active","error","bek"})
                     self.assertEqual([x["id"] for x in cards],[3,4,6,42]+[i for i in range(1,44) if i not in (3,4,6,42)])
                     self.assertEqual(cards[2]["address"],"192.0.2.1")
                     self.assertEqual(cards[0]["address"],"lv.example.invalid")

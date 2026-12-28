@@ -121,8 +121,8 @@ run_back() {
     [ -f "$SCRIPT_DIR/lib/enroll.sh" ] && . "$SCRIPT_DIR/lib/enroll.sh"
     if command -v enroll_available >/dev/null 2>&1 && enroll_available; then
         if ask_yn "Прикрепить этот бек к карточке EXIT-ноды на мастере сейчас?" N; then
-            printf 'ID карточки EXIT-ноды на мастере: '
-            read -r _cid </dev/tty 2>/dev/null || read -r _cid || _cid=""
+            local _cid
+            _cid=$(enroll_choose_card bek) || { err "EXIT не выбран. Привязка отменена."; install_event error; return 1; }
             local _bip _bport _pl _resp _egst
             _bip=$(enroll_public_ip); _bport=$(enroll_sshd_port)
             _pl=$(enroll_bek_payload "$NOTIFY_RELAY_TOKEN" "$_cid" "$_bip" "$_bport" "${SIHA_SERVER_NAME:-$(hostname)}")

@@ -28,12 +28,20 @@ async def record_checks(conn, started, results):
         [(row["id"], not row["ok"], started) for row in results])
 
 
-async def install_servers(conn):
-    # One snapshot per menu, paginated locally. No panel requests or free-form errors.
-    rows = await conn.fetch("""SELECT s.id, s.name, s.display_name, s.client_host, s.host,
-            s.is_active, COALESCE(h.failed,false) AS failed
-        FROM servers s LEFT JOIN node_card_health h ON h.server_id=s.id
-        ORDER BY (COALESCE(h.failed,false) OR NOT s.is_active) DESC, s.id""")
+async def install_servers(conn, *, for_bek=False):
+    """Single menu snapshot. Expose a backend IP only for the EXIT picker."""
+    query="""SELECT s.id, s.name, s.display_name, s.client_host, s.host,
+            s.is_active, COALESCE(h.failed,false) AS failed"""
+    if for_bek:
+        query+=", NULLIF(trim(s.bek_host),'') AS bek_host"
+    query+=" FROM servers s LEFT JOIN node_card_health h ON h.server_id=s.id"
+    if for_bek:
+        query+=""" WHERE NOT coalesce(s.is_origin,false)
+          ORDER BY CASE WHEN COALESCE(h.failed,false) OR NOT s.is_active THEN 0
+                        WHEN NULLIF(trim(s.bek_host),'') IS NULL THEN 1 ELSE 2 END,s.id"""
+    else:
+        query+=" ORDER BY (COALESCE(h.failed,false) OR NOT s.is_active) DESC, s.id"
+    rows=await conn.fetch(query)
 
     def label(value):
         return re.sub(r"[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069|]", " ", value or "").strip()
@@ -48,8 +56,17 @@ async def install_servers(conn):
         except ValueError:
             return ""
 
-    return {"servers": [dict(id=r["id"], name=label(r["name"]), display_name=label(r["display_name"]),
-                             address=endpoint(r), active=r["is_active"], error=r["failed"]) for r in rows]}
+    cards=[]
+    for r in rows:
+        card=dict(id=r["id"],name=label(r["name"]),display_name=label(r["display_name"]),
+                  address=endpoint(r),active=r["is_active"],error=r["failed"])
+        if for_bek:
+            try:
+                card["bek"]=str(ipaddress.ip_address(r["bek_host"])) if r["bek_host"] else ""
+            except ValueError:
+                card["bek"]="привязан"
+        cards.append(card)
+    return {"servers":cards}
 
 
 JOURNAL_SCHEMA = """

@@ -31,11 +31,10 @@ from api.admin._common import (
     log,
     security_utils,
 )
-from core import cloudflare
+from stores import edge_inventory as inv, edge_dns, edge_flow
 from stores import deploy_ops, deploy_versions
 from stores import edge_domains as ed
-from stores import master_ips as mip
-from stores import edge_master, edge_preflight, edge_proxy, node_orchestrator, server_store
+from stores import edge_preflight, node_orchestrator, server_store
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -57,18 +56,21 @@ async def api_edge_domains_list(request: Request):
             counts = {r["id"]: int(r["n"]) for r in rows}
         except Exception as e:  # noqa: BLE001
             log.warning("edge_domains device-count failed: %s", e)
-        master_rows = await mip.list_ips(conn)   # реестр IP мастера (с флагами)
+        state = await inv.sync(conn,who=audit_log.admin_who(request))
+        master_rows = state['items']   # реестр IP мастера (с флагами)
     # desired A-records для показа (особенно Selectel-домены — вбиваются вручную).
     for d in items:
-        d["a_records"] = ed.desired_a_records(d.get("targets") or [])
+        effective=inv.targets(d,master_rows)
+        dns=edge_dns.split([t['ip'] for t in effective if inv.public(t['ip'])])
+        d["a_records"],d["aaaa_records"]=dns["A"],dns["AAAA"]
         d["has_plans"] = ed.purpose_has_plans(d.get("purpose"))
         if d.get("purpose") == "sub":          # сколько устройств сейчас на этом домене
             d["device_count"] = counts.get(d["id"], 0)
     # IP мастера для авто-A-записей = INBOUND из реестра master_ips; пусто → фолбэк на
     # business_settings EDGE_MASTER_IPS (легаси). master_ip_rows — полный реестр для UI.
-    _inbound = mip.inbound_ips(master_rows)
+    _inbound = inv.active(master_rows)
     return {"status": "ok", "items": items,
-            "master_ips": _inbound or ed.parse_ip_list(config.EDGE_MASTER_IPS),
+            "master_ips": _inbound, "sync":state,
             "master_ip_rows": master_rows}
 
 
@@ -78,34 +80,22 @@ async def api_master_ips_list(request: Request):
     if not _is_authed(request):
         return _need_login_json()
     async with request.app.state.db.acquire() as conn:
-        rows = await mip.list_ips(conn)
-    # Пусто → предложить IP из легаси EDGE_MASTER_IPS (чтобы было с чего начать).
-    legacy = ed.parse_ip_list(config.EDGE_MASTER_IPS)
-    return {"status": "ok", "items": rows, "legacy_ips": legacy}
+        return {"status":"ok",**await inv.sync(conn)}
 
 
 @router.post("/api/master-ips/save")
 async def api_master_ips_save(request: Request):
-    """Заменить весь набор IP мастера (валидируя инварианты: ≥1 inbound и ≥1 outbound;
-    один IP → обе галочки). Тело: {ips: [{ip, inbound, outbound, routing?, note?}]}."""
     if not _is_authed(request):
         return _need_login_json()
     try:
-        body = await request.json()
-    except Exception:  # noqa: BLE001
-        body = {}
-    rows = (body or {}).get("ips") or []
-    async with request.app.state.db.acquire() as conn:
-        ok, err = await mip.save_ips(conn, rows)
-        if ok:
-            await audit_log.log_action(
-                conn, audit_log.admin_who(request), "master_ips.save",
-                target=f"n={len(rows)}",
-                details={"inbound": mip.inbound_ips(rows),
-                         "outbound": mip.outbound_ips(rows)})
-    if not ok:
-        return {"status": "error", "msg": err}
-    return {"status": "ok"}
+        body=await request.json()
+        if not isinstance(body,dict):
+            raise ValueError("Нужны настройки.")
+        async with request.app.state.db.acquire() as conn:
+            await inv.sync(conn,body,audit_log.admin_who(request))
+        return {"status":"ok"}
+    except ValueError as exc:
+        return {"status":"error","msg":str(exc)}
 
 
 @router.post("/api/edge-domain/fill-from-nodes")
@@ -121,17 +111,19 @@ async def api_edge_domain_fill_from_nodes(request: Request):
     async with request.app.state.db.acquire() as conn:
         # IP мастера для A-записей = INBOUND из реестра master_ips; пусто → легаси
         # EDGE_MASTER_IPS. Заблокированный IP со снятой галочкой «входящий» в DNS не попадёт.
-        master_ips = (await mip.get_inbound_master_ips(conn)) or ed.parse_ip_list(config.EDGE_MASTER_IPS)
+        master_ips = inv.active((await inv.sync(conn))['items'])
         d = await ed.get_domain(conn, int(data["domain_id"]))
         if not d:
             return {"status": "error", "msg": "домен не найден"}
         servers = await server_store.list_servers(conn)
         targets, skipped = ed.node_targets_for_domain(
             servers, d["purpose"], master_ips=master_ips)
+        if ed._purpose_includes_master(d["purpose"]):
+            await conn.execute("UPDATE edge_domains SET follow_master=true WHERE id=$1",d["id"])
         existing = {t["ip"] for t in (d.get("targets") or [])}
         added = 0
         for t in targets:
-            if t["ip"] not in existing:
+            if t["server_id"] is not None and t["ip"] not in existing:
                 await ed.add_target(conn, int(d["id"]), ip=t["ip"], server_id=t["server_id"])
                 added += 1
         await audit_log.log_action(
@@ -188,6 +180,8 @@ async def api_edge_domain_save(request: Request):
                     proxied=proxied, notes=notes, master_cert_dir=master_cert_dir,
                     cname_target=cname_target, serve_lk=serve_lk)
                 act = "edge_domain.create"
+            if type(data.get("follow_master")) is bool:
+                await conn.execute("UPDATE edge_domains SET follow_master=$2 WHERE id=$1",did,data["follow_master"])
             await audit_log.log_action(
                 conn, audit_log.admin_who(request), act,
                 target=f"edge_domain={did}",
@@ -227,7 +221,7 @@ async def api_edge_domain_delete(request: Request):
         #    снять программно нельзя (не наша задача → не блокируем, но предупреждаем).
         if d.get("dns_provider") == "cloudflare":
             try:
-                dr = await cloudflare.delete_domain_records(name, dry_run=False)
+                dr = await edge_dns.apply(d,[],False,remove=True)
             except Exception as e:  # noqa: BLE001 — не бросает, но на всякий
                 dr = {"ok": False, "error": f"{type(e).__name__}: {e}"}
             removed["dns"] = {"ok": bool(dr.get("ok")),
@@ -239,6 +233,8 @@ async def api_edge_domain_delete(request: Request):
             removed["dns"] = {"ok": None,
                               "msg": f"провайдер «{d.get('dns_provider')}» — A-записи снимаются вручную в панели DNS"}
 
+        if errors and not force:
+            return {"status":"error","msg":"DNS не изменён. "+errors[0]}
         # 2) Ноды: снять edge-блоки. Без NODE_SSH_ENABLED живьём ничего не разворачивали
         #    → снимать нечего (не блокируем).
         node_targets = [t for t in targets if not t["is_master"]]
@@ -261,12 +257,12 @@ async def api_edge_domain_delete(request: Request):
                     removed["nodes"].append({"ip": t["ip"], "ok": False, "msg": type(e).__name__})
                     errors.append(f"нода {t['ip']}: {type(e).__name__}")
 
-        # 3) Мастер-блок (если мастер — цель домена).
-        if any(t["is_master"] for t in targets):
-            mr = await edge_master.remove_master_block(name)
-            removed["master"] = {"ok": bool(mr.get("ok")), "msg": mr.get("msg") or ""}
-            if not mr.get("ok"):
-                errors.append(f"master-блок не снят: {mr.get('msg') or 'ошибка nginx'}")
+        if d["edge_live"]:
+            try:
+                await edge_flow.master(d,{},True)
+                removed["master"]={"ok":True}
+            except Exception:
+                errors.append("Не удалось снять блок nginx мастера.")
 
     # СТРОГО: любая проваленная задача снятия → НЕ удаляем строку (если не force).
     if cleanup and errors and not force:
@@ -295,7 +291,8 @@ async def api_edge_domain_target_add(request: Request):
         return _need_login_json()
     data = await request.json()
     ip = (data.get("ip") or "").strip()
-    if not ed.valid_ip(ip):
+    ip=inv.public(ip)
+    if not ip:
         return {"status": "error", "msg": "Неверный IP"}
     sid = data.get("server_id")
     sid = int(sid) if sid not in (None, "", "master") else None
@@ -346,81 +343,66 @@ async def api_edge_domain_plans(request: Request):
 # ──────────── Раскатка серта+прокси на ноды (LIVE-INFRA, dry-run деф.) ────────
 @router.post("/api/edge-domain/deploy")
 async def api_edge_domain_deploy(request: Request):
-    """Раскатать (серт+nginx-прокси) edge-домен на его ЦЕЛЕВЫЕ НОДЫ. Серт берётся с
-    МАСТЕРА (выпуск на мастере + раздача), конфиг строит edge_proxy, запись — node-agent
-    `set-edge-site` (nginx -t + откат). dry_run=True (деф.) — ноды только показывают, что
-    изменят. remove=True — снять. За NODE_SSH_ENABLED. Мастер (цель без server_id)
-    настраивается ОТДЕЛЬНО (рунбук sub-cdn-host.md) — тут только ноды."""
+    return await _operate(request,"deploy")
+
+
+async def _operate(request,op):
     if not _is_authed(request):
         return _need_login_json()
-    data = await request.json()
-    dry = data.get("dry_run", True) is not False
-    remove = bool(data.get("remove"))
-    async with request.app.state.db.acquire() as conn:
-        d = await ed.get_domain(conn, int(data["domain_id"]))
-    if not d:
-        return {"status": "error", "msg": "домен не найден"}
-    master_addr = config.EDGE_MASTER_ADDR
-    if not remove and not master_addr:
-        return {"status": "error",
-                "msg": "Не задан EDGE_MASTER_ADDR (стабильный адрес мастера для proxy_pass) "
-                       "в business_settings — иначе петля. Пример: stability.sihavpn.site"}
-    # Серт мастера (только для раскатки). master_cert_dir (пер-домен) важнее дефолта.
-    cert_pem = key_pem = ""
-    if not remove:
-        fc, kp = edge_proxy.master_cert_paths(
-            d["name"], d.get("master_cert_dir") or "", config.EDGE_CERT_MASTER_TMPL)
-        try:
-            with open(fc, encoding="utf-8") as f:
-                cert_pem = f.read()
-            with open(kp, encoding="utf-8") as f:
-                key_pem = f.read()
-        except Exception as e:  # noqa: BLE001
-            return {"status": "error",
-                    "msg": f"Серт мастера не прочитан ({fc}): {type(e).__name__}. Выпусти серт "
-                           f"на мастере или задай «путь серта на мастере» в карточке домена."}
-    # Цели — только НОДЫ (server_id не NULL); мастер настраивается отдельно.
-    node_targets = [t for t in ed.cert_targets(d.get("targets") or []) if not t["is_master"]]
-    had_master = any(t["is_master"] for t in ed.cert_targets(d.get("targets") or []))
-    if not node_targets:
-        return {"status": "error",
-                "msg": "Нет целевых НОД (только мастер/пусто). Добавь ноды в цели домена."}
-    serve_lk = bool(d.get("serve_lk"))
-    results = []
-    for t in node_targets:
-        r = await node_orchestrator.push_edge_site(
-            t["server_id"], d["name"], purpose=d["purpose"],
-            sub_path=config.SUB_PATH, master_addr=master_addr,
-            cert_pem=cert_pem, key_pem=key_pem, dry_run=dry, remove=remove,
-            serve_lk=serve_lk)
-        results.append({"ip": t["ip"], **r})
-    async with request.app.state.db.acquire() as conn:
-        await audit_log.log_action(
-            conn, audit_log.admin_who(request), "edge_domain.deploy",
-            target=f"edge_domain={d['id']}",
-            details={"dry_run": dry, "remove": remove, "nodes": len(node_targets),
-                     "ok": sum(1 for r in results if r.get("ok"))})
-    out = {"status": "ok", "results": results}
-    # Мастер — тоже цель: настраиваем его server-блок АВТО (edge_master, бэкенд на мастере).
-    # Раньше было «делай руками по sub-cdn-host.md». dry_run — только анонс.
-    if had_master:
-        if dry:
-            out["master_note"] = "Мастер в целях: при живой раскатке server-блок на мастере настроится авто."
-        elif remove:
-            mr = await edge_master.remove_master_block(d["name"])
-            out["master_note"] = ("master-блок снят с мастера" if mr.get("ok")
-                                   else f"master-блок НЕ снят: {mr.get('msg')}")
-        else:
-            mr = await edge_master.sync_master_block(
-                d["name"], purpose=d["purpose"], sub_path=config.SUB_PATH,
-                master_cert_dir=d.get("master_cert_dir") or "", serve_lk=serve_lk)
-            out["master_note"] = ("✅ master-блок настроен (серт домена + proxy на sihaweb)"
-                                  if mr.get("ok")
-                                  else f"⚠️ master-блок НЕ настроен: {mr.get('msg')}")
-    return out
+    try:
+        data=await request.json()
+        async with request.app.state.db.acquire() as c:
+            return await edge_flow.run(c,int(data["domain_id"]),op,data.get("dry_run") is not False,
+                                       data.get("remove") is True,audit_log.admin_who(request))
+    except ValueError as exc:
+        return {"status":"error","msg":str(exc)}
 
 
 # ──────────── Pre-flight: проверка нод ДО постановки A-записей ───────────────
+@router.post("/api/edge-domain/host-key")
+async def api_edge_host_key(request: Request):
+    if not _is_authed(request):
+        return _need_login_json()
+    from core import node_ssh
+    from pathlib import Path
+    import asyncssh
+    import tempfile
+    data=await request.json()
+    sid=data.get("server_id")
+    if type(sid)!=int:
+        return {"status":"error","msg":"Выберите ноду."}
+    async with request.app.state.db.acquire() as c:
+        row=await c.fetchrow("""SELECT host,ssh_port FROM servers WHERE id=$1 AND is_active
+            AND EXISTS(SELECT 1 FROM edge_domain_targets WHERE server_id=$1)""",sid)
+    if not row or not inv.public(row["host"]):
+        return {"status":"error","msg":"Нужна активная нода домена с публичным IP."}
+    host=inv.public(row["host"])
+    port=int(row["ssh_port"] or config.NODE_SSH_PORT)
+    try:
+        async with node_ssh._lock_for(sid):
+            async with asyncio.timeout(12):
+                key=await asyncssh.get_server_host_key(host,port,config=None,server_host_key_algs=['ssh-ed25519'])
+            fingerprint=key.get_fingerprint('sha256')
+            if not data.get('confirm'):
+                return dict(status='ok',host=host,port=port,fingerprint=fingerprint)
+            if (data.get('host'),data.get('port'),data.get('confirm'))!=(host,port,fingerprint):
+                return {"status":"error","msg":"Адрес или ключ изменился. Повторите сверку."}
+            import ipaddress
+            folder=Path(os.environ["IMPERIA_OWNER_DIR"])/"edge-hosts"
+            folder.mkdir(mode=0o700,exist_ok=True)
+            dest=folder/f"{ipaddress.ip_address(host).packed.hex()}-{port}.pub"
+            endpoint=host if port==22 else f'[{host}]:{port}'
+            with tempfile.NamedTemporaryFile(dir=folder,delete=False) as f:
+                f.write(endpoint.encode()+b" "+key.export_public_key())
+            os.replace(f.name,dest)
+        async with request.app.state.db.acquire() as c:
+            await audit_log.log_action(c,audit_log.admin_who(request),'edge_domain.host_key',
+                                       target=f'server={sid}',details={'fingerprint':fingerprint})
+        return {"status":"ok"}
+    except Exception:
+        return {"status":"error","msg":"Не удалось получить или сохранить ключ хоста. Проверьте SSH и порт."}
+
+
 @router.post("/api/edge-domain/preflight")
 async def api_edge_domain_preflight(request: Request):
     """Проверить, что проксирование edge-домена через КАЖДУЮ цель работает: верный
@@ -432,8 +414,9 @@ async def api_edge_domain_preflight(request: Request):
         return _need_login_json()
     data = await request.json()
     scope = (data.get("scope") or "targets").strip()
-    master_ips = ed.parse_ip_list(config.EDGE_MASTER_IPS)
     async with request.app.state.db.acquire() as conn:
+        state=await inv.sync(conn)
+        master_ips=inv.active(state['items'])
         d = await ed.get_domain(conn, int(data["domain_id"]))
         if not d:
             return {"status": "error", "msg": "домен не найден"}
@@ -444,14 +427,20 @@ async def api_edge_domain_preflight(request: Request):
         cand, _sk = ed.node_targets_for_domain(servers, d["purpose"], master_ips=master_ips)
         targets = ed.cert_targets(cand)
     else:
-        targets = ed.cert_targets(d.get("targets") or [])
+        targets = ed.cert_targets(inv.targets(d,state["items"]))
     if not targets:
         return {"status": "error",
                 "msg": "Нет целей для проверки. Добавь цели домена или проверь кандидатов (scope=candidates)."}
     for t in targets:
         t["name"] = "мастер" if t["is_master"] else name_by_sid.get(t.get("server_id"), t["ip"])
-    results = await edge_preflight.run_preflight(
-        d["name"], targets, purpose=d["purpose"], sub_path=config.SUB_PATH)
+    results=[]
+    async with request.app.state.db.acquire() as conn:
+        for t in targets:
+            try:
+                await edge_flow.verify(conn,d,[t],edge_flow.upstream(state["items"]))
+                results.append(dict(t,ok=True,status="ok",reason="TLS и адрес отправителя проверены"))
+            except ValueError as exc:
+                results.append(dict(t,ok=False,status="proxy_fail",reason=str(exc)))
     summary = edge_preflight.summarize(results)
     async with request.app.state.db.acquire() as conn:
         await audit_log.log_action(
@@ -459,106 +448,18 @@ async def api_edge_domain_preflight(request: Request):
             target=f"edge_domain={d['id']}",
             details={"scope": scope, **summary})
     return {"status": "ok", "results": results, "summary": summary,
-            "scope": scope, "probe": edge_preflight.probe_path(d["purpose"], config.SUB_PATH)}
+            "scope": scope, "probe":edge_flow.CHECK}
 
 
 # ──────────── 2.4-CF: автопуш A-записей в Cloudflare (dry-run деф.) ───────────
 @router.post("/api/edge-domain/dns-push")
 async def api_edge_domain_dns_push(request: Request):
-    """Пушнуть A-записи edge-домена в Cloudflare (list/create/update/delete по
-    реестру целей). ТОЛЬКО `dns_provider='cloudflare'` (Selectel/manual — вручную).
-    План считает чистая `cloudflare.reconcile_a_records`; dry_run=True (деф.) — только
-    показать. Токен `CF_API_TOKEN` (credstore). proxied — из карточки домена."""
-    if not _is_authed(request):
-        return _need_login_json()
-    data = await request.json()
-    dry = data.get("dry_run", True) is not False
-    async with request.app.state.db.acquire() as conn:
-        d = await ed.get_domain(conn, int(data["domain_id"]))
-    if not d:
-        return {"status": "error", "msg": "домен не найден"}
-    if d.get("dns_provider") != "cloudflare":
-        return {"status": "error",
-                "msg": "Автопуш только для Cloudflare-доменов (у Selectel/manual A-записи вручную)."}
-    cname = (d.get("cname_target") or "").strip()
-    if cname:
-        # CNAME-режим: ведём ОДИН CNAME → cname_target (A-записи несовместимы → сносятся).
-        r = await cloudflare.push_domain_cname(
-            d["name"], cname, proxied=bool(d.get("proxied")), dry_run=dry)
-    else:
-        desired = ed.desired_a_records(d.get("targets") or [])
-        if not desired:
-            return {"status": "error", "msg": "Нет целевых IP у домена — добавь цели (или задай CNAME)."}
-        r = await cloudflare.push_domain_a_records(
-            d["name"], desired, proxied=bool(d.get("proxied")), dry_run=dry)
-    async with request.app.state.db.acquire() as conn:
-        await audit_log.log_action(
-            conn, audit_log.admin_who(request), "edge_domain.dns_push",
-            target=f"edge_domain={d['id']}",
-            details={"dry_run": dry, "ok": r.get("ok"), "zone": r.get("zone"),
-                     "plan": r.get("plan"), "applied": r.get("applied")})
-    return {"status": "ok" if r.get("ok") else "error",
-            "result": r, "msg": cloudflare.summary_line(r)}
-
-
-# ──────────── Выпуск серта домена на МАСТЕРЕ (Let's Encrypt, из админки) ──────
-_ISSUE_CERT_SH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-    "scripts", "issue_sub_cert.sh")
+    return await _operate(request,"dns")
 
 
 @router.post("/api/edge-domain/issue-cert")
 async def api_edge_domain_issue_cert(request: Request):
-    """Выпустить Let's Encrypt серт домена НА МАСТЕРЕ (`issue_sub_cert.sh --cert-only`:
-    certbot DNS-01 Cloudflare, без nginx-блока). На успехе проставляет
-    `master_cert_dir` домена → «Раскатать серт+прокси» найдёт серт. dry_run — проверка.
-    Нужен `/etc/letsencrypt/cloudflare.ini` (CF-токен) ИЛИ CERTBOT_WEBROOT на мастере."""
-    if not _is_authed(request):
-        return _need_login_json()
-    data = await request.json()
-    dry = bool(data.get("dry_run"))
-    async with request.app.state.db.acquire() as conn:
-        d = await ed.get_domain(conn, int(data["domain_id"]))
-    if not d:
-        return {"status": "error", "msg": "домен не найден"}
-    if not os.path.isfile(_ISSUE_CERT_SH):
-        return {"status": "error", "msg": f"скрипт не найден: {_ISSUE_CERT_SH}"}
-    argv = ["bash", _ISSUE_CERT_SH, "--domain", d["name"], "--cert-only"]
-    if dry:
-        argv.append("--dry-run")
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=180)  # DNS-01 propagation
-    except TimeoutError:
-        proc.kill()
-        return {"status": "error", "msg": "таймаут certbot (180с)"}
-    except Exception as e:  # noqa: BLE001
-        return {"status": "error", "msg": f"запуск certbot: {type(e).__name__}: {e}"}
-    text = (out or b"").decode("utf-8", "replace")
-    res: dict = {}
-    for ln in text.splitlines():            # последняя JSON-строка вывода скрипта
-        s = ln.strip()
-        if s.startswith("{"):
-            try:
-                res = json.loads(s)
-            except ValueError:
-                pass
-    ok = bool(res.get("ok"))
-    # Живой успех с резолвленным каталогом → проставить master_cert_dir домена.
-    if ok and not dry and res.get("cert_dir"):
-        try:
-            async with request.app.state.db.acquire() as conn:
-                await ed.set_master_cert_dir(conn, int(d["id"]), res["cert_dir"])
-        except Exception as e:  # noqa: BLE001
-            log.warning("set master_cert_dir fail dom=%s: %s", d["id"], e)
-    async with request.app.state.db.acquire() as conn:
-        await audit_log.log_action(
-            conn, audit_log.admin_who(request), "edge_domain.issue_cert",
-            target=f"edge_domain={d['id']}",
-            details={"ok": ok, "dry": dry, "cert_dir": res.get("cert_dir")})
-    return {"status": "ok" if ok else "error", "result": res,
-            "msg": res.get("msg") or (text[-500:] if not res else "нет ответа скрипта")}
+    return await _operate(request,"cert")
 
 
 # ───────────────────────── 2.1: версия прода (read-only) ─────────────────────

@@ -1,0 +1,10 @@
+[Unit]
+Description=Restore VPN Imperia access certificates from credentials
+Before=nginx.service imperia-edge.socket
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/imperia-edge.conf
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/imperia-edge.py --restore
+RemainAfterExit=true
+[Install]
+WantedBy=multi-user.target

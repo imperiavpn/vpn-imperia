@@ -2478,10 +2478,7 @@ async function egressKeyBek(){
 // нод) + nginx -t + reload. Чтобы заход через ноду не ломал admin-whitelist. Авто-синк
 // при добавлении/удалении сервера; эта кнопка — вручную. Гейт MASTER_REAL_IP_AUTOSYNC_ENABLED.
 async function syncNodeRealIp(){
-  if(!await uiConfirm('Пересобрать master-nginx real_ip из IP нод и сделать nginx reload?\n\n'
-    + 'Доверит IP всех нод (set_real_ip_from), чтобы заход через ноду не ломал доступ в '
-    + 'админку. nginx -t проверяется, при провале — ОТКАТ (nginx не трогается).\n'
-    + 'Требует MASTER_REAL_IP_AUTOSYNC_ENABLED и бэкенд на мастере.'))return;
+  if(!await uiConfirm('Обновить доверенные IP активных нод для доменов доступа? Админка остаётся закрытой. Перед применением будет выполнен nginx -t.'))return;
   let resp,j;
   try{ resp=await fetch('/admin/api/nodes/realip-sync',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({})}); }
   catch(e){ alert('❌ Ошибка сети: '+e.message); return; }
@@ -5220,27 +5217,29 @@ async function saveLanding(){
    вручную (показываем нужные), Cloudflare — через API (позже). Серт на ноды+мастер —
    отдельным шагом. Эндпоинты зовут чистый stores/edge_domains (валидация/анти-локаут). */
 let edgeDomains=[], edgePlans=[], edgeServers=[], edgeMasterIps=[];
-let masterIpRows=[], mipDraft=[];
-
-// ── IP мастера: сводка + модалка с галочками входящий/исходящий ──
+let masterIpRows=[], mipDraft=[], edgeSync={}, mipRevision=0;
+function ipLabel(r){
+  return [r.ip.includes(':')?'AAAA':'A', r.external?'Ручной / внешний':r.present?r.iface:'Нет на интерфейсе',
+          r.routed?'Маршрут ОС':''].filter(Boolean).join(' · ');
+}
 function renderMasterIpsSummary(){
-  const el=document.getElementById('master-ips-summary'); if(!el) return;
-  const rows=masterIpRows||[];
-  if(!rows.length){ el.innerHTML='<span class="text-yellow-500">IP мастера не заданы.</span> Нажми «Настроить» и добавь (можно взять из EDGE_MASTER_IPS).'; return; }
-  el.innerHTML=rows.map(r=>{
-    const inb=r.inbound?'<span class="text-green-400" title="попадает в авто-A-записи"><i class="fa-solid fa-arrow-down"></i> вход</span>':'<span class="text-gray-600" title="не в A-записях"><i class="fa-solid fa-arrow-down"></i> вход</span>';
-    const outb=r.outbound?'<span class="text-blue-400" title="выход в интернет"><i class="fa-solid fa-arrow-up"></i> выход</span>':'<span class="text-gray-600"><i class="fa-solid fa-arrow-up"></i> выход</span>';
-    return '<div class="flex items-center gap-3 flex-wrap py-0.5"><code class="text-gray-200">'+esc(r.ip)+'</code> '+inb+' '+outb+'</div>';
-  }).join('');
+  const el=document.getElementById('master-ips-summary');
+  if(!el)return;
+  el.innerHTML=masterIpRows.map(r=>'<div class="flex items-center gap-3 flex-wrap py-1"><code class="break-all">'+esc(r.ip)+'</code><span class="'+(!r.external&&!r.present?'text-yellow-400':'text-gray-400')+'">'+esc(ipLabel(r))+'</span>'
+    +(r.inbound&&(r.present||r.external)?'<span class="text-green-400">Входящий</span>':'')
+    +(r.outbound&&(r.present||r.external)?'<span class="text-blue-400">Исходящий</span>':'')+'</div>').join('')||'Публичных адресов пока нет';
+  const notice=[edgeSync.warning,...(edgeSync.reviews||[]).map(r=>'Нода #'+r.server_id+' · обновите '+r.reason)].filter(Boolean);
+  for(const text of notice){
+    const line=document.createElement('p');line.className='text-amber-400';line.textContent=text;el.append(line);
+  }
 }
 async function openMasterIpsModal(){
-  // Тянем свежий реестр (+ легаси-подсказку, если пусто).
-  let j; try{ j=await(await fetch('/admin/api/master-ips')).json(); }catch(e){ alert('Сбой сети'); return; }
-  let rows=(j&&j.items)||[];
-  if(!rows.length && j && (j.legacy_ips||[]).length){
-    rows=j.legacy_ips.map(ip=>({ip:ip,inbound:true,outbound:true}));   // предзаполнить из EDGE_MASTER_IPS
-  }
-  mipDraft=rows.map(r=>({ip:r.ip,inbound:r.inbound!==false,outbound:r.outbound!==false}));
+  const j=await(await fetch('/admin/api/master-ips',{cache:'no-store'})).json();
+  if(j.status!=='ok')return alert('Не удалось прочитать реестр.');
+  mipDraft=j.items.map(r=>({...r}));
+  mipRevision=j.revision;
+  document.getElementById('mip-auto').checked=j.auto_new;
+  document.getElementById('mip-sync').checked=j.auto_dns;
   renderMipRows();
   const err=document.getElementById('mip-err'); if(err) err.classList.add('hidden');
   const m=document.getElementById('master-ips-modal'); if(m){ m.classList.remove('hidden'); m.classList.add('flex'); }
@@ -5250,7 +5249,7 @@ function mipAdd(){
   const inp=document.getElementById('mip-new'); const ip=(inp.value||'').trim();
   if(!ip) return;
   if(mipDraft.some(r=>r.ip===ip)){ inp.value=''; return; }
-  mipDraft.push({ip:ip,inbound:true,outbound:true}); inp.value=''; renderMipRows();
+  mipDraft.push({ip,external:true,inbound:true,outbound:false}); inp.value=''; renderMipRows();
 }
 function mipDel(i){ mipDraft.splice(i,1); renderMipRows(); }
 function mipToggle(i,field){
@@ -5258,24 +5257,17 @@ function mipToggle(i,field){
 }
 function renderMipRows(){
   const box=document.getElementById('mip-rows'); if(!box) return;
-  const single=mipDraft.length===1;
-  // Сколько входящих/исходящих — чтобы не дать снять последний.
-  const nIn=mipDraft.filter(r=>r.inbound).length, nOut=mipDraft.filter(r=>r.outbound).length;
-  if(!mipDraft.length){ box.innerHTML='<div class="text-gray-500 text-sm py-3">Нет IP. Добавь хотя бы один.</div>'; return; }
   box.innerHTML=mipDraft.map((r,i)=>{
-    // Один IP → галочки форсированы и залочены. Иначе нельзя снять последний вход/выход.
-    const inLock = single || (r.inbound && nIn<=1);
-    const outLock= single || (r.outbound && nOut<=1);
+    const inLock=false, outLock=false;
     const chk=(on,lock,field,label,color)=>'<label class="inline-flex items-center gap-1 text-xs '+(lock?'opacity-60':'cursor-pointer')+'">'
       +'<input type="checkbox" '+(on?'checked':'')+' '+(lock?'disabled':'')+' onchange="mipToggle('+i+',\''+field+'\')"> <span class="'+color+'">'+label+'</span></label>';
     return '<div class="flex items-center gap-3 flex-wrap bg-gray-900/40 border border-gray-700 rounded-lg px-3 py-2">'
-      +'<code class="text-gray-200 flex-1 min-w-[140px] break-all">'+esc(r.ip)+'</code>'
+      +'<code class="text-gray-200 flex-1 min-w-[140px] break-all">'+esc(r.ip)+' · '+esc(ipLabel(r))+'</code>'
       +chk(r.inbound,inLock,'inbound','входящий','text-green-300')
       +chk(r.outbound,outLock,'outbound','исходящий','text-blue-300')
-      +'<button onclick="mipDel('+i+')" class="text-gray-500 hover:text-red-400 text-sm" title="Удалить IP"'+(single?' disabled':'')+'><i class="fa-solid fa-trash"></i></button>'
+      +'<button onclick="mipDel('+i+')" class="text-gray-500 hover:text-red-400 text-sm" title="Удалить IP"'+(!r.external?' disabled':'')+'><i class="fa-solid fa-trash"></i></button>'
       +'</div>';
-  }).join('')
-    + (single?'<div class="text-xs text-gray-500 mt-1">Один IP — обе галочки обязательны (снять нельзя).</div>':'');
+  }).join('');
 }
 async function mipSave(){
   const err=document.getElementById('mip-err');
@@ -5284,7 +5276,7 @@ async function mipSave(){
   if(!mipDraft.length){ if(err){err.textContent='Нужен хотя бы один IP.';err.classList.remove('hidden');} return; }
   if(btn){ btn.disabled=true; btn.classList.add('opacity-50'); }
   let j;
-  try{ j=await(await fetch('/admin/api/master-ips/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ips:mipDraft})})).json(); }
+  try{ j=await(await fetch('/admin/api/master-ips/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ips:mipDraft,revision:mipRevision,auto_new:document.getElementById('mip-auto').checked,auto_dns:document.getElementById('mip-sync').checked})})).json(); }
   catch(e){ if(err){err.textContent='Сбой сети';err.classList.remove('hidden');} if(btn){btn.disabled=false;btn.classList.remove('opacity-50');} return; }
   if(btn){ btn.disabled=false; btn.classList.remove('opacity-50'); }
   if(j.status!=='ok'){ if(err){err.textContent=j.msg||'Ошибка';err.classList.remove('hidden');} return; }
@@ -5303,7 +5295,7 @@ async function loadEdgeDomains(){
       fetch('/admin/api/servers').then(r=>r.json()),
     ]);
     edgeDomains=dj.items||[]; edgePlans=pj.items||[]; edgeServers=sj.servers||[]; edgeMasterIps=dj.master_ips||[];
-    masterIpRows=dj.master_ip_rows||[];
+    masterIpRows=dj.master_ip_rows||[];edgeSync=dj.sync||{};
   }catch(e){ if(box) box.innerHTML='<div class="text-red-400 text-center py-8">Сбой загрузки</div>'; return; }
   renderMasterIpsSummary();
   if(!box) return;
@@ -5311,29 +5303,42 @@ async function loadEdgeDomains(){
   if(!edgeDomains.length){ box.innerHTML=hdr+'<div class="text-gray-500 text-center py-8">Пусто. Добавьте домен и выберите, на какие IP (ноды + мастер) он указывает.</div>'; return; }
   box.innerHTML=hdr+edgeDomains.map(edgeDomainCard).join('');
 }
-// IP мастера (идут в A-записи site/tg_app при «Заполнить из нод»). Правятся в
-// Файлы → business_settings → EDGE_MASTER_IPS (мастер не является нодой в servers).
 function edgeMasterHeader(){
-  const ips=edgeMasterIps||[];
-  const list=ips.length?('<code class="text-gray-300">'+ips.map(esc).join(', ')+'</code>'):'<span class="text-yellow-500">не заданы</span>';
-  return `<div class="bg-gray-800/60 border border-gray-700 rounded-xl p-3 mb-4 text-xs text-gray-400">
-    <i class="fa-solid fa-server mr-1"></i>IP мастера (в A-записи site/tg_app при «Заполнить из нод»): ${list}
-    <span class="text-gray-600"> · правится в Файлы → business_settings → <code>EDGE_MASTER_IPS</code></span></div>`;
+  return '<p class="text-sm text-gray-400 mb-4">Доступные входящие IP · '+(edgeMasterIps.map(esc).join(', ')||'нет')+' · Автосинхронизация DNS '+(edgeSync.auto_dns?'включена':'выключена')+'</p>';
 }
 function edgeServerName(sid){
   if(sid==null) return 'мастер';
   const s=edgeServers.find(x=>x.id===sid);
   return s?(s.display_name||s.name||('#'+sid)):('#'+sid);
 }
+async function edgeHostKey(id){
+  const call=async data=>{
+    const j=await (await fetch('/admin/api/edge-domain/host-key',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({server_id:id,...data})})).json();
+    if(j.status!=='ok')throw Error(j.msg||'Ошибка проверки ключа');
+    return j;
+  };
+  try{
+    const {host,port,fingerprint}=await call({});
+    if(!await uiConfirm('Нода #'+id+' · '+host+' · SSH '+port+'\n\n'+fingerprint+
+      '\n\nСверьте отпечаток ED25519 в консоли VPS командой\nssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub\n\nТолько при полном совпадении замените сохранённый ключ.',{title:'Проверка ключа хоста',okText:'Отпечаток совпадает'}))return;
+    await call({host,port,confirm:fingerprint});
+    alert('Ключ хоста подтверждён. Повторите проверку целей.');
+  }catch(e){alert(e.message);}
+}
 function edgeDomainCard(d){
   const dot=d.enabled?'bg-green-500':'bg-gray-600';
   const targets=(d.targets||[]).map(t=>
     `<span class="inline-flex items-center gap-1 bg-gray-700/70 rounded-lg px-2 py-1 text-xs">
        <span class="text-gray-200">${esc(t.ip)}</span><span class="text-gray-500">(${esc(edgeServerName(t.server_id))})</span>
+       ${t.server_id?'<button class="text-cyan-300" onclick="edgeHostKey('+Number(t.server_id)+')">Ключ SSH</button>':''}
        <button onclick="edgeRemoveTarget(${d.id},'${esc(t.ip)}')" class="text-red-400 hover:text-red-300 ml-1"><i class="fa-solid fa-xmark"></i></button>
      </span>`).join(' ')||'<span class="text-xs text-gray-500">нет целей — добавьте IP</span>';
-  const arec=(d.a_records&&d.a_records.length)?
-    `<div class="text-xs text-gray-400 mt-2">A-записи для DNS: <code class="text-gray-300">${d.a_records.map(esc).join(', ')}</code>${d.dns_provider==='selectel'?' <span class="text-yellow-500">← вбить в Selectel вручную</span>':''}</div>`:'';
+  const arec=[['A',d.a_records],['AAAA',d.aaaa_records]].filter(([,ips])=>ips?.length).map(([type,ips])=>
+    '<div class="text-xs text-gray-400 mt-2">'+type+' · <code class="break-all">'+ips.map(esc).join(', ')+'</code></div>').join('')
+    +(d.follow_master?'<p class="text-xs text-cyan-300">Использует входящие IP мастера</p>':'')
+    +(d.dns_pending?'<p class="text-xs text-yellow-400">Ожидает синхронизации DNS</p>':'')
+    +(d.edge_warning?'<p class="text-xs text-amber-400">'+esc(d.edge_warning)+'</p>':'');
   let plansBlock='';
   if(d.has_plans){
     const chosen=new Set((d.plan_ids||[]).map(Number));
@@ -5357,7 +5362,7 @@ function edgeDomainCard(d){
         <button onclick="edgeDeleteDomain(${d.id})" class="bg-red-600/20 text-red-400 hover:bg-red-600/30 w-9 h-9 rounded-lg"><i class="fa-solid fa-trash-can"></i></button>
       </div>
     </div>
-    <div class="mt-3"><div class="text-xs text-gray-500 mb-1">Целевые IP (A-записи):</div><div class="flex flex-wrap gap-2 items-center">${targets}</div></div>
+    <div class="mt-3"><div class="text-xs text-gray-500 mb-1">Целевые IP (A / AAAA):</div><div class="flex flex-wrap gap-2 items-center">${targets}</div></div>
     ${arec}
     <div class="mt-2 flex flex-wrap gap-2 items-center">
       <input id="edge-ip-${d.id}" placeholder="IP (напр. 1.2.3.4)" class="bg-gray-900 border border-gray-700 rounded px-2 py-1 text-xs w-44">
@@ -5367,9 +5372,9 @@ function edgeDomainCard(d){
     </div>
     ${plansBlock}
     ${d.dns_provider==='cloudflare'?`<div class="mt-3 border-t border-gray-700/60 pt-2 flex flex-wrap items-center gap-2">
-      <span class="text-xs text-gray-500">${d.cname_target?('CNAME → <code class="text-gray-300">'+esc(d.cname_target)+'</code>'):'A-записи'} в Cloudflare${d.proxied?' (proxied)':' (DNS-only)'}:</span>
+      <span class="text-xs text-gray-500">${d.cname_target?('CNAME → <code class="text-gray-300">'+esc(d.cname_target)+'</code>'):'A/AAAA-записи'} в Cloudflare${d.proxied?' (proxied)':' (DNS-only)'}:</span>
       <button onclick="edgeDnsPush(${d.id},true)" class="text-xs bg-blue-500/20 text-blue-300 hover:bg-blue-500/30 px-2 py-1 rounded">Dry-run</button>
-      <button onclick="edgeDnsPush(${d.id},false)" class="text-xs bg-green-600/20 text-green-300 hover:bg-green-600/30 px-2 py-1 rounded">${d.cname_target?'Пушнуть CNAME':'Пушнуть A-записи'}</button>
+      <button onclick="edgeDnsPush(${d.id},false)" class="text-xs bg-green-600/20 text-green-300 hover:bg-green-600/30 px-2 py-1 rounded">${d.cname_target?'Пушнуть CNAME':'Синхронизировать A/AAAA'}</button>
     </div>`:''}
     <div class="mt-3 border-t border-gray-700/60 pt-2 flex flex-wrap items-center gap-2">
       <span class="text-xs text-gray-500">Серт на мастере (Let's Encrypt, DNS-01 CF):</span>
@@ -5443,14 +5448,14 @@ async function edgePreflight(did,scope){
   const head=(s.all_ok?'✅ Все цели ОК':('⚠️ Проблемные: '+(s.fail||0)+' из '+(s.total||0)))
     +'  ·  проба: '+(j.probe||'/')+'  ·  '+(j.scope||'targets');
   const tail=s.all_ok
-    ?'\n\nМожно ставить A-записи этих нод в DNS.'
+    ?'\n\nМожно ставить A/AAAA-записи этих нод в DNS.'
     :'\n\n🔴 cert_fail = мульти-IP/битый серт (перераскатай edge-блок на ноду обновлённым node-agent). 🔴 proxy_fail = петля/мастер лёг. ⚠️ unreachable = нода недоступна. НЕ ставь A-запись сломанной ноды.';
   if(res)res.textContent=head+'\n\n'+(lines.join('\n')||'нет целей')+tail;
 }
 // Выпустить серт домена НА МАСТЕРЕ (Let's Encrypt, DNS-01 CF, без nginx-блока).
 // На успехе бэкенд проставит master_cert_dir → «Раскатать серт+прокси» найдёт серт.
 async function edgeIssueCert(did,dry){
-  if(!dry && !await uiConfirm('Выпустить Let\'s Encrypt серт домена НА МАСТЕРЕ?\n\ncertbot DNS-01 Cloudflare (нужен /etc/letsencrypt/cloudflare.ini с CF-токеном). На успехе проставит «путь серта на мастере» домену. Сначала прогони Dry-run.'))return;
+  if(!dry && !await uiConfirm('Выпустить Let\'s Encrypt серт домена НА МАСТЕРЕ?\n\nDNS-01 через активную интеграцию Cloudflare. Ключ останется на мастере до доставки на выбранные ноды.'))return;
   const res=document.getElementById('edge-deploy-'+did);
   if(res){res.classList.remove('hidden');res.textContent='Выпускаю серт (до ~2 мин, DNS-01 propagation)… не закрывай.';}
   let j;
@@ -5469,7 +5474,7 @@ async function edgeIssueCert(did,dry){
 // план (создать/обновить/удалить/без изменений), живьём — применяет. Вывод — в тот
 // же <pre id="edge-deploy-*">. Ошибки не глотаем (status + errors).
 async function edgeDnsPush(did,dry){
-  if(!dry && !await uiConfirm('Пушнуть A-записи в Cloudflare ЖИВЬЁМ?\n\nСоздаст/обновит/удалит A-записи зоны по целевым IP домена. Сначала прогони Dry-run.'))return;
+  if(!dry && !await uiConfirm('Синхронизировать A/AAAA в Cloudflare ЖИВЬЁМ?\n\nСоздаст/обновит/удалит A/AAAA-записи зоны по целевым IP домена. Сначала прогони Dry-run.'))return;
   const res=document.getElementById('edge-deploy-'+did);
   if(res){res.classList.remove('hidden');res.textContent='Выполняю…';}
   let j;
@@ -5495,6 +5500,7 @@ function openEdgeDomainModal(id){
   document.getElementById('ed-provider').value=d?d.dns_provider:'selectel';
   document.getElementById('ed-proxied').checked=d?!!d.proxied:false;
   document.getElementById('ed-enabled').checked=d?!!d.enabled:true;
+  document.getElementById('ed-follow').checked=!!d?.follow_master;
   document.getElementById('ed-notes').value=d?(d.notes||''):'';
   document.getElementById('ed-mcert').value=d?(d.master_cert_dir||''):'';
   document.getElementById('ed-cname').value=d?(d.cname_target||''):'';
@@ -5511,6 +5517,7 @@ async function saveEdgeDomain(){
     proxied:document.getElementById('ed-proxied').checked,
     enabled:document.getElementById('ed-enabled').checked,
     notes:document.getElementById('ed-notes').value.trim(),
+    follow_master:document.getElementById('ed-follow').checked,
     master_cert_dir:document.getElementById('ed-mcert').value.trim(),
     cname_target:document.getElementById('ed-cname').value.trim(),
     serve_lk:(document.getElementById('ed-serve-lk')||{}).checked||false,
@@ -5520,7 +5527,7 @@ async function saveEdgeDomain(){
   if(j.status==='ok'){closeModal();loadEdgeDomains();}else alert(j.msg||'Ошибка');
 }
 async function edgeDeleteDomain(id){
-  if(!await uiConfirm('Удалить домен? СНАЧАЛА снимет: A-записи в Cloudflare + edge-блоки нод + master-блок. '
+  if(!await uiConfirm('Удалить домен? СНАЧАЛА снимет: A/AAAA-записи в Cloudflare + edge-блоки нод + master-блок. '
     +'Если что-то не снимется — домен НЕ удалится (чтобы не осталось висящих записей). Продолжить?'))return;
   await _edgeDoDelete(id,false);
 }
@@ -5530,7 +5537,7 @@ async function _edgeDoDelete(id,force){
   try{ j=await(await fetch('/admin/api/edge-domain/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,force})})).json(); }
   catch(e){ alert('❌ Сбой сети: '+e.message); return; }
   const rm=j.removed||{};
-  const _dns=()=>{ const x=rm.dns; if(!x) return ''; if(x.ok===true) return 'A-записи CF сняты ('+(x.removed||0)+')'; if(x.ok===null) return 'A-записи: '+(x.msg||'вручную'); return 'A-записи CF ✗ ('+(x.msg||'ошибка')+')'; };
+  const _dns=()=>{ const x=rm.dns; if(!x) return ''; if(x.ok===true) return 'A/AAAA-записи CF сняты ('+(x.removed||0)+')'; if(x.ok===null) return 'A/AAAA-записи: '+(x.msg||'вручную'); return 'A/AAAA-записи CF ✗ ('+(x.msg||'ошибка')+')'; };
   const _nodes=()=>{ const a=rm.nodes||[]; if(!a.length) return ''; const ok=a.filter(n=>n.ok===true).length, skip=a.filter(n=>n.ok===null).length; return 'ноды '+ok+'/'+a.length+(skip?(' ('+skip+' пропущено)'):''); };
   const _master=()=>{ const x=rm.master; return x?('мастер '+(x.ok?'✓':'✗')):''; };
   const parts=[_dns(),_nodes(),_master()].filter(Boolean);

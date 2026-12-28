@@ -105,14 +105,15 @@ enroll_ok() { case "$1" in *'"status":"ok"'*) return 0;; *) return 1;; esac; }
 
 # Keep a single ordered snapshot so a background health check cannot renumber choices.
 enroll_choose_card() {
-    local cards count start=0 choice row name id
+    local cards count start=0 choice row name id bek prompt payload='{}'
+    if [[ "${1:-}" == bek ]]; then payload='{"picker":"bek"}'; fi
     if ! managed; then
         read -r -p "ID существующей карточки на мастере: " id || return 1
         [[ "$id" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
         printf '%s\n' "$id"
         return
     fi
-    cards=$(install_call servers <<<'{}' | jq -ce '.servers | select(type=="array")') || return 1
+    cards=$(install_call servers <<<"$payload" | jq -ce '.servers | select(type=="array")') || return 1
     count=$(jq length <<<"$cards")
     ((count)) || { echo "На мастере нет карточек." >&2; return 1; }
     while :; do
@@ -120,7 +121,8 @@ enroll_choose_card() {
         jq -r --argjson start "$start" '
             to_entries[$start:$start+20][] | (.key+1) as $n | .value |
             (if .error then "ОШИБКА" elif .active then "ВКЛ" else "ВЫКЛ" end) as $state |
-            "\($n). ID:\(.id) | \(.name) | \(.display_name) | \(.address) | [\($state)]"
+            (if has("bek") then (if .bek=="" then " [без бека]" else " [бек: "+.bek+"]" end) else "" end) as $bek |
+            "\($n). ID:\(.id) | \(.name) | \(.display_name) | \(.address) | [\($state)]\($bek)"
         ' <<<"$cards" >&2 || return 1
         read -r -p "Номер строки или #ID (например #2), n — далее, p — назад: " choice || return 1
         case "$choice" in
@@ -137,7 +139,12 @@ enroll_choose_card() {
         id=$(jq -er .id <<<"$row") || return 1
         name=$(jq -er .name <<<"$row") || return 1
         [[ "$id" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
-        if ask_yn "Обновить карточку #$id · $name?" N >&2; then
+        prompt="Обновить карточку #$id · $name?"
+        if [[ "${1:-}" == bek ]]; then
+            bek=$(jq -er '.bek | strings' <<<"$row") || return 1
+            prompt="Прикрепить этот бек к EXIT #$id · $name${bek:+ (текущий бек: $bek)}?"
+        fi
+        if ask_yn "$prompt" N >&2; then
             printf '%s\n' "$id"
             return 0
         fi

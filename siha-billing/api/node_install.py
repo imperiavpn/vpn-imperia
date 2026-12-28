@@ -206,7 +206,7 @@ async def dispatch(conn, op, body, ip):
     p = json.loads(item["settings"])
     key = item["id"]
     if op == "servers":
-        return await presets.install_servers(conn)
+        return await presets.install_servers(conn,for_bek=body.get('picker')=='bek')
     if op == "preset":
         return {**p, "ip":ip, "flags":await flags(conn)}
     if op == "finish":

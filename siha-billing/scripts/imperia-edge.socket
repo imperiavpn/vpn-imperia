@@ -1,0 +1,9 @@
+[Unit]
+Description=VPN Imperia access domain helper
+[Socket]
+ListenStream=/run/imperia-edge.sock
+SocketMode=0600
+SocketUser=imperiabase
+Accept=yes
+[Install]
+WantedBy=sockets.target

@@ -107,6 +107,32 @@ async def sync_real_ip_conf(*, dry_run: bool = False, actor: str = "admin") -> d
     if not config.MASTER_REAL_IP_AUTOSYNC_ENABLED:
         return {"ok": False, "skipped": True,
                 "msg": "MASTER_REAL_IP_AUTOSYNC_ENABLED выключен (бэкенд не трогает nginx)"}
+    if os.getenv("IMPERIA_EDGE_SYNC")=="1":
+        # The helper trusts only enabled ingress nodes on access vhosts.
+        # No trust for egress gateways or on the primary admin vhost.
+        from stores.edge_inventory import public
+        import json
+        try:
+            pool=await db.get_pool()
+            ips=sorted({public(r["host"]) for r in await pool.fetch(
+                "SELECT host FROM servers WHERE is_active") if public(r["host"])})
+            reader,writer=await asyncio.open_unix_connection('/run/imperia-edge.sock')
+            try:
+                writer.write(json.dumps(dict(op='realip',trusted=ips,dry=dry_run)).encode()+b'\n')
+                await writer.drain()
+                reply=await asyncio.wait_for(reader.readline(),30)
+            finally:
+                writer.close()
+                await writer.wait_closed()
+            if reply not in (b'CHANGED\n',b'SAME\n'):
+                raise ValueError
+            changed=reply==b'CHANGED\n'
+            return dict(ok=True,count=len(ips),changed=changed,dry_run=dry_run,
+                        msg=('Предпросмотр' if dry_run else 'Список обновлён' if changed else 'Список актуален')
+                        +f' · IP активных нод: {len(ips)}'+('' if dry_run else ' · nginx -t OK'))
+        except Exception as exc:
+            log.warning('real_ip helper: %s',type(exc).__name__)
+            return dict(ok=False,msg="Обработчик real_ip недоступен или nginx отклонил изменения.")
     path = config.MASTER_REAL_IP_CONF_PATH
     node_ips = await _node_ips()
     conf = build_real_ip_conf(node_ips, emit_directives=config.MASTER_REAL_IP_EMIT_DIRECTIVES)

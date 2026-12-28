@@ -1697,17 +1697,18 @@ def _master_ips() -> list[str]:
     к мастеру должен идти ПРЯМО (main), а не через egress-туннель — иначе у deploy-прокси ноды
     (проксирует бутстрап бека на мастер) запрос к мастеру ушёл бы на заблокированный бек. Пусто
     (адрес не задан/не резолвится) → без исключения (прежнее поведение)."""
-    addr = (config.EDGE_MASTER_ADDR or "").strip()
+    addr = _url_host(config.EDGE_MASTER_ADDR)
     if not addr:
         return []
-    if valid_ipv4(addr):
-        return [addr]
     try:
-        import socket
         infos = socket.getaddrinfo(addr, None, socket.AF_INET)
-        return sorted({i[4][0] for i in infos if valid_ipv4(i[4][0])})
-    except Exception:  # noqa: BLE001 — не резолвится → без исключения
-        return []
+    except OSError:
+        infos = []
+    # Registration may see only localhost. Fall back to the configured public addresses.
+    from stores.edge_domains import parse_ip_list
+    from stores.edge_inventory import public
+    candidates=[info[4][0] for info in infos] + parse_ip_list(config.EDGE_MASTER_IPS)
+    return sorted({ip for ip in candidates if valid_ipv4(ip) and public(ip)})
 
 
 def _url_host(u) -> str:
@@ -1796,10 +1797,19 @@ async def push_egress_back(exit_server_id, *, bek_host=None, bek_ssh_port=None,
     gw_args = {"peer_ip": exit_peer, "tun_name": spec["back_tun_name"],
                "tun_local": spec["back_cidr"], "tun_remote": spec["exit_ip"],
                "ssh_ports": str(back_ssh), "dry_run": bool(dry_run), "remove": bool(remove)}
+    import os
+    direct_ips=_master_ips()
+    if os.environ.get("IMPERIA_EDGE_SYNC")=="1" and not remove:
+        from stores import edge_inventory
+        async with pool.acquire() as c:
+            inventory=await edge_inventory.sync(c)
+        direct_ips=[x["ip"] for x in inventory["items"] if x["present"] and ":" not in x["ip"]]
+        if inventory["warning"] or not direct_ips:
+            return {"ok":False,"error":"Не удалось подтвердить IPv4 мастера для исключений IPIP"}
     via_args = {"peer_ip": back_peer, "tun_name": spec["exit_tun_name"],
                 "tun_local": spec["exit_cidr"], "tun_remote": spec["back_ip"],
                 "table_id": spec["table_id"], "fwmark": spec["fwmark"],
-                "master_ips": _master_ips(),      # к мастеру — прямо (не через туннель): IP (master-резолв)
+                "master_ips": direct_ips,      # к мастеру — прямо (не через туннель): IP (master-резолв)
                 "master_hosts": _master_hosts(),  # + ХОСТ(ы): нода резолвит САМА (надёжнее master-резолва)
                 "dry_run": bool(dry_run), "remove": bool(remove)}
     base = {"dry_run": bool(dry_run), "removed": bool(remove),

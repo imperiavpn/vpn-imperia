@@ -1,0 +1,13 @@
+[Unit]
+Description=Apply one validated VPN Imperia vhost
+[Service]
+EnvironmentFile=/etc/imperia-edge.conf
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/imperia-edge.py
+StandardInput=socket
+StandardOutput=socket
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=yes
+ReadWritePaths=/etc/nginx/conf.d /run/imperia-edge /var/lib/imperia-edge /var/log/nginx /run/nginx.pid
+RuntimeMaxSec=45

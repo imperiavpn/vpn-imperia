@@ -73,10 +73,16 @@ async def lifespan(app: FastAPI):
     # (например, /admin/api/dashboard) должна видеть свежие лимиты/бонусы.
     from core import business_settings as _bs_hot
     _bs_hot.start_subscriber()
+    import asyncio
+    from stores import edge_flow
+    edge_timer = asyncio.create_task(edge_flow.monitor(app.state.db)) if os.getenv("IMPERIA_EDGE_SYNC")=="1" else None
     try:
         yield
     finally:
         # См. api/web.py — уборка multiprocess-метрик этого pid.
+        if edge_timer:
+            edge_timer.cancel()
+            await asyncio.gather(edge_timer,return_exceptions=True)
         metrics.mark_process_dead()
         await app.state.db.close()
 
