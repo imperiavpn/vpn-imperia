@@ -11,6 +11,47 @@ EVENTS = {"start":"Начата установка", "ssh":"SSH настроен
           "panel":"Панель установлена", "proxy":"3proxy запущен", "templates":"Шаблоны применены",
           "enroll":"Нода зарегистрирована", "done":"Установка завершена", "error":"Ошибка установки"}
 
+SERVER_HEALTH_SCHEMA = """
+CREATE TABLE IF NOT EXISTS node_card_health (
+ server_id integer PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
+ failed boolean NOT NULL, checked_at timestamptz NOT NULL
+);
+"""
+
+
+async def record_checks(conn, started, results):
+    # Slow background checks must not overwrite a newer manual test.
+    await conn.executemany("""INSERT INTO node_card_health(server_id, failed, checked_at)
+        SELECT id, $2, $3 FROM servers WHERE id=$1
+        ON CONFLICT(server_id) DO UPDATE SET failed=excluded.failed, checked_at=excluded.checked_at
+        WHERE node_card_health.checked_at <= excluded.checked_at""",
+        [(row["id"], not row["ok"], started) for row in results])
+
+
+async def install_servers(conn):
+    # One snapshot per menu, paginated locally. No panel requests or free-form errors.
+    rows = await conn.fetch("""SELECT s.id, s.name, s.display_name, s.client_host, s.host,
+            s.is_active, COALESCE(h.failed,false) AS failed
+        FROM servers s LEFT JOIN node_card_health h ON h.server_id=s.id
+        ORDER BY (COALESCE(h.failed,false) OR NOT s.is_active) DESC, s.id""")
+
+    def label(value):
+        return re.sub(r"[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069|]", " ", value or "").strip()
+
+    def endpoint(row):
+        domain = (row["client_host"] or "").strip()
+        if domain and len(domain) <= 253 and all(re.fullmatch(
+                r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", part) for part in domain.split(".")):
+            return domain
+        try:
+            return str(ipaddress.ip_address(row["host"]))
+        except ValueError:
+            return ""
+
+    return {"servers": [dict(id=r["id"], name=label(r["name"]), display_name=label(r["display_name"]),
+                             address=endpoint(r), active=r["is_active"], error=r["failed"]) for r in rows]}
+
+
 JOURNAL_SCHEMA = """
 ALTER TABLE node_install ADD COLUMN IF NOT EXISTS journal_cleared boolean NOT NULL DEFAULT false;
 ALTER TABLE node_install_stage ADD COLUMN IF NOT EXISTS recovered boolean NOT NULL DEFAULT false;
@@ -47,7 +88,13 @@ limit {SSH_PORT}/tcp
 allow 80/tcp
 allow 443/tcp"""
 PANEL = "\nallow 2083/tcp\nallow 2096/tcp"
-DEFAULT = dict(ssh=2922, keys=True, email="", extra=[], proxy=False, telegram=False, telegram_direct=False,
+SUBSCRIPTION = dict(
+    subEnable=True, subJsonEnable=True, subEncrypt=True, subPort=2096, subUpdates=12,
+    subDomain="", subClashEnable=False, subHwidRejectWithConfig=False,
+    subHwidManualImportOnPage=False, subJsonAlwaysArray=False, subRateLimitEnable=False,
+    subRateLimit=60, subJsonRoutingRules="", subJsonDns="", subTitle="", subSupportUrl="", subAnnounce="",
+)
+DEFAULT = dict(**SUBSCRIPTION, ssh=2922, keys=True, email="", extra=[], proxy=False, telegram=False, telegram_direct=False,
                cloudflare=False, zones=[], hopping=False,
                exit=COMMON + "\nallow 443/udp\nallow 1443/udp\nallow 8443/tcp\nallow 2053/tcp" + PANEL,
                bridge=COMMON + PANEL)
@@ -84,11 +131,46 @@ def rules(text, port):
     return [s.replace("{SSH_PORT}", str(port)).split() for s in lines]
 
 
+def validate_subscription(p):
+    from urllib.parse import urlsplit
+    if not 1 <= p["subPort"] <= 65535 or p["subPort"] in (80,443,8888,p["ssh"]):
+        raise ValueError("Проверьте порт подписки и его конфликт с SSH, nginx или 3proxy.")
+    if not 1 <= p["subUpdates"] <= 525600 or not 1 <= p["subRateLimit"] <= 1000:
+        raise ValueError("Проверьте интервал обновления и лимит запросов в минуту (1–1000).")
+    domain = p["subDomain"]
+    if domain and (len(domain)>253 or not all(re.fullmatch(
+            r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label) for label in domain.split("."))):
+        raise ValueError("Домен подписки укажите без схемы, порта и пути.")
+    for key, limit in (("subTitle",256), ("subSupportUrl",1024), ("subAnnounce",2048)):
+        if len(p[key])>limit or re.search(r"[\x00-\x1f\x7f]",p[key]):
+            raise ValueError("Проверьте длину и переносы строк в описании подписки.")
+    if p["subSupportUrl"]:
+        try:
+            url = urlsplit(p["subSupportUrl"])
+            if url.scheme not in ("http","https") or not url.hostname or url.username is not None or url.port == 0:
+                raise ValueError
+        except ValueError:
+            raise ValueError("Нужен HTTP(S) URL поддержки без реквизитов.") from None
+    for field, label in (("subJsonRoutingRules","Профиль маршрутизации"), ("subJsonDns","DNS-серверы")):
+        if p[field]:
+            try:
+                if len(p[field].encode()) > 16384:
+                    raise ValueError
+                parsed = json.loads(p[field])
+                if not isinstance(parsed, (dict,list)):
+                    raise ValueError
+                p[field] = json.dumps(parsed,ensure_ascii=False,allow_nan=False,separators=(",",":"))
+                p[field].encode()
+            except (ValueError,RecursionError):
+                raise ValueError(label + " — нужен объект или массив JSON до 16 КБ.") from None
+
+
 def validate(p):
     if not isinstance(p, dict) or set(p) != set(DEFAULT) or any(type(p[k]) != type(v) for k,v in DEFAULT.items()):
         raise ValueError("Некорректный формат пресета.")
     if not 1 <= p["ssh"] <= 65535 or p["ssh"] == 8888:
         raise ValueError("Проверьте порт SSH.")
+    validate_subscription(p)
     for key in ("exit", "bridge"):
         rules(p[key], p["ssh"])
     if p["hopping"] and "allow 443/udp" not in p["exit"].splitlines():

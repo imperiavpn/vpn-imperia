@@ -31,10 +31,16 @@ xui_set() {
     while (( $# )); do
         key=$1; value=$2; shift 2
         case "$key" in
-            webCertFile|subCertFile|webKeyFile|subKeyFile|webDomain|subDomain|webListen|subEnable|subJsonEnable) ;;
+            webCertFile|subCertFile|webKeyFile|subKeyFile|webDomain|webListen)
+                [[ "$value" =~ ^[a-zA-Z0-9/.-]+$ ]] || return 1 ;;
+            subDomain|subEnable|subJsonEnable|subEncrypt|subPort|subUpdates|subClashEnable|\
+            subHwidRejectWithConfig|subHwidManualImportOnPage|subJsonAlwaysArray|subRateLimitEnable|\
+            subRateLimit|subJsonRoutingRules|subJsonDns|subTitle|subSupportUrl|subAnnounce|\
+            subJsonMux|subJsonFinalMask|subJsonRules)
+                # PostgreSQL (standard_conforming_strings) and SQLite use doubled quotes.
+                value=${value//\'/\'\'} ;;
             *) return 1 ;;
         esac
-        [[ "$value" =~ ^[a-zA-Z0-9/.-]+$ ]] || return 1
         sql+="UPDATE settings SET value='$value' WHERE key='$key';
               INSERT INTO settings(key,value) SELECT '$key','$value'
                 WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key='$key');"
@@ -46,6 +52,26 @@ xui_enable_subscriptions() {
     # On a clean install 3x-ui uses in-memory defaults and these rows may not exist.
     xui_set subEnable true subJsonEnable true || return 1
     [[ $(xui_settings_db "SELECT count(DISTINCT key) FROM settings WHERE key IN ('subEnable','subJsonEnable') AND value='true';") == 2 ]]
+}
+
+xui_apply_subscription_preset() {
+    local file=$1 domain=$2 lines key encoded value
+    local -a settings=()
+    # Read only these settings. URI paths are deliberately outside the preset.
+    lines=$(jq -er --arg domain "$domain" '
+        .subDomain |= (if . == "" then $domain else . end) |
+        . as $p | ["subEnable","subJsonEnable","subEncrypt","subPort","subUpdates","subDomain",
+            "subClashEnable","subHwidRejectWithConfig","subHwidManualImportOnPage","subJsonAlwaysArray",
+            "subRateLimitEnable","subRateLimit","subJsonRoutingRules","subJsonDns","subTitle","subSupportUrl",
+            "subAnnounce"][] as $key |
+        if $p[$key] == null then error("Неполный пресет подписки") else
+            [$key, ($p[$key]|tostring|@base64)] | @tsv end' "$file") || return 1
+    while IFS=$'\t' read -r key encoded; do
+        value=$(base64 -d <<<"$encoded") || return 1
+        settings+=("$key" "$value")
+    done <<<"$lines"
+    # The 3x-ui direct switch looks for an outboundTag=direct rule.
+    xui_set "${settings[@]}" subJsonMux "" subJsonFinalMask "" subJsonRules "[]"
 }
 
 xui_wait_tls() {
@@ -66,7 +92,8 @@ xui_apply_tls() {
         if [[ $(xui_result_get XUI_DB_TYPE) != postgres ]]; then apt-get install -y -qq sqlite3 || return 1; fi
     fi
     port=$(xui_settings_db "SELECT value FROM settings WHERE key='webPort';") || return 1
-    xui_set webCertFile "$cert" webKeyFile "$key" subCertFile "$cert" subKeyFile "$key" subDomain "$DOMAIN" || return 1
+    xui_set webCertFile "$cert" webKeyFile "$key" subCertFile "$cert" subKeyFile "$key" || return 1
+    if ! managed; then xui_set subDomain "$DOMAIN" || return 1; fi
     systemctl restart x-ui && xui_wait_tls "$port"
 }
 

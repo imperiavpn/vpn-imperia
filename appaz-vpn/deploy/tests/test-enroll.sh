@@ -101,4 +101,20 @@ enroll_ok '{"status":"ok","card_id":7}' && ok "ok → true" || bad "ok не ра
 enroll_ok '{"status":"error","msg":"disabled"}' && bad "error → true (неверно)" || ok "error → false"
 
 echo
+managed(){ return 0; }
+ask_yn(){ local answer; echo "$1" >&2; read -r answer && [[ "$answer" == y ]]; }
+install_call(){
+    [[ "$1" == servers ]] || return 1
+    jq -n '{servers:[range(1;44)|{id:(100+.),name:("Card"+tostring),display_name:"Test",address:"192.0.2.1",error:(.==1),active:(.!=2)}]}'
+}
+pick=$(enroll_choose_card 2>"$TMP/menu" <<<$'n\nn\np\n21\nn\n#143\ny')
+[[ $pick == 143 ]] && grep -q 'Обновить карточку #121 · Card21' "$TMP/menu" && grep -q 'Обновить карточку #143 · Card43' "$TMP/menu" &&
+    [[ $(awk '/Карточки · страница/{if(n) printf "%s ",n; n=0} /^[0-9]+\. ID:/{n++} END{print n}' "$TMP/menu") == "20 20 3 20 20" ]] &&
+    grep -q '1. ID:101 .*ОШИБКА' "$TMP/menu" && grep -q '2. ID:102 .*ВЫКЛ' "$TMP/menu" &&
+    grep -q '43. ID:143 .*ВКЛ' "$TMP/menu" && ok "20/20/3, p, повторный выбор и #ID" || bad "пагинация"
+[[ $(enroll_choose_card 2>/dev/null <<<$'0\nbad\n99\n21\ny') == 121 ]] && ok "номер строки" || bad "номер"
+install_call(){ return 1; }
+if enroll_choose_card 2>/dev/null <<<2; then bad "нет перехода в ручной режим после отказа"; fi
+managed(){ return 1; }
+[[ $(enroll_choose_card <<<2) == 2 ]] && ok "ручной ID" || bad "ручной режим"
 [ "$FAILED" = 0 ] && { echo "ВСЕ ТЕСТЫ ПРОЙДЕНЫ"; exit 0; } || { echo "ЕСТЬ ПАДЕНИЯ"; exit 1; }

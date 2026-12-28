@@ -50,3 +50,29 @@ xui_settings_db "UPDATE settings SET value='false' WHERE key='subJsonEnable';"
 xui_enable_subscriptions
 [[ $(xui_settings_db "SELECT count(*) FROM settings WHERE value='true'") == 2 ]]
 echo "PASS: clean and existing JSON subscription"
+
+python3 - "$here/../../siha-billing/stores/node_presets.py" "$tmp/preset" <<'PY'
+import ast,sys,json
+from pathlib import Path
+src=Path(sys.argv[1])
+# Use the actual master defaults without importing application dependencies.
+expr=next(n.value for n in ast.parse(src.read_text()).body if isinstance(n,ast.Assign) and n.targets[0].id=='SUBSCRIPTION')
+data={k.arg:ast.literal_eval(k.value) for k in expr.keywords}
+Path(sys.argv[2]).write_text(json.dumps(data))
+PY
+xui_settings_db "INSERT INTO settings VALUES ('subPath','/random/'),('subJsonPath','/unique/'),('subJsonRules','direct');"
+xui_apply_subscription_preset "$tmp/preset" node.example.invalid
+[[ $(xui_settings_db "SELECT count(*) FROM settings WHERE value='true'") == 3 ]]
+[[ $(xui_settings_db "SELECT count(*) FROM settings WHERE value='false'") == 5 ]]
+[[ $(xui_settings_db "SELECT value FROM settings WHERE key='subDomain'") == node.example.invalid ]]
+[[ $(xui_settings_db "SELECT count(*) FROM settings WHERE key IN ('subJsonFinalMask','subJsonMux') AND value=''") == 2 ]]
+[[ $(xui_settings_db "SELECT value FROM settings WHERE key='subJsonRules'") == '[]' ]]
+jq --arg title "User's title; --" '.subTitle=$title|.subJsonDns="[\"resolver\"]"|.subJsonEnable=false|.subPath="bad"|.subJsonPath="bad"|.subRateLimitEnable=true|.subRateLimit=88|.subDomain="custom.example.invalid"' "$tmp/preset" >"$tmp/custom"
+xui_apply_subscription_preset "$tmp/custom" node.example.invalid
+[[ $(xui_settings_db "SELECT value FROM settings WHERE key='subTitle'") == "User's title; --" ]]
+[[ $(xui_settings_db "SELECT value FROM settings WHERE key='subJsonDns'") == '["resolver"]' ]]
+[[ $(xui_settings_db "SELECT value FROM settings WHERE key='subRateLimit'") == 88 ]]
+[[ $(xui_settings_db "SELECT value FROM settings WHERE key='subJsonEnable'") == false ]]
+[[ $(xui_settings_db "SELECT value FROM settings WHERE key='subDomain'") == custom.example.invalid ]]
+[[ $(xui_settings_db "SELECT count(*) FROM settings WHERE value IN ('/random/','/unique/')") == 2 ]]
+echo "PASS: subscription settings, quotes, idempotency and unique URIs"

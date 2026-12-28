@@ -1,5 +1,5 @@
 # Include inside the master TLS virtual host.
-location ~ ^/api/node/install/(?:start|preset|zones|dns|proxy|telegram|event|finish)$ {
+location ~ ^/api/node/install/(?:start|preset|servers|zones|dns|proxy|telegram|event|finish)$ {
     limit_except POST { deny all; }
     access_log off;
     limit_req zone=imperia_enroll burst=18 nodelay;

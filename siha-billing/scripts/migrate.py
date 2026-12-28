@@ -2163,7 +2163,8 @@ async def _create_schema(conn) -> None:
         await conn.execute(stmt)
     for stmt in ALTERS:
         await conn.execute(stmt)
-    from stores.node_presets import SCHEMA as preset_schema
+    from stores.node_presets import SCHEMA as preset_schema, SERVER_HEALTH_SCHEMA
+    await conn.execute(SERVER_HEALTH_SCHEMA)
     await conn.execute(preset_schema)
     from stores.panel_access import SCHEMA as panel_schema
     await conn.execute(panel_schema)

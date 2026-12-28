@@ -12,7 +12,8 @@ import json
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
-from stores import panel_access
+from datetime import datetime, timezone
+from stores import panel_access, node_presets
 
 from api.admin._common import (
     _is_authed,
@@ -73,10 +74,20 @@ async def api_servers(request: Request):
         return _need_login_json()
     async with request.app.state.db.acquire() as conn:
         servers = await server_store.list_servers(conn)
-        panels = await panel_access.metadata(conn)
+        panels = await panel_access.available(conn)
     for server in servers:
-        server["panel"] = panels.get(server["id"])
+        server["panel"] = server["id"] in panels
     return {"status": "ok", "servers": servers}
+
+
+@router.get("/api/server/{server_id}/panel-access")
+async def api_panel_access(server_id: int, request: Request):
+    if not _is_authed(request):
+        return _need_login_json()
+    async with request.app.state.db.acquire() as conn:
+        current = await panel_access.current(conn, server_id)
+    return JSONResponse(current or {"status":"error"}, status_code=200 if current else 404,
+                        headers={"Cache-Control":"no-store"})
 
 
 @router.post("/api/server/{server_id}/panel-password")
@@ -86,7 +97,7 @@ async def api_panel_password(server_id: int, request: Request):
     if request.headers.get("origin") != "https://" + node_cfg.MAIN_DOMAIN:
         return JSONResponse({"status":"error"}, status_code=403)
     async with request.app.state.db.acquire() as conn:
-        password = await panel_access.reveal(conn, server_id)
+        password = await panel_access.reveal(conn, server_id, request.headers.get("x-panel-revision"))
     if not password:
         return JSONResponse({"status":"error"}, status_code=404)
     return JSONResponse({"password": password}, headers={"Cache-Control":"no-store"})
@@ -312,11 +323,22 @@ async def api_server_toggle(request: Request):
     except Exception as e:
         return {"status": "error", "msg": str(e)}
 
+async def _remember_checks(request, started, results):
+    if not results:
+        return
+    try:
+        async with request.app.state.db.acquire() as conn:
+            await node_presets.record_checks(conn, started, results)
+    except Exception as exc:
+        log.warning("Cannot record node health: %s", type(exc).__name__)
+
+
 @router.post("/api/server/test")
 async def api_server_test(request: Request):
     if not _is_authed(request):
         return _need_login_json()
     data = await request.json()
+    started = datetime.now(timezone.utc)
     try:
         if data.get("id"):
             async with request.app.state.db.acquire() as conn:
@@ -338,7 +360,14 @@ async def api_server_test(request: Request):
             }
         if not server:
             return {"status": "error", "msg": "Сервер не найден"}
-        ok, message = await xray_api.test_server(server)
+        try:
+            ok, message = await xray_api.test_server(server)
+        except Exception:
+            if data.get("id"):
+                await _remember_checks(request, started, [{"id":server["id"], "ok":False}])
+            raise
+        if data.get("id"):
+            await _remember_checks(request, started, [{"id":server["id"], "ok":ok}])
         return {"status": "ok" if ok else "fail", "msg": message}
     except Exception as e:
         return {"status": "error", "msg": str(e)}
@@ -351,7 +380,9 @@ async def api_servers_health(request: Request):
     async with request.app.state.db.acquire() as conn:
         servers = await server_store.list_servers(conn)
     enabled = [s for s in servers if s.get("is_active")]
+    started = datetime.now(timezone.utc)
     results = await xray_api.test_servers_parallel(enabled)
+    await _remember_checks(request, started, results)
     return {"status": "ok", "results": results}
 
 @router.post("/api/server/{server_id}/provision/{verb}")

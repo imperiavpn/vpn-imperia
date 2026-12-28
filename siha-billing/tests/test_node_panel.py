@@ -33,18 +33,22 @@ class PanelAccess(unittest.IsolatedAsyncioTestCase):
         from api.admin import servers
         async with ni.lifespan(ni.app), ni.app.state.db.acquire() as conn, conn.transaction():
             self.assertEqual(await conn.fetchval("SELECT current_database()"), "imperia_presets_test")
-            await conn.execute("CREATE TEMP TABLE servers(id integer PRIMARY KEY,host text,base_path text)")
-            await conn.execute("INSERT INTO servers VALUES(2,'8.8.8.8','panel')")
+            await conn.execute("CREATE TEMP TABLE servers(id integer PRIMARY KEY,host text,base_path text,name text)")
+            await conn.execute("INSERT INTO servers VALUES(2,'8.8.8.8','panel','Riga-Test')")
             schema = panel_access.SCHEMA.replace("CREATE TABLE", "CREATE TEMP TABLE")
             await conn.execute(schema)
             await conn.execute(schema)
             request = SimpleNamespace(state=SimpleNamespace(owner_authenticated=False),
                                       headers={"origin":"https://"+servers.node_cfg.MAIN_DOMAIN})
             self.assertEqual((await servers.api_panel_password(2,request)).status_code,401)
+            self.assertEqual((await servers.api_panel_access(2,request)).status_code,401)
             request.state.owner_authenticated=True
             with patch.object(crypto,"_fernet",Fernet(Fernet.generate_key())):
                 for mode in ("new","edit"):
                     self.body.update(mode=mode,card_id=2,panel_password=secrets.token_urlsafe())
+                    if mode=="edit":
+                        self.body.update(login="new-login",base_path="/fresh/")
+                        await conn.execute("UPDATE servers SET base_path='fresh'")
                     ok, _, data = node_enroll.parse_enroll_exit(self.body)
                     self.assertTrue(ok)
                     await panel_access.save(conn,2,panel_access.prepare(data))
@@ -52,7 +56,7 @@ class PanelAccess(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(raw.startswith("f1:"))
                     self.assertNotIn(data["panel_password"],raw)
                     self.assertEqual(await panel_access.metadata(conn),{
-                        2:dict(login=self.body["login"],url="https://lv1.example.invalid/panel/")})
+                        2:dict(login=self.body["login"],url="https://lv1.example.invalid"+self.body["base_path"])})
                     from contextlib import asynccontextmanager
                     @asynccontextmanager
                     async def acquire():
@@ -62,6 +66,15 @@ class PanelAccess(unittest.IsolatedAsyncioTestCase):
                         listing=await servers.api_servers(request)
                         self.assertNotIn(data["panel_password"],json.dumps(listing))
                         self.assertNotIn(raw,json.dumps(listing))
+                    meta=await servers.api_panel_access(2,request)
+                    self.assertEqual(meta.headers["cache-control"],"no-store")
+                    access=json.loads(meta.body)
+                    self.assertEqual(access["url"],"https://lv1.example.invalid"+self.body["base_path"])
+                    self.assertEqual(access["login"],self.body["login"])
+                    self.assertNotIn("password",access)
+                    request.headers["x-panel-revision"]="stale"
+                    self.assertEqual((await servers.api_panel_password(2,request)).status_code,404)
+                    request.headers["x-panel-revision"]=access["revision"]
                     response=await servers.api_panel_password(2,request)
                     self.assertEqual(response.headers["cache-control"],"no-store")
                     self.assertTrue(json.loads(response.body)["password"]==data["panel_password"])

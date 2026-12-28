@@ -27,6 +27,23 @@ class Presets(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             np.validate(dict(np.DEFAULT,extra=["0.0.0.0/0"]))
 
+    def test_subscription(self):
+        default=np.validate(np.DEFAULT.copy())
+        self.assertEqual((default["subPort"],default["subUpdates"],default["subRateLimit"]),(2096,12,60))
+        self.assertEqual({k for k,v in np.SUBSCRIPTION.items() if v is True},
+                         {"subEnable","subJsonEnable","subEncrypt"})
+        for key in ("subPath","subJsonPath","subJsonMux","subJsonFinalMask","subJsonRules"):
+            with self.assertRaises(ValueError):
+                np.validate(dict(default,**{key:"custom"}))
+        for key, bad in [("subPort",2922),("subPort",65536),("subRateLimit",0),("subRateLimit",1001),
+                         ("subUpdates",False),("subDomain","https://invalid"),("subJsonRoutingRules","{"),
+                         ("subJsonDns","true"),("subJsonDns","[NaN]"),("subSupportUrl","javascript:test")]:
+            with self.assertRaises(ValueError):
+                np.validate(dict(default,**{key:bad}))
+        data=np.validate(dict(default,subJsonDns='[ "test" ]',subJsonRoutingRules='{"rules":[]}',
+                              subSupportUrl="https://example.invalid/",subRateLimitEnable=True))
+        self.assertEqual(data["subJsonDns"],'["test"]')
+
     async def test_probe(self):
         data = {"CF_ACCOUNT_ID":"b"*32, "CF_INSTALL_TOKEN":secrets.token_urlsafe()}
         for fail in ("zones","records","missing","none"):
@@ -148,6 +165,7 @@ class Presets(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(r.status_code,status,op)
                     for secret in [password,data["cloudflare"]["CF_INSTALL_TOKEN"],data["install-log"]["INSTALL_BOT_TOKEN"]]:
                         self.assertNotIn(secret,r.text)
+                    self.assertEqual(r.headers["cache-control"],"no-store")
                     return r.json()
                 async def start(addr=ip):
                     code=secrets.token_hex(10)
@@ -158,7 +176,39 @@ class Presets(unittest.IsolatedAsyncioTestCase):
                     return sid
                 a,b=await start(),await start()
                 await call("preset",403,session=a,addr="8.8.4.4")
-                self.assertEqual((await call("preset",session=a))["ssh"],2922)
+                initial=await call("preset",session=a)
+                self.assertEqual(initial["ssh"],2922)
+                self.assertEqual({k:initial[k] for k in np.SUBSCRIPTION},np.SUBSCRIPTION)
+                await call("servers",403)
+                await call("servers",403,session=a,addr="8.8.4.4")
+                async with pool.acquire() as c, c.transaction():
+                    from contextlib import asynccontextmanager
+                    from datetime import datetime, timezone, timedelta
+                    await c.execute("""CREATE TEMP TABLE servers(id integer PRIMARY KEY,name text,display_name text,
+                        client_host text,host text,is_active boolean,login text,password text,api_token text,base_path text)
+                        ON COMMIT DROP;
+                        INSERT INTO servers SELECT i,'Card'||i,'🇱🇻 Латвия',CASE WHEN i=6 THEN '' ELSE 'lv.example.invalid' END,
+                        '192.0.2.1',i NOT IN (3,6),'hidden-login','hidden-pass','hidden-token','hidden-path'
+                        FROM generate_series(1,43) i""")
+                    await c.execute(np.SERVER_HEALTH_SCHEMA.replace("CREATE TABLE","CREATE TEMP TABLE").replace(
+                        ");",") ON COMMIT DROP;"))
+                    now=datetime.now(timezone.utc)
+                    await np.record_checks(c,now,[dict(id=4,ok=False),dict(id=42,ok=False)])
+                    await np.record_checks(c,now-timedelta(seconds=1),[dict(id=4,ok=True)])
+                    @asynccontextmanager
+                    async def acquire(**kwargs):
+                        yield c
+                    from types import SimpleNamespace
+                    with patch.object(ni.app.state,"db",SimpleNamespace(acquire=acquire)):
+                        cards=(await call("servers",session=a))["servers"]
+                    self.assertEqual([x["id"] for x in cards],[3,4,6,42]+[i for i in range(1,44) if i not in (3,4,6,42)])
+                    self.assertEqual(cards[2]["address"],"192.0.2.1")
+                    self.assertEqual(cards[0]["address"],"lv.example.invalid")
+                    self.assertTrue(cards[1]["error"])
+                    self.assertFalse(cards[0]["active"])
+                    self.assertNotIn("hidden-",json.dumps(cards))
+                    for card in cards:
+                        self.assertEqual(set(card),{"id","name","display_name","address","active","error"})
                 records={"de1."+zone:[{"type":"CNAME"}]}
                 async def fake_get(_,z,name):
                     return records.get(name,[])
@@ -240,6 +290,7 @@ class Presets(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(await call("dns",session=b,**args),results[0])
                     create_again.assert_not_awaited()
                 await call("preset",403,session=a)
+                await call("servers",403,session=a)
                 p["telegram"]=False
                 await pool.execute("UPDATE node_preset SET settings=$1::jsonb WHERE id=1",json.dumps(p))
                 silent=await start()

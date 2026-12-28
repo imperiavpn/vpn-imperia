@@ -42,16 +42,28 @@ _JOIN = """ FROM server_panel_access p JOIN servers s ON s.id=p.server_id
              AND s.host=p.host AND s.base_path=p.base_path """
 
 
+async def available(conn):
+    return {r["server_id"] for r in await conn.fetch("SELECT p.server_id" + _JOIN)}
+
+
 async def metadata(conn):
     rows = await conn.fetch("SELECT p.server_id,p.login,p.domain,p.base_path" + _JOIN)
     return {r["server_id"]: {"login": r["login"], "url": f"https://{r['domain']}/{r['base_path']}/"}
             for r in rows}
 
 
-async def reveal(conn, server_id):
-    row = await conn.fetchrow("SELECT p.login,p.domain,p.base_path,p.secret" + _JOIN +
+async def current(conn, server_id):
+    row = await conn.fetchrow("SELECT s.name,p.login,p.domain,p.base_path,p.xmin::text AS revision" +
+                              _JOIN + "WHERE p.server_id=$1", server_id)
+    if row:
+        return dict(name=row["name"], login=row["login"], revision=row["revision"],
+                    url=f"https://{row['domain']}/{row['base_path']}/")
+
+
+async def reveal(conn, server_id, revision=None):
+    row = await conn.fetchrow("SELECT p.login,p.domain,p.base_path,p.secret,p.xmin::text AS revision" + _JOIN +
                               "WHERE p.server_id=$1", server_id)
-    if not row or not row["secret"].startswith("f1:"):
+    if not row or (revision is not None and revision != row["revision"]) or not row["secret"].startswith("f1:"):
         return None
     plain = crypto.decrypt(row["secret"])
     if not plain:

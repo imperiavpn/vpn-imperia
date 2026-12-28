@@ -102,3 +102,44 @@ enroll_post() {
 
 # Ответ мастера = успех? (грубо, без jq-парса — для сообщений).
 enroll_ok() { case "$1" in *'"status":"ok"'*) return 0;; *) return 1;; esac; }
+
+# Keep a single ordered snapshot so a background health check cannot renumber choices.
+enroll_choose_card() {
+    local cards count start=0 choice row name id
+    if ! managed; then
+        read -r -p "ID существующей карточки на мастере: " id || return 1
+        [[ "$id" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+        printf '%s\n' "$id"
+        return
+    fi
+    cards=$(install_call servers <<<'{}' | jq -ce '.servers | select(type=="array")') || return 1
+    count=$(jq length <<<"$cards")
+    ((count)) || { echo "На мастере нет карточек." >&2; return 1; }
+    while :; do
+        printf '\nКарточки · страница %d из %d · всего %d\n' "$((start/20+1))" "$(((count+19)/20))" "$count" >&2
+        jq -r --argjson start "$start" '
+            to_entries[$start:$start+20][] | (.key+1) as $n | .value |
+            (if .error then "ОШИБКА" elif .active then "ВКЛ" else "ВЫКЛ" end) as $state |
+            "\($n). ID:\(.id) | \(.name) | \(.display_name) | \(.address) | [\($state)]"
+        ' <<<"$cards" >&2 || return 1
+        read -r -p "Номер строки или #ID (например #2), n — далее, p — назад: " choice || return 1
+        case "$choice" in
+            n|N) if ((start+20<count)); then start=$((start+20)); fi; continue ;;
+            p|P) if ((start>=20)); then start=$((start-20)); fi; continue ;;
+        esac
+        row=""
+        if [[ "$choice" =~ ^(#|[Ii][Dd]:?)([1-9][0-9]{0,9})$ ]]; then
+            row=$(jq -c --argjson id "${BASH_REMATCH[2]}" '.[]|select(.id==$id)' <<<"$cards")
+        elif [[ "$choice" =~ ^[1-9][0-9]{0,9}$ ]]; then
+            row=$(jq -c --argjson i "$choice" '.[$i-1] // empty' <<<"$cards")
+        fi
+        if [[ -z "$row" ]]; then echo "Карточка не найдена. Повторите выбор." >&2; continue; fi
+        id=$(jq -er .id <<<"$row") || return 1
+        name=$(jq -er .name <<<"$row") || return 1
+        [[ "$id" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+        if ask_yn "Обновить карточку #$id · $name?" N >&2; then
+            printf '%s\n' "$id"
+            return 0
+        fi
+    done
+}

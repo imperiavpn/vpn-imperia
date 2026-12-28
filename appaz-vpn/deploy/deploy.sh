@@ -628,19 +628,23 @@ XUI_SUB_PATH="${XUI_SUB_PATH:-/$(gen_rand_path)/}"
 XUI_SUB_JSON_PATH="${XUI_SUB_JSON_PATH:-/$(gen_rand_path)/}"
 XUI_REMARK_TEMPLATE="${XUI_REMARK_TEMPLATE:-{{INBOUND}}|📊{{TRAFFIC_LEFT}}|⏳{{DAYS_LEFT}}D}"
 
-# Включение обоих форматов обязательно, остальные настройки зависят от версии панели.
+# При ручной установке сохраняем прежнее включение обоих форматов.
 apply_xui_sub_settings() {
     if [[ -f /etc/x-ui/x-ui.db ]] && ! command -v sqlite3 >/dev/null; then
         if [[ $(xui_result_get XUI_DB_TYPE) != postgres ]]; then apt-get install -y -qq sqlite3 || return 1; fi
     fi
-    xui_enable_subscriptions || return 1
+    if managed; then
+        xui_apply_subscription_preset "$INSTALL_STATE/preset" "${DOMAIN:-}" || return 1
+    else
+        xui_enable_subscriptions || return 1
+    fi
     xui_settings_db "UPDATE settings SET value='$XUI_SUB_PATH'        WHERE key='subPath';"       >/dev/null || true
     xui_settings_db "UPDATE settings SET value='$XUI_SUB_JSON_PATH'   WHERE key='subJsonPath';"   >/dev/null || true
     xui_settings_db "UPDATE settings SET value='$XUI_REMARK_TEMPLATE' WHERE key='remarkTemplate';" >/dev/null || true
 
     # With nginx, xui_apply_tls restarts and verifies the panel after the settings change.
     if [[ "$INSTALL_NGINX" != 1 ]]; then systemctl restart x-ui || return 1; fi
-    log "Обычная и JSON-подписка включены в настройках 3x-ui."
+    log "Настройки подписки 3x-ui применены."
 }
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -687,10 +691,10 @@ if [ "$INSTALL_XUI" = "1" ]; then
     systemctl enable x-ui 2>/dev/null || true
     systemctl status x-ui --no-pager | head -5 || true
 
-    apply_xui_sub_settings || { err "Не удалось включить JSON-подписку 3x-ui."; exit 1; }
+    apply_xui_sub_settings || { err "Не удалось применить настройки подписки 3x-ui."; exit 1; }
     if [[ "$INSTALL_NGINX" == 1 ]]; then
         xui_apply_tls || { err "Не удалось настроить HTTPS панели. Проверьте 3x-ui и сертификат."; exit 1; }
-        log "3x-ui · HTTPS панели проверен, домен подписок $DOMAIN"
+        log "3x-ui · HTTPS панели проверен на $DOMAIN"
     fi
 fi
 
@@ -1022,8 +1026,7 @@ if [ "$INSTALL_XUI" = "1" ] && [ "$ROLE" != "bridge" ] \
         _mode=new; _cid=""
         if ask_yn "Изменить СУЩЕСТВУЮЩУЮ карточку (а не создавать новую)?" N; then
             _mode=edit
-            printf 'ID существующей карточки на мастере: '
-            read -r _cid </dev/tty 2>/dev/null || read -r _cid || _cid=""
+            _cid=$(enroll_choose_card) || { err "Не удалось выбрать карточку. Регистрация остановлена."; exit 1; }
         fi
         if managed && [[ -n "${FLAG_ID:-}" ]]; then
             # Re-resolve the menu position after a possible reorder on the master.

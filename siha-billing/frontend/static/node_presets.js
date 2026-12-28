@@ -137,6 +137,37 @@
       <p>Порты 2083 и 2096 открывают внешний доступ к панели и подписке. Для моста они добавляются только при установке панели.</p>
       <label><input name="hopping" type="checkbox"> EXIT · Hysteria2 Port Hopping · 20000:30000/udp → 443</label>
       <button type="button" id="np-reset">Восстановить стандартные правила</button></fieldset>
+      <fieldset><legend>06 · Подписка 3x-ui</legend>
+      <div class="np-grid">
+        <div>
+          <label><input name="subEnable" type="checkbox"> Включить подписку</label>
+          <label><input name="subJsonEnable" type="checkbox"> JSON-подписка</label>
+          <label><input name="subEncrypt" type="checkbox"> Кодировать</label>
+          <label>Порт подписки<input name="subPort" type="number" min="1" max="65535" required></label>
+          <label>Обновление, ч<input name="subUpdates" type="number" min="1" max="525600" required></label>
+          <label>Домен прослушивания<input name="subDomain" maxlength="253" placeholder="Авто · домен ноды"></label>
+          <p id="np-sub-port"></p>
+        </div>
+        <div>
+          <label><input name="subClashEnable" type="checkbox"> Подписка Clash / Mihomo</label>
+          <label><input name="subHwidRejectWithConfig" type="checkbox"> Заменять конфиги при отказе по HWID</label>
+          <label><input name="subHwidManualImportOnPage" type="checkbox"> Показывать конфиги для ручного импорта при лимите HWID</label>
+          <label><input name="subJsonAlwaysArray" type="checkbox"> Всегда возвращать массив JSON</label>
+          <label><input name="subRateLimitEnable" type="checkbox"> Ограничение частоты подписок</label>
+          <label>Запросов в минуту<input name="subRateLimit" type="number" min="1" max="1000" required></label>
+        </div>
+      </div>
+      <details><summary>Профиль, DNS и описание подписки</summary>
+        <div class="np-grid">
+          <label>Профиль маршрутизации JSON<textarea name="subJsonRoutingRules" spellcheck="false" rows="3"></textarea></label>
+          <label>DNS-серверы JSON<textarea name="subJsonDns" spellcheck="false" rows="3"></textarea></label>
+          <label>Заголовок подписки<input name="subTitle" maxlength="256"></label>
+          <label>URL поддержки<input name="subSupportUrl" type="url" maxlength="1024"></label>
+        </div>
+        <label>Объявление<input name="subAnnounce" maxlength="2048"></label>
+      </details>
+      <p>Пути URI и JSON URI случайны для каждой ноды. Mux, Final Mask (QUIC Params) и прямое подключение выключены.</p>
+      </fieldset>
       <div class="np-head"><span role="status"></span><button class="np-save">Сохранить пресет</button></div></form>
       <details id="np-history"><summary>Журнал установки нод</summary>
       <div class="np-head">
@@ -170,6 +201,16 @@
       if(typeof v==='boolean') f[k].checked=v;
       else f[k].value=Array.isArray(v)?v.join('\n'):v;
     }
+    function subscriptionHints(){
+      if(!f.subRateLimitEnable.checked && !f.subRateLimit.validity.valid) f.subRateLimit.value=60;
+      f.subRateLimit.disabled=!f.subRateLimitEnable.checked;
+      const port=f.subPort.value;
+      el('#np-sub-port').textContent=port && port!=='2096'
+        ? 'Для внешнего доступа проверьте правило allow '+port+'/tcp в UFW и сертификат домена.'
+        : 'При смене домена проверьте, что он указан в сертификате ноды.';
+    }
+    f.subPort.oninput=f.subRateLimitEnable.onchange=subscriptionHints;
+    subscriptionHints();
     function zones(list,selected){
       const target=el('#np-zones'); target.replaceChildren();
       for(const z of list){
@@ -203,7 +244,7 @@
       const preset={};
       for(const [k,v] of Object.entries(p)){
         preset[k]=k==='zones'?new FormData(form).getAll('zone'):k==='extra'?f.extra.value.split(/[\s,]+/).filter(Boolean):
-          k==='ssh'?Number(f.ssh.value):typeof v==='boolean'?f[k].checked:f[k].value.trim();
+          typeof v==='number'?Number(f[k].value):typeof v==='boolean'?f[k].checked:f[k].value.trim();
       }
       if(!preset.telegram) preset.telegram_direct=false;
       try{render(await api({op:'save',preset}));el('[role=status]').textContent='Пресет сохранён';}

@@ -728,26 +728,40 @@ async function loadServers(){
   refreshServersHealth();
 }
 
+let panelRequest=0, panelServer=null;
 function closePanelAccess(){
+  panelRequest++;
+  panelServer=null;
   const panel=document.getElementById('panel-access-dialog');
   if(!panel) return;
   panel.hidePassword();
   panel.close();
   panel.remove();
 }
-function openPanelAccess(id){
-  const server=servers.find(s=>s.id===id);
-  if(!server?.panel) return;
+async function openPanelAccess(id){
   closePanelAccess();
+  panelServer=id;
+  const request=panelRequest;
+  let access;
+  try{
+    const response=await fetch('/admin/api/server/'+id+'/panel-access',{cache:'no-store'});
+    if(!response.ok) throw Error();
+    access=await response.json();
+    if(!access.url || !access.login || !access.revision) throw Error();
+  }catch(e){
+    if(request===panelRequest) alert('Не удалось получить актуальные данные панели. Проверьте сессию и регистрацию ноды.');
+    return;
+  }
+  if(request!==panelRequest || document.hidden) return;
   const panel=document.createElement('dialog');
   panel.className='panel-access';
   panel.id='panel-access-dialog';
   panel.setAttribute('aria-labelledby','panel-access-title');
   panel.innerHTML=`
-    <header><h3 id="panel-access-title">Доступ к панели 3x-ui — #${id} ${esc(server.name)}</h3>
+    <header><h3 id="panel-access-title">Доступ к панели 3x-ui — #${id} ${esc(access.name)}</h3>
       <button type="button" data-close aria-label="Закрыть" autofocus>×</button></header>
-    <a href="${esc(server.panel.url)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">${esc(server.panel.url)}</a>
-    <div><span>Логин</span><code data-login>${esc(server.panel.login)}</code><button type="button" data-action="login" aria-label="Копировать логин">Копировать</button></div>
+    <a href="${esc(access.url)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">${esc(access.url)}</a>
+    <div><span>Логин</span><code data-login>${esc(access.login)}</code><button type="button" data-action="login" aria-label="Копировать логин">Копировать</button></div>
     <div><span>Пароль</span><code data-password>********</code><button type="button" data-action="show">Показать</button><button type="button" data-action="copy" aria-label="Копировать пароль">Копировать</button></div>
     <p role="status"></p>`;
   const message=panel.querySelector('[role=status]');
@@ -781,7 +795,8 @@ function openPanelAccess(id){
       if(action==='login'){
         text=panel.querySelector('[data-login]').textContent;
       }else{
-        const res=await fetch('/admin/api/server/'+id+'/panel-password',{method:'POST',cache:'no-store'});
+        const res=await fetch('/admin/api/server/'+id+'/panel-password',{method:'POST',cache:'no-store',headers:{'X-Panel-Revision':access.revision}});
+        if(res.status===404){hide();message.textContent='Доступ изменился. Откройте окно заново.';return;}
         if(!res.ok) throw Error();
         text=(await res.json()).password;
         if(!text || !panel.open || document.hidden) return;
@@ -1001,6 +1016,7 @@ async function runServerTest(data){
   }catch(e){
     result={status:'error',msg:'Не удалось получить ответ от сервера проверки'};
   }
+  if(data.id && panelServer===data.id) closePanelAccess();
   if(row){
     if(!row.isConnected || serverChecks.get(row)!==check) return;
     renderServerHealth(row,result.status==='ok',result.msg);

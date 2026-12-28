@@ -205,6 +205,8 @@ async def dispatch(conn, op, body, ip):
         raise PermissionError
     p = json.loads(item["settings"])
     key = item["id"]
+    if op == "servers":
+        return await presets.install_servers(conn)
     if op == "preset":
         return {**p, "ip":ip, "flags":await flags(conn)}
     if op == "finish":
