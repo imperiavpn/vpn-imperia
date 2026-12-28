@@ -1,0 +1,68 @@
+<link rel="stylesheet" href="/assets/cabinet.css">
+<script src="/assets/customer.js" defer></script>
+<script src="/assets/cabinet.js" defer></script>
+<div class="desk wrap">
+  <h1 class="desk-title">Личный кабинет</h1>
+  <div id="gate">
+    <p role="status">Загружаем подписки…</p>
+    <noscript>Для работы кабинета включите JavaScript.</noscript>
+    <a class="button primary" href="/login" hidden>Войти в кабинет $arrow</a>
+    <button class="text-link" id="retry" hidden>Повторить</button>
+  </div>
+  <div id="workspace" hidden>
+    <div id="plans" role="group" aria-label="Выбор подписки"></div>
+    <div id="notice" role="status"></div>
+    <div id="pending"></div>
+    <div class="columns">
+      <section id="overview" aria-labelledby="left">
+        <div class="pass">
+          <svg class="waves" viewBox="0 0 360 165" preserveAspectRatio="none" aria-hidden="true">
+            <defs><path id="wave" d="M66 180 C143 188 164 112 247 128 S335 94 385 97"/></defs>
+            $waves
+          </svg>
+          <img alt="" src="/assets/seal.svg" width="112" height="112">
+          <div class="eyebrow" id="status"></div>
+          <h2 id="left"></h2>
+          <p id="expires"></p>
+          <small id="tier"></small>
+        </div>
+        <p id="upcoming" hidden></p>
+        <button id="primary" class="button primary"><span></span>$arrow</button>
+        <div class="pair">
+          <button id="extend" class="button secondary">Продлить</button>
+          <button id="upgrade" class="button secondary">Добавить места</button>
+        </div>
+        <button id="trial" class="button secondary" hidden></button>
+        <button id="auto" role="switch" aria-checked="false" hidden>Автопродление<span></span></button>
+      </section>
+      <section id="slots" aria-labelledby="device-title">
+        <div class="slot-head">
+          <h2 id="device-title">Мои устройства</h2>
+          <span id="counter"></span>
+        </div>
+        <div id="roster"></div>
+        <div class="slot-foot">
+          <button class="text-link" id="reload">Обновить список</button>
+          <button class="text-link" id="replace">Новая ссылка</button>
+        </div>
+        <a id="draw" href="/draw" hidden>
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 5h20v4a3 3 0 0 0 0 6v4H2v-4a3 3 0 0 0 0-6ZM9 5v3m0 2v4m0 2v3"/></svg>
+          <span><strong></strong><small></small></span>$chevron
+        </a>
+      </section>
+    </div>
+    <nav class="dock" aria-label="Кабинет">
+      <a href="#overview">$shield Главная</a>
+      <a href="#slots">$devices Устройства</a>
+      <a href="/instructions"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 10a3 3 0 1 1 4 2.8c-1 .4-1 1-1 2M12 16v2"/></svg>Помощь</a>
+      <a href="/login?settings"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M4 21a8 7 0 1 1 16 0"/></svg>Профиль</a>
+    </nav>
+  </div>
+</div>
+<dialog id="sheet" aria-labelledby="sheet-title">
+  <button class="close" type="button" aria-label="Закрыть">×</button>
+  <div class="overline" id="context"></div>
+  <h2 id="sheet-title" tabindex="-1"></h2>
+  <div id="body"></div>
+  <div id="message" role="status"></div>
+</dialog>

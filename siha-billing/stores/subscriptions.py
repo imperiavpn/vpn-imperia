@@ -57,7 +57,7 @@ async def current_period(conn, user_id: int, at: datetime):
     if at.utcoffset() is None:
         raise ValueError("An explicit time zone is required")
     return await conn.fetchrow(
-        """SELECT p.*, s.auto_renew, t.is_trial FROM subscription_periods p
+        """SELECT p.*, s.auto_renew, t.is_trial, t.name FROM subscription_periods p
            JOIN tariffs t ON t.id=p.tariff_id
            JOIN subscriptions s ON s.id=p.subscription_id
            WHERE s.user_id=$1 AND p.starts_at <= $2 AND p.ends_at > $2""", user_id, at,

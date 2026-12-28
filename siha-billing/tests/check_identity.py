@@ -189,8 +189,19 @@ async def exercise_links(conn, browser, tariff_id, paid, with_redis):
             await call(site, f"orders/preview?subscription_id={ids[0]}", **upgrade)
             order = await call(site, f"orders?subscription_id={ids[1]}", operation="renew", devices=2,
                                order_id=str(uuid4()), tariff_id=tariff_id, referral_kopecks=10000)
+            waiting = await call(site, "profile")
+            assert waiting["pending_orders"][0]["subscription_id"] == ids[1]
+            assert waiting["pending"]["order_id"] == order["order_id"]
+            assert "user_id" not in waiting["pending"]
+            assert waiting["subscriptions"][1]["active"]["device_limit"] == 5
             await paid(conn, order)
             after = await call(site, "profile")
+            assert not after["pending_orders"]
+            renewed = after["subscriptions"][1]
+            assert renewed["next_period"] == renewed["last_period"]
+            assert renewed["active"]["name"] == renewed["last_period"]["name"]
+            assert renewed["last_period"]["starts_at"] == renewed["active"]["ends_at"]
+            assert renewed["active"]["device_limit"] == 5 and renewed["last_period"]["device_limit"] == 2
             assert after["referrals"]["balance_kopecks"] == 0
             assert after["referrals"]["spent_kopecks"] == after["referrals"]["earned_kopecks"] == 10000
             assert (await call(site, "orders"))["paid_kopecks"] == 350000
@@ -199,9 +210,23 @@ async def exercise_links(conn, browser, tariff_id, paid, with_redis):
             replacement = await call(site, f"subscription/link/reissue?subscription_id={ids[1]}")
             assert replacement != links[1]
             assert await call(site, f"subscription/link?subscription_id={ids[0]}") == links[0]
+            await call(tg, f"devices?subscription_id={ids[1]}", action="remove", device_num=1)
+            slots = (await call(site, f"devices?subscription_id={ids[1]}"))["items"]
+            assert slots[0]["state"] == "removed" and slots[0]["blocked_until"]
+            assert not any("hwid" in key for slot in slots for key in slot)
+            assert (await call(site, f"devices?subscription_id={ids[0]}"))["items"][0]["state"] == "blocked"
             assert after["subscriptions"][0] == plans[0] and after["subscriptions"][1]["auto_renew"]
             assert after["subscriptions"][1]["last_period"]["ends_at"] > plans[1]["last_period"]["ends_at"]
             assert after["draw"]["remainder_kopecks"] == (merged["draw"]["remainder_kopecks"] + 80000) % 35000
+            # Repeated renewals must not hide a scheduled downgrade behind the final paid tier.
+            queued = await call(site, f"orders?subscription_id={ids[1]}", operation="renew", devices=5,
+                                order_id=str(uuid4()), tariff_id=tariff_id)
+            await paid(conn, queued)
+            contracts = (await call(tg, "profile"))["subscriptions"]
+            assert contracts[1]["next_period"] == renewed["last_period"]
+            assert contracts[1]["last_period"]["device_limit"] == 5
+            assert contracts[0] == plans[0]
+            print("Cabinet: subscription selection, shared invoice, next downgrade and independent HWID removal passed")
             for client in (site, tg):
                 await auth.revoke_session(token(client))
             # Reverse direction, including first-time email confirmation and existing email login.

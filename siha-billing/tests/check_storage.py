@@ -60,6 +60,11 @@ async def check_pages(pool, name, with_redis, user, tariff_id):
     web.app.state.db = pool
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
                                  base_url=imperia.SITE) as client:
+        for route in ("/cabinet", "/mini"):
+            page = await client.get(route)
+            assert page.status_code == 200 and 'src="/assets/cabinet.js"' in page.text
+            assert "no-store" in page.headers["cache-control"]
+            assert "/sub/" not in page.text and name not in page.text
         for path in ("/", "/pricing"):
             res = await client.get(path)
             assert res.status_code == 200 and name in res.text, (path, res.status_code)

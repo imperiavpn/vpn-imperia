@@ -2,6 +2,7 @@
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const path = require("node:path");
+const { cabinetTest } = require("./browser_cabinet.cjs");
 const { chromium } = require("playwright-core");
 
 async function check(browser, { url, html, csp }, assets) {
@@ -18,6 +19,7 @@ async function check(browser, { url, html, csp }, assets) {
   const siteCode = "A".repeat(22), address = "reader@example.invalid";
   const method = new URL(url).search;
 
+  const cabinet = ["/cabinet","/mini"].includes(new URL(url).pathname) ? cabinetTest(new URL(url)) : null;
   let members = [{telegram_id:"123", role:"full"}];
   const edits = [];
   let tariffTickets = 0;
@@ -61,6 +63,9 @@ async function check(browser, { url, html, csp }, assets) {
       return route.fulfill({json:{self:"123",items:members}});
     }
     if (target.pathname === "/api/csrf") return route.fulfill({json:{token:"fixture"}});
+    if (cabinet && target.pathname.startsWith("/api/v1/")) return cabinet.handle(route, target);
+    if (target.pathname === "/cabinet" && req.isNavigationRequest() && user)
+      return route.fulfill({ contentType:"text/html", body:"<h1>Кабинет</h1>" });
     if (target.pathname === "/api/v1/profile") {
       if (!user) return route.fulfill({status:401,json:{error:"login_required"}});
       const subscriptions = user.email && user.tg_id ? [2,5].map((n,i)=>({
@@ -171,7 +176,7 @@ async function check(browser, { url, html, csp }, assets) {
     await page.setViewportSize({width:396,height:820});
   }
   const mini = new URL(url).pathname === "/admin/mini";
-  const hash = mini || method === "?mini" ? "#tgWebAppData=" + encodeURIComponent("signed=fixture&user=example") : "";
+  const hash = mini || cabinet?.mini || method === "?mini" ? "#tgWebAppData=" + encodeURIComponent("signed=fixture&user=example") : "";
   await page.goto(url + hash, { waitUntil: "domcontentloaded", timeout: 10000 });
   if (mini) {
     await page.waitForURL(origin + "/admin/access", {timeout:5000});
@@ -198,7 +203,13 @@ async function check(browser, { url, html, csp }, assets) {
     ]);
   }
   if (new URL(url).pathname in views) await checkPublic(page, new URL(url));
-  if (new URL(url).pathname === "/login") {
+  if (cabinet) await cabinet.check(page);
+  if (new URL(url).pathname === "/login" && !method) {
+    await page.locator("[name=email]").fill(address);
+    await page.locator("[name=password]").fill("demo-password");
+    await page.locator("#submit").click();
+    await page.waitForURL(origin + "/cabinet");
+  } else if (new URL(url).pathname === "/login") {
     const click = selector => page.locator(selector).click();
     const fill = (name, value) => page.locator("input[name=" + name + "]").fill(value);
     const enterMail = async () => {
@@ -216,7 +227,7 @@ async function check(browser, { url, html, csp }, assets) {
       assert.equal(await page.locator("#transfer").inputValue(),siteCode);
     } else {
       await page.locator("#via-tg").waitFor();
-      if (method) {
+      if (method.includes("tariff")) {
         await click("#via-tg");
         assert.equal(await page.locator("[name=password]").isVisible(),false);
         await fill("code",siteCode);
@@ -225,7 +236,7 @@ async function check(browser, { url, html, csp }, assets) {
         assert.equal(await page.locator("#problem").textContent(),"");
         await click("#connect");
         await enterMail();
-        assert.equal(await page.locator("#return").getAttribute("href"),"/pricing"+method);
+        assert.equal(await page.locator("#return").getAttribute("href"),"/cabinet?tariff=demo-90&devices=5");
       } else {
         await click("#back");
         await enterMail();
@@ -366,7 +377,7 @@ async function check(browser, { url, html, csp }, assets) {
 
 const views = {
   "/":"home", "/benefits":"benefits", "/pricing":"pricing", "/instructions":"instructions",
-  "/login":"login", "/faq":"faq", "/terms":"terms", "/privacy":"privacy"
+  "/cabinet":"cabinet", "/mini":"mini", "/login":"login", "/faq":"faq", "/terms":"terms", "/privacy":"privacy"
 };
 
 async function checkPublic(page, url) {
@@ -374,6 +385,9 @@ async function checkPublic(page, url) {
   assert.equal(await page.locator("html").getAttribute("data-view"),view);
   assert.equal(await page.locator("h1").count(),1);
   if (view === "login" && !url.search) await page.locator("#via-tg").waitFor();
+  if ((view === "cabinet" || view === "mini") && url.search !== "?guest") {
+    await page.locator("#workspace").waitFor();
+  }
   for (const width of [320,375,396,768,900,1280,1440]) {
     const height = width < 500 ? 820 : 900;
     await page.setViewportSize({width,height});
@@ -435,7 +449,7 @@ async function checkPublic(page, url) {
 async function main() {
   const {pages,assets} = JSON.parse(execFileSync(process.argv[2] || "python",
     ["-I", "-B", path.join(__dirname, "browser_pages.py")], {encoding: "utf8", maxBuffer: 8 << 20}));
-  assert.equal(pages.length, 17);
+  assert.equal(pages.length, 25);
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_BIN || undefined, headless: true,
     args: ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND",

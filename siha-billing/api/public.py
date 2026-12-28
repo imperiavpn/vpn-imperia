@@ -15,13 +15,15 @@ from stores import landing_store, subscriptions
 router = APIRouter()
 ROOT = Path(__file__).resolve().parents[1] / "frontend/public"
 TEMPLATES = {name: Template((ROOT / f"{name}.html").read_text(encoding="utf-8"))
-             for name in ("shell", "hero", "pricing", "login")}
-ASSETS = {"login.css": "text/css", "login.js": "text/javascript",
+             for name in ("shell", "hero", "pricing", "login", "cabinet")}
+ASSETS = {"customer.js": "text/javascript", "cabinet.css": "text/css", "cabinet.js": "text/javascript",
+          "login.css": "text/css", "login.js": "text/javascript",
           "imperial.css": "text/css", "public.css": "text/css", "public.js": "text/javascript",
           "crown.svg": "image/svg+xml", "seal.svg": "image/svg+xml"}
 SECTIONS = {"benefits": "Преимущества", "pricing": "Тарифы", "instructions": "Инструкции", "faq": "FAQ"}
 LEGAL = {"terms": "Пользовательское соглашение", "privacy": "Политика конфиденциальности"}
-PAGES = {"": "Один VPN для всех ваших устройств", **SECTIONS, **LEGAL, "login": "Войти в кабинет"}
+PAGES = {"": "Один VPN для всех ваших устройств", **SECTIONS, **LEGAL, "login": "Войти в кабинет",
+         "cabinet": "Личный кабинет", "mini": "Личный кабинет"}
 PUBLIC_PATHS = {"/" + name for name in PAGES} | {"/assets/" + name for name in ASSETS}
 
 # Illustrations from the signed-off PDF. Non-numeric IDs cannot be sent as tariff IDs.
@@ -184,7 +186,14 @@ def render(view, catalogue, query, cfg):
     nav = "".join(f'<a href="{link(key)}"{current if view == key else ""}>{name}</a>'
                   for key, name in SECTIONS.items())
     content = []
-    if view == "login":
+    if view in {"cabinet", "mini"}:
+        nav = ('<a href="#overview">Подписка</a><a href="#slots">Устройства</a>'
+               '<a href="/instructions">Помощь</a><a href="/login?settings">Профиль</a>')
+        content.append(TEMPLATES["cabinet"].substitute(
+            arrow=icon("arrow"), devices=icon("devices"), shield=icon("shield"), chevron=icon("chevron"),
+            waves="".join(f'<use href="#wave" transform="translate(0 {i*2})"/>' for i in range(24)),
+        ))
+    elif view == "login":
         content.append(TEMPLATES["login"].substitute(arrow=icon("arrow")))
     elif view in LEGAL:
         body = '<p class="draft">Проект документа. Условия ещё не утверждены.</p>'

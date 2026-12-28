@@ -84,14 +84,24 @@ class Cabinet:
     async def profile(self):
         now = datetime.now(UTC)
         plans = []
-        for row in await self.contracts():
+        contracts = await self.contracts()
+        for row in contracts:
             active = await subscriptions.current_period(self.conn, row["user_id"], now)
             tail = await self.conn.fetchrow(
-                """SELECT p.ends_at,p.device_limit,p.tariff_id,t.is_trial FROM subscription_periods p
+                """SELECT p.starts_at,p.ends_at,p.device_limit,p.tariff_id,t.is_trial,t.name FROM subscription_periods p
                    JOIN tariffs t ON t.id=p.tariff_id
                    WHERE p.subscription_id=$1 ORDER BY p.ends_at DESC LIMIT 1""", row["id"],
             )
+            # Several renewals may already be paid. Show the next change, not just the final tier.
+            upcoming = None
+            if active and tail and active["ends_at"] < tail["ends_at"]:
+                upcoming = await self.conn.fetchrow(
+                    """SELECT p.starts_at,p.ends_at,p.device_limit,p.tariff_id,t.is_trial,t.name
+                       FROM subscription_periods p JOIN tariffs t ON t.id=p.tariff_id
+                       WHERE p.subscription_id=$1 AND p.starts_at=$2""", row["id"], active["ends_at"],
+                )
             plans.append({"subscription_id": row["id"], "auto_renew": row["auto_renew"],
+                          "next_period": dict(upcoming) if upcoming else None,
                           "active": dict(active) if active else None, "last_period": dict(tail) if tail else None})
         primary = plans[0] if plans else {}
         pending = await self.conn.fetch(
@@ -100,7 +110,8 @@ class Cabinet:
                AND NOT EXISTS(SELECT FROM subscription_orders o WHERE o.order_id=c.order_id)
                ORDER BY c.expires_at,c.order_id""", self.uid, now,
         )
-        pending = [order_view(Order(**r), now) for r in pending]
+        by_user = {row["user_id"]: row["id"] for row in contracts}
+        pending = [dict(order_view(Order(**r), now), subscription_id=by_user.get(r["user_id"])) for r in pending]
         return {"user": {k: str(v) if k in ("user_id", "tg_id") and v is not None else v
                          for k, v in self.user.items() if k != "invitation"},
                 "subscriptions": plans, "active": primary.get("active"), "last_period": primary.get("last_period"),

@@ -31,7 +31,10 @@ async def render():
             assets["/assets/" + file] = {"contentType": response.headers["content-type"], "body": response.text}
     public_pages = [(web.app, imperia.SITE, "/" + key) for key in public.PAGES]
     public_pages.append((web.app, imperia.SITE, "/login?mini"))
-    public_pages.append((web.app, imperia.SITE, "/login?tariff=demo-90&devices=5"))
+    public_pages.extend((web.app, imperia.SITE, path) for path in (
+        "/login?settings", "/login?settings&tariff=demo-90&devices=5", "/cabinet?guest",
+        "/cabinet?new", "/cabinet?paid", "/cabinet?tariff=12&devices=5", "/cabinet?expired",
+    ))
     public_pages.append((web.app, imperia.SITE, "/pricing?tariff=demo-90&devices=5"))
     for app, origin, path in [*public_pages,
                               (web.app, imperia.SITE, "/draw"),
