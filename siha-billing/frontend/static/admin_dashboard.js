@@ -313,7 +313,7 @@ files.filename.addEventListener('change', () => editFile());
 editor.addEventListener('submit', event => {event.preventDefault(); editFile(true);});
 
 function switchTab(name) {
-  if(name!=="tokens") {channelForm.reset();enroll.reset();byId("channel-list").replaceChildren();}
+  if(name!=="tokens") {resetCommand();channelForm.reset();enroll.reset();byId("channel-list").replaceChildren();}
   const actions = {templates:loadTemplates,inputs:loadInputs,tokens:loadTokens,content:loadCopy,plans:loadPlans, nodes:loadNodes, pools:loadPools, support:loadCases, codes:loadBilling,
                    trial:editTrial, payments:loadSubscriptionPayments,
                    promo:loadBilling, 'sub-settings':loadSubSettings, files:editFile};

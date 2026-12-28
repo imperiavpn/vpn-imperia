@@ -168,3 +168,34 @@ async def test_storage_authorization_before_writes():
         with pytest.raises(ValueError):
             await access.change(conn, Principal(None, FULL), USER, old, new)
     assert not conn.mock_calls
+
+
+@pytest.mark.asyncio
+async def test_owner_session_binding_expiry_and_logout(monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(_common, "time", MagicMock(monotonic=lambda: now))
+    monkeypatch.setattr(_common, "_owner_sessions", {})
+    async with client() as api:
+        token = _common._session_token("127.0.0.1")
+        other = _common._session_token("127.0.0.1")
+        assert token != other
+        api.cookies.set(_common.COOKIE_NAME, token)
+        assert (await api.get("/admin")).status_code == 200
+        assert (await api.get("/admin", headers={"X-Real-IP": "192.0.2.1"})).status_code == 302
+        assert (await api.get("/admin/logout")).status_code == 302
+        api.cookies.set(_common.COOKIE_NAME, token)
+        assert (await api.get("/admin")).status_code == 302
+        api.cookies.set(_common.COOKIE_NAME, other)
+        assert (await api.get("/admin")).status_code == 200
+        now += 8 * 3600
+        assert (await api.get("/admin")).status_code == 302
+
+
+@pytest.mark.asyncio
+async def test_owner_login_needs_trusted_proxy_tier_on_test_domain():
+    site = "https://test.klac.website"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=admin_app.app), base_url=site) as api:
+        for tier in ("", "1", "3", "invalid"):
+            result = await api.post("/admin/login", json={"password": "sample"},
+                                    headers={"Origin": site, "X-Admin-Tier": tier})
+            assert result.status_code == 403 and not result.cookies

@@ -125,6 +125,10 @@ async def cascade(db, items, bindings, operator):
                 if results[s["id"]] not in ("simulated", "updated"):
                     return results[s["id"]]
                 try:
+                    if not s.get("via_exit", True) and -s["id"] in getattr(operator,"ssh",{}):
+                        back = plan._bek_pseudo_server(s["id"],s["bek_host"],s["bek_ssh_port"])
+                        result = await node_ssh.run(back, "update-agent", runtime.config.NODE_DEPLOY_BASE_URL)
+                        return "updated" if result.ok else "failed"
                     r = await asyncio.wait_for(
                         plan.update_agent_bek(
                             s["bek_host"], s["bek_ssh_port"], via_exit_id=s["id"]

@@ -1,0 +1,29 @@
+[Unit]
+Description=VPN Imperia pinned node SSH connector
+After=network.target
+
+[Service]
+User=imperia-ssh
+Group=imperia-admin
+Environment=ADMIN_UID=@ADMIN_UID@
+ExecStart=/srv/imperia-admin/venv/bin/python -I -B /srv/imperia-admin/node-agent/bridge.py
+RuntimeDirectory=imperia-ssh
+RuntimeDirectoryMode=0750
+UMask=0077
+Restart=on-failure
+RestartSec=3
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+InaccessiblePaths=/opt/vpn-imperia /srv/imperia-admin/.imperia /srv/imperia-admin/siha-billing
+LimitCORE=0
+MemoryMax=192M
+
+[Install]
+WantedBy=multi-user.target

@@ -157,6 +157,37 @@ VERB="${ARGV[0]}"
 ARGS=("${ARGV[@]:1}")
 
 case "$VERB" in
+  panel-request)
+    # Private 3x-ui calls are always scoped to the node's two TLS loopback listeners.
+    [ "${#ARGS[@]}" = 1 ] || exit 2
+    printf '%s' "${ARGS[0]}" | base64 -d | python3 -I -B -c '
+import json,re,ssl,sys,urllib.request as u
+class Fixed(u.HTTPRedirectHandler):
+    def redirect_request(self,*args): return None
+tls=ssl.create_default_context(cafile="/etc/x-ui/server.crt")
+agent=u.build_opener(u.ProxyHandler({}),u.HTTPSHandler(context=tls),Fixed)
+data=json.load(sys.stdin)
+path=data["path"]
+body=None
+headers={}
+if re.fullmatch(r"/json/[a-zA-Z0-9_-]{1,128}",path):
+    port=2096
+else:
+    base="/"+json.load(open("/etc/imperia/panel.json"))["path"]+"/panel/api/"
+    if path not in [base+x for x in ["inbounds/list","inbounds/add","clients/add"]]: sys.exit(2)
+    if path!=base+"inbounds/list":
+        body=json.dumps(json.loads(data["body"])).encode()
+    auth=data["auth"]
+    if not re.fullmatch(r"Bearer [A-Za-z0-9_.-]{16,256}",auth): sys.exit(2)
+    headers={"Authorization":auth,"Content-Type":"application/json"}
+    port=2053
+with agent.open(u.Request(f"https://127.0.0.1:{port}"+path,data=body,headers=headers),timeout=7) as r:
+    result=json.load(r)
+    if path.endswith("/inbounds/list") and isinstance(result.get("obj"),list):
+        result["obj"]=[i for i in result["obj"] if i.get("remark")!="imperia-local-check"]
+    json.dump(result,sys.stdout)
+' 2>/dev/null || exit 1
+    ;;
   ping)
     emit true ping pong "\"host\":\"$(json_esc "$(hostname 2>/dev/null)")\""
     audit ping "$RAW" ok ;;

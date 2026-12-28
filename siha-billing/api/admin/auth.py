@@ -19,6 +19,8 @@ from stores import admin_access
 from api.admin._common import (
     ADMIN_2FA_TTL_SECONDS,
     COOKIE_NAME,
+    OWNER_TTL,
+    revoke_owner_session,
     DASHBOARD_HTML,
     LOGIN_HTML,
     NO_PASSWORD_HTML,
@@ -62,10 +64,13 @@ async def admin_login(request: Request):
     if not _admin_pwd_hash:
         return JSONResponse(
             {"status": "error",
-             "msg": "Ни ADMIN_PASSWORD ни ADMIN_PASSWORD_HASH не заданы в .env"},
+             "msg": "Вход недоступен."},
             status_code=500,
         )
     ip = _real_ip(request)
+    tier = _admin_tier(request)
+    if not ip or (request.url.hostname != imperia.HOST and tier != 2):
+        return JSONResponse({"status": "disabled"}, status_code=403)
     # Sprint 2.A: Redis token-bucket + adaptive reputation. fail_mode=closed —
     # при недоступном Redis админка отвечает 503 (важнее блокировать брутфорс
     # чем сохранить UX задержек).
@@ -84,6 +89,8 @@ async def admin_login(request: Request):
         data = await request.json()
     except Exception:
         data = {}
+    if not isinstance(data, dict) or not isinstance(data.get("password"), str):
+        return JSONResponse({"status": "error", "msg": "Введите пароль."}, status_code=400)
     # Sprint 2.C.1: bcrypt-проверка вместо hmac (constant-time + brute-resistant)
     if not await security_utils.admin_password_check_async(
             str(data.get("password", "")), _admin_pwd_hash):
@@ -93,11 +100,6 @@ async def admin_login(request: Request):
     # Sprint 2.A: reward (чистит bucket + +reputation).
     await ratelimit.reward("admin_login", ip)
 
-    tier = _admin_tier(request)
-    # Sprint 1.D.4: tier=1 (subnet) → email-код. tier=2 (whitelist) → прямой логин.
-    # Если ни tier, ни header нет (header пустой), считаем direct-access (например
-    # из curl на VDS) — пропускаем 2FA. Реальный наружный трафик ВСЕГДА проходит
-    # через nginx и выставляет X-Admin-Tier.
     if tier == 1:
         try:
             nonce = await _issue_2fa_challenge(ip)
@@ -120,7 +122,7 @@ async def admin_login(request: Request):
     metrics.login_attempts_total.labels(source="admin", result="ok").inc()
     resp = JSONResponse({"status": "ok"})
     resp.set_cookie(COOKIE_NAME, _session_token(ip),
-                    httponly=True, samesite="strict", path="/admin", max_age=8 * 3600,
+                    httponly=True, samesite="strict", path="/admin", max_age=OWNER_TTL,
                     secure=request.url.scheme == "https" or request.url.hostname != imperia.HOST)
     return resp
 
@@ -171,7 +173,7 @@ async def admin_verify_code(request: Request):
     await ratelimit.reward("admin_login", ip)
     resp = JSONResponse({"status": "ok"})
     resp.set_cookie(COOKIE_NAME, _session_token(ip),
-                    httponly=True, samesite="strict", path="/admin", max_age=8 * 3600,
+                    httponly=True, samesite="strict", path="/admin", max_age=OWNER_TTL,
                     secure=request.url.scheme == "https" or request.url.hostname != imperia.HOST)
     resp.delete_cookie(PENDING_COOKIE_NAME, path="/admin")
     return resp
@@ -181,6 +183,8 @@ async def admin_logout(request: Request):
     token = request.cookies.get(COOKIE_NAME, "")
     if token.startswith("tg."):
         await admin_access.logout(request.app.state.db, token)
+    else:
+        revoke_owner_session(token)
     resp = RedirectResponse(url="/admin/login", status_code=302)
     resp.delete_cookie(COOKIE_NAME, path="/admin")
     resp.delete_cookie(PENDING_COOKIE_NAME, path="/admin")

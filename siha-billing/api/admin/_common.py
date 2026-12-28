@@ -8,7 +8,6 @@ import time
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
-from itsdangerous import BadData, URLSafeTimedSerializer
 
 from core import config, mail, security_utils, utils
 from core.admin_access import Principal
@@ -23,8 +22,9 @@ log = logging.getLogger("admin")
 # задан и достаточной длины. Никаких fallback'ов на BOT_TOKEN: компрометация
 # одного секрета не должна валить аутентификацию админки.
 _SECRET = config.ADMIN_SECRET.encode()
-_owner_signer = URLSafeTimedSerializer(_SECRET, salt="imperia-owner-v1",
-                                       signer_kwargs={"digest_method": hashlib.sha256})
+# The restricted admin runs a single worker. Revoke on logout and on service restart.
+OWNER_TTL = 8 * 3600
+_owner_sessions: dict[bytes, tuple[str, float]] = {}
 COOKIE_NAME = "imperia_admin"
 PENDING_COOKIE_NAME = "siha_admin_pending_2fa"
 
@@ -60,18 +60,38 @@ ADMIN_2FA_TTL_SECONDS = 300   # 5 минут
 _real_ip = utils.real_ip
 
 
+def _owner_key(token: str) -> bytes:
+    return hashlib.sha256(token.encode()).digest()
+
+
 def _session_token(ip: str) -> str:
-    return _owner_signer.dumps(ip)
+    now = time.monotonic()
+    for key, (_, deadline) in list(_owner_sessions.items()):
+        if deadline <= now:
+            del _owner_sessions[key]
+    if len(_owner_sessions) >= 64:
+        del _owner_sessions[next(iter(_owner_sessions))]
+    token = secrets.token_urlsafe(32)
+    _owner_sessions[_owner_key(token)] = (ip, now + OWNER_TTL)
+    return token
+
+
+def revoke_owner_session(token: str) -> None:
+    _owner_sessions.pop(_owner_key(token), None)
 
 
 def password_session(request: Request) -> bool:
     token = request.cookies.get(COOKIE_NAME, "")
     if not token or not _admin_pwd_hash:
         return False
-    try:
-        return _owner_signer.loads(token, max_age=8 * 3600) == _real_ip(request)
-    except BadData:
+    entry = _owner_sessions.get(_owner_key(token))
+    if not entry:
         return False
+    ip, deadline = entry
+    if deadline <= time.monotonic():
+        revoke_owner_session(token)
+        return False
+    return bool(ip) and ip == _real_ip(request)
 
 
 def _is_authed(request: Request) -> bool:
@@ -87,14 +107,7 @@ def verify_admin_password(plaintext: str) -> bool:
 
 
 def _admin_tier(request: Request) -> int:
-    """Sprint 1.D.4: tier для IP, выставляется nginx geo-блоком в заголовке X-Admin-Tier.
-      2 = full trust (статичные IP из whitelist)  — без email-2FA
-      1 = subnet (VAINAHTELECOM подсеть)            — нужен email-код при логине
-      0 = deny                                      — не должны сюда долететь (nginx 444)
-
-    Если nginx по какой-то причине не выставил header (прямое подключение к
-    :8001 в обход reverse-proxy), считаем deny — fail-safe.
-    """
+    """Nginx assigns the tier after checking the peer address."""
     raw = (request.headers.get("X-Admin-Tier") or "").strip()
     try:
         return int(raw)

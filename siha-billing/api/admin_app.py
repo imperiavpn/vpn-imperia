@@ -44,6 +44,7 @@ from core import metrics
 from core import security_headers
 
 from api.admin import _common as common
+from api.admin.provision import ADMIN, CALLBACKS, router as bootstrap_router
 from api.admin.content import router as content_router
 from api.admin.inventory import router as inventory_router
 from api.admin.node_install import router as install_router
@@ -75,6 +76,8 @@ async def lifespan(app: FastAPI):
     # Hot-reload business_settings.json — админка при своих запросах
     # (например, /admin/api/dashboard) должна видеть свежие лимиты/бонусы.
     from core import business_settings as _bs_hot
+    from stores import provision
+    await provision.start(app)
     _bs_hot.start_subscriber()
     try:
         yield
@@ -148,6 +151,11 @@ async def admin_access_middleware(request: Request, call_next):
     action = request.method, path
     if path.startswith("/admin/static/") and request.method in {"GET", "HEAD"}:
         return await call_next(request)
+    if path in CALLBACKS and request.method == "POST":
+        # Nginx overwrites X-Real-IP. Node callbacks require a separate installation token.
+        if request.url.hostname != "test.klac.website" or request.headers.get("origin") or request.cookies:
+            return Response(status_code=403)
+        return await call_next(request)
     if action not in PUBLIC | READ | FULL_ONLY:
         return JSONResponse({"status": "disabled", "profile": config.PROFILE}, status_code=403)
     if request.method == "POST":
@@ -181,6 +189,8 @@ for permissions in (READ, FULL_ONLY, PUBLIC):
         app.add_api_route(alias, endpoint, methods=[method])
         permissions.add((method, alias))
 
+app.include_router(bootstrap_router)
+FULL_ONLY.update({("GET", ADMIN), ("POST", ADMIN)})
 app.include_router(content_router)
 FULL_ONLY.update({(verb,"/admin/api/v1/content") for verb in ("GET","POST")})
 app.include_router(inventory_router)

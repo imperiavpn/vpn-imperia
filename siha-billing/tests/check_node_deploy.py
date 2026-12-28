@@ -44,7 +44,7 @@ def main():
     subprocess.run([bash, "-n", str(SCRIPT)], check=True, timeout=10)
     # Parse the new agent without running privileged code, pin checks or network requests.
     folder = ROOT / "node-agent" / "deploy"
-    scripts = sorted(folder.rglob("*.sh"))
+    scripts = sorted(folder.rglob("*.sh")) + [folder.parent / "bootstrap.sh"]
     assert len(scripts) >= 12
     for script in scripts:
         subprocess.run([bash, "-n", str(script)], check=True, timeout=10)

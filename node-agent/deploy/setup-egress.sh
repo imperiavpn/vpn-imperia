@@ -173,7 +173,7 @@ WANIP="$(ip -4 addr show dev "$WAN_IFACE" 2>/dev/null | awk '/inet /{print $2}' 
 # снять наши iptables-строки по маркеру (идемпотентность / REMOVE)
 strip_marked(){
   local table chain
-  for spec in "filter FORWARD" "nat POSTROUTING" "mangle PREROUTING" "mangle OUTPUT"; do
+  for spec in "filter INPUT" "filter FORWARD" "nat POSTROUTING" "mangle PREROUTING" "mangle OUTPUT"; do
     table="${spec% *}"; chain="${spec#* }"
     while iptables -t "$table" -S "$chain" 2>/dev/null | grep -q -- "--comment $MARK"; do
       # удаляем первую нашу строку (по номеру с конца безопаснее, но -D по спеке надёжнее)
@@ -193,36 +193,30 @@ strip_rules(){
   ip rule del pref 200 2>/dev/null || true
   ip route flush table "$TABLE_ID" 2>/dev/null || true
 }
-# Снести ЛЮБОЙ конфликтующий ipip-туннель к НАШЕМУ peer — даже созданный ВРУЧНУЮ под ДРУГИМ именем.
-# Ядро ключует ipip по endpoints (local+remote), не по имени: при ручном туннеле к тому же беку наш
-# `ip tunnel add` падает «File exists», а следующий `ip link set up` роняет скрипт (set -e). Чистим
-# по remote=PEER_IP (это адрес бека) — не трогаем ни tunl0 (remote any), ни наш $TUN_NAME (его сносит
-# отдельный `ip link del`). Боевой кейс ноя-2026: нода была настроена вручную → привязка бека падала.
-strip_conflicting_tunnels(){
-  local _n
-  ip tunnel show 2>/dev/null | awk -v peer="$PEER_IP" '
-    $0 ~ /ip\/ip/ && $0 ~ ("remote " peer "( |$)") { n=$1; sub(/:$/,"",n); print n }' \
-  | while read -r _n; do
-      { [ -n "$_n" ] && [ "$_n" != "$TUN_NAME" ] && [ "$_n" != "tunl0" ]; } || continue
-      warn "сношу конфликтующий ipip-туннель '$_n' (remote $PEER_IP) — был создан вне нашего скрипта"
-      ip link del "$_n" 2>/dev/null || ip tunnel del "$_n" 2>/dev/null || true
-    done
-}
-
+# Bootstrap does not remove other IPIP interfaces.
+if [[ -f /etc/imperia/install-nonce && "$DRY_RUN" == 0 ]]; then
+  conf=/etc/imperia/ipip.env
+  unit=/etc/systemd/system/imperia-ipip.service
+  if [[ "$REMOVE" == 1 ]]; then
+    systemctl disable imperia-ipip.service >/dev/null 2>&1 || true
+    if [[ ! -s "$conf" && ! -f "$conf.pending" ]]; then exit 0; fi
+    rm -f -- "$conf" "$conf.pending"
+  elif [[ ! -s "$conf" ]]; then
+    if ip link show "$TUN_NAME" >/dev/null 2>&1; then echo 'Interface already exists'; exit 2; fi
+    if [[ "$ROLE" == via ]] && ip rule show | grep -Eq '^(90|100|200):'; then echo 'Rule in use'; exit 2; fi
+    touch "$conf.pending"
+  fi
+fi
 log "снимаю прежние наши правила (идемпотентность)"
 strip_marked
 [ "$ROLE" = "via" ] && strip_rules
 ip link del "$TUN_NAME" 2>/dev/null || true
 
 if [ "$REMOVE" = "1" ]; then
-  [ "$ROLE" = "gw" ] && { iptables -t nat -D POSTROUTING -o "$WAN_IFACE" -j MASQUERADE 2>/dev/null || true; }
   log "✓ ГОТОВО: egress-правила сняты ($ROLE). Туннель $TUN_NAME удалён."
   exit 0
 fi
 
-# туннель — СНАЧАЛА снести конфликтующие ipip к тому же беку (ручные/остаток прошлой попытки),
-# иначе `ip tunnel add` упрётся в «File exists» (ядро ключует ipip по local+remote, не по имени).
-strip_conflicting_tunnels
 ip tunnel add "$TUN_NAME" mode ipip local "$WANIP" remote "$PEER_IP" 2>/dev/null \
   || ip link add "$TUN_NAME" type ipip local "$WANIP" remote "$PEER_IP" 2>/dev/null || true
 # Явная диагностика вместо тихого падения на `ip link set up` (боевой кейс: вручную
@@ -235,16 +229,18 @@ log "туннель $TUN_NAME up ($WANIP → $PEER_IP)"
 
 if [ "$ROLE" = "gw" ]; then
   sysctl -w net.ipv4.ip_forward=1 >/dev/null
+  [[ "$(sysctl -n net.ipv4.ip_forward)" == 1 ]] || { echo 'IPv4 forwarding is disabled'; exit 1; }
   grep -qsE '^\s*net\.ipv4\.ip_forward\s*=\s*1' "$SYSCTL_CONF" 2>/dev/null \
     || { mkdir -p "$(dirname "$SYSCTL_CONF")" 2>/dev/null || true; echo 'net.ipv4.ip_forward=1' >> "$SYSCTL_CONF"; }
   iptables -A FORWARD -i "$TUN_NAME" -o "$WAN_IFACE" -m comment --comment "$MARK" -j ACCEPT
   iptables -A FORWARD -i "$WAN_IFACE" -o "$TUN_NAME" -m state --state ESTABLISHED,RELATED -m comment --comment "$MARK" -j ACCEPT
-  iptables -t nat -A POSTROUTING -o "$WAN_IFACE" ! -s "$WANIP" -m comment --comment "$MARK" -j MASQUERADE
+  iptables -t nat -A POSTROUTING -o "$WAN_IFACE" -s "$TUN_REMOTE/32" -m comment --comment "$MARK" -j MASQUERADE
   # ufw: закрыть лишнее, оставить SSH + всё от exit (IPIP=proto4 внутри)
-  ufw allow from "$PEER_IP" >/dev/null 2>&1 || true
+  iptables -I INPUT -p 4 -s "$PEER_IP" -m comment --comment "$MARK" -j ACCEPT
+  iptables -I INPUT -i "$TUN_NAME" -p icmp -s "$TUN_REMOTE" -m comment --comment "$MARK" -j ACCEPT
   for p in ${SSH_PORTS_RESOLVED}; do ufw allow "${p}/tcp" >/dev/null 2>&1 || true; done
   ufw default deny incoming >/dev/null 2>&1 || true
-  ufw --force enable >/dev/null 2>&1 || ufw reload >/dev/null 2>&1 || true
+  if ! ufw status | grep -q '^Status: active'; then ufw --force enable >/dev/null; fi
   log "✓ ГОТОВО (бек): MASQUERADE туннель→$WAN_IFACE; ufw deny incoming + SSH($SSH_PORTS_RESOLVED) + from $PEER_IP."
 else
   sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1 || true
@@ -253,6 +249,10 @@ else
   grep -qsE 'rp_filter\s*=\s*2' "$SYSCTL_CONF" 2>/dev/null \
     || { mkdir -p "$(dirname "$SYSCTL_CONF")" 2>/dev/null || true
          { echo 'net.ipv4.conf.all.rp_filter=2'; echo "net.ipv4.conf.${WAN_IFACE}.rp_filter=2"; echo 'net.ipv4.ip_forward=1'; } >> "$SYSCTL_CONF"; }
+  if [[ -f /etc/imperia/install-nonce ]]; then
+    iptables -I INPUT -p 4 -s "$PEER_IP" -m comment --comment "$MARK" -j ACCEPT
+    ping -I "$TUN_NAME" -c 2 -W 3 "$TUN_REMOTE" >/dev/null || { echo "IPIP link unavailable"; exit 1; }
+  fi
   ip route replace default dev "$TUN_NAME" table "$TABLE_ID"
   ip rule add to "$PEER_IP" table main pref 90
   # МАСТЕР/РАЗДАЧА → main (direct): БЫЛ БАГ — apply-ветка не ставила эти правила (только plan_via
@@ -260,9 +260,38 @@ else
   # таймаут (боевой кейс ноя-2026). Ставим и MASTER_IPS, и резолв MASTER_HOSTS на ноде.
   for _m in $(master_direct_ips); do ip rule add to "$_m" table main pref 90 2>/dev/null || true; done
   ip rule add fwmark "$FWMARK" table main pref 100
-  ip rule add table "$TABLE_ID" pref 200
   iptables -t mangle -A PREROUTING -i "$WAN_IFACE" -m conntrack --ctstate NEW -m comment --comment "$MARK" -j CONNMARK --set-mark "$FWMARK"
   iptables -t mangle -A OUTPUT -m comment --comment "$MARK" -j CONNMARK --restore-mark
+  ip rule add table "$TABLE_ID" pref 200
   log "✓ ГОТОВО (exit): egress клиентов → туннель $TUN_NAME → бек $PEER_IP; вход/управление на main-IP."
   log "  Проверка: ip rule ; ip route show table $TABLE_ID ; на беке tcpdump -ni $TUN_NAME"
+fi
+
+if [[ -f /etc/imperia/install-nonce && "$REMOVE" == 0 ]]; then
+    umask 077
+    {
+        for name in ROLE PEER_IP TUN_NAME TUN_LOCAL TUN_REMOTE TABLE_ID FWMARK SSH_PORTS MASTER_IPS MASTER_HOSTS; do
+            printf '%s=%q\n' "$name" "${!name}"
+        done
+        echo 'DRY_RUN=0'
+    } > "$conf.new"
+    mv "$conf.new" "$conf"
+    rm -f -- "$conf.pending"
+    cat > "$unit" <<'UNIT'
+[Unit]
+Description=VPN Imperia IPIP link
+After=network-online.target ufw.service
+Wants=network-online.target
+ConditionPathExists=/etc/imperia/ipip.env
+[Service]
+Type=oneshot
+RemainAfterExit=true
+ExecStart=/bin/bash -c 'set -a; source /etc/imperia/ipip.env; exec /opt/vpn-imperia/deploy/setup-egress.sh'
+Restart=on-failure
+RestartSec=20
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable imperia-ipip.service
 fi

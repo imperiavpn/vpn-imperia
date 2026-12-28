@@ -47,6 +47,10 @@ def _check_event(event, args):
                 addr = args[0].getpeername()
             except OSError as exc:
                 raise PermissionError("VPN Imperia: unconnected socket") from exc
+        if (event == "socket.connect" and addr == "/run/imperia-ssh/agent.sock"
+                and not _unit_tests and _TARGETS and os.environ.get("IMPERIA_PROCESS") == "admin"
+                and (imperia.ROOT / "provision/operator.json").is_file()):
+            return
         if not isinstance(addr, tuple) or len(addr) < 2:
             raise PermissionError("VPN Imperia: local IPC disabled")
         # Windows builds socketpair() with a private loopback connection.

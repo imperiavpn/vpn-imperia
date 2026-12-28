@@ -31,7 +31,7 @@ async function check(browser, { url, html, csp }, assets, pages) {
   const nodes = [{id:1,label:"Финляндия",enabled:true,status:"isolated"}];
   const pools = [{id:1,label:"Нидерланды",node_ids:[1],revision:1}];
   let agentReport = {run:null,items:[]}, custom = [];
-  const templates=[],operations=[],channels=[];
+  const templates=[],operations=[],channels=[],issued=[];
   const defaults=JSON.parse(require("node:fs").readFileSync(path.join(__dirname,"../landing.json.example"),"utf8"));
   let publication={defaults,sections:structuredClone(defaults),revision:"abc"};
   const cases = [{session_id:2,thread_id:3,user_id:"1",topic:"devices",last_msg_at:"2030-01-01T10:00:00Z"}];
@@ -71,6 +71,13 @@ async function check(browser, { url, html, csp }, assets, pages) {
     if(api==="content"){
       if(post)publication={...publication,sections:data.sections};
       return send(publication);
+    }
+    if(api==="nodes/bootstrap"){
+      if(!post)return send({items:issued,public_key:"Демо · SSH",parents:[]});
+      if(data.action==="revoke"){issued.length=0;return send({ok:true});}
+      const item={...data,name:"sample",state:"new",expires:"2030-01-01T10:00:00Z"};
+      issued.push(item);
+      return send({...item,command:"Демо · команда для "+data.label});
     }
     if(api==="nodes/channels"){
       if(!post)return send({items:channels});
@@ -631,6 +638,15 @@ async function check(browser, { url, html, csp }, assets, pages) {
     }
     const noOverflow=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"editor overflow");
     await page.locator("#tab-tokens").click();
+    await page.locator('#bootstrap [name=country] option').first().waitFor({state:'attached'});
+    await page.locator('#bootstrap [name=country]').selectOption({index:1});
+    await page.locator('#bootstrap [name=label]').fill("Exit 01");
+    await page.locator('#bootstrap [type=submit]').click();
+    await page.locator('#command-box').waitFor();
+    assert.match(await page.locator('#bootstrap-line').inputValue(),/Exit 01/);
+    await page.locator('#copy-bootstrap').click();
+    await page.locator('#copy-agent-key').click();
+    await page.locator('#advanced-tokens > summary').click();
     await page.locator("#channel [name=flag] option").first().waitFor({state:"attached"});
     await page.locator("#country-picker").selectOption("NL");
     assert.ok((await page.locator("#flag-form [name=label]").inputValue()).includes("Нидерланды"));

@@ -1,0 +1,24 @@
+    location = /node/v1/bootstrap.sh { alias /var/lib/imperia-artifacts/bootstrap.sh; default_type text/plain; access_log off; }
+    location = /node/v1/release.bin { alias /var/lib/imperia-artifacts/release.bin; default_type application/octet-stream; access_log off; }
+    location ~ ^/_imperia/(x-ui-linux-(?:amd64|arm64)\.tar\.gz)$ {
+        internal;
+        alias /var/lib/imperia-artifacts/$1;
+        default_type application/octet-stream;
+        access_log off;
+    }
+    location ~ ^/node/v1/(claim|archive|finish|receipt)$ {
+        limit_except POST { deny all; }
+        limit_req zone=imperia_enroll burst=12 nodelay;
+        limit_req_status 429;
+        client_max_body_size 4k;
+        client_body_buffer_size 8k;
+        access_log off;
+        proxy_pass http://127.0.0.1:18001;
+        proxy_set_header Host test.klac.website;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Admin-Tier "";
+        proxy_set_header X-Admin-Role "";
+        proxy_read_timeout 155s;
+        proxy_buffering off;
+    }

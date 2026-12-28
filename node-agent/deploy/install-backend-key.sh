@@ -26,6 +26,10 @@ KEYID="$(awk '{print $1" "$2}' <<<"$PUB")"
 [ -n "${KEYID// /}" ] || { echo "[✗] не похоже на публичный ключ: $PUB"; exit 1; }
 
 OPTS='no-pty,no-port-forwarding,no-X11-forwarding,no-agent-forwarding'
+if [[ -n "${MASTER_IPV4:-}" ]]; then
+  [[ "$MASTER_IPV4" =~ ^[0-9.]+$ ]] || exit 2
+  OPTS="restrict,from=\"$MASTER_IPV4\""
+fi
 LINE="command=\"$AGENT\",$OPTS $PUB"
 
 install -d -m 700 "$(dirname "$AK")"

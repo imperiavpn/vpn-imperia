@@ -196,7 +196,38 @@
     </form>
   </section>
     <section id="view-tokens" class="hidden">
-      <div class="heading"><h2>Токены нод</h2><button id="publish-channels">Опубликовать все</button></div>
+      <div class="heading"><h2>Токены нод</h2><button id="refresh-tickets">Обновить</button></div>
+      <form id="bootstrap" autocomplete="off">
+        <fieldset disabled>
+          <h3>Установка на чистую VPS</h3>
+          <div class="node-grid">
+            <label>Имя сервера<input name="label" placeholder="Амстердам 01" maxlength="70" required></label>
+            <label>Страна и флаг<select name="country" required></select></label>
+            <label>Роль ноды<select name="role">
+              <option value="exit">Нода / Exit</option><option value="origin">Мост РФ / Origin</option>
+              <option value="back">Бек / IPIP</option></select></label>
+            <label hidden id="parent-box">Привязать к Exit<select name="parent"></select></label>
+          </div>
+          <small>Ubuntu 22.04, 24.04, 26.04 или Debian 12–13 · amd64 / arm64 · публичный IPv4 · SSH</small>
+          <button type="submit">Создать токен и команду</button>
+        </fieldset>
+        <output role="status"></output>
+        <div id="command-box" hidden>
+          <label>Команда для root · Bash<textarea readonly rows="4" id="bootstrap-line" spellcheck="false"></textarea></label>
+          <button type="button" id="copy-bootstrap">Скопировать команду</button>
+          <small>Одна VPS · 60 минут. Команда показывается один раз. Не пересылайте её.</small>
+        </div>
+      </form>
+      <div class="fleet-panel" id="backend-key" hidden>
+        <h3>SSH-ключ бэкенда</h3>
+        <small>Для заказа VPS. Сохраните также свой личный ключ для первого входа.</small>
+        <textarea readonly aria-label="Открытый ключ SSH" id="agent-public" rows="3" spellcheck="false"></textarea>
+        <button id="copy-agent-key">Скопировать публичный ключ</button>
+      </div>
+      <div id="issued" class="cards"></div>
+      <details class="fleet-panel" id="advanced-tokens">
+        <summary>Дополнительно · флаги, каналы и импорт</summary>
+        <button id="publish-channels">Опубликовать все</button>
       <details class="fleet-panel" open>
         <summary>Флаги стран</summary>
         <form id="flag-form"><fieldset>
@@ -235,6 +266,7 @@
           <button type="submit">Импортировать</button>
         </fieldset><output></output>
       </form>
+      </details>
     </section>
   <section id="view-nodes" class="hidden">
     <div class="heading"><h2>Ноды 3x-ui</h2><button class="primary" id="new-node">+ Нода</button></div>

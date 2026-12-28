@@ -181,3 +181,10 @@ main {flex:1}
 .signature {width:min(1130px,90%);margin:0 auto;border-top:1px solid var(--line);padding:18px 0 max(22px,env(safe-area-inset-bottom));
   color:#979da6;font-size:.8rem;line-height:1.75;text-align:center;text-wrap:balance;overflow-wrap:anywhere}
 .signature span {color:#b4afa4}
+
+#command-box {margin-top:16px}
+#backend-key {padding:20px;border-radius:16px;background:var(--card)}
+#command-box textarea,#agent-public {font: .89rem/1.5 Consolas, monospace; color:var(--gold); margin:10px 0}
+#command-box small,#backend-key small {margin-top:10px}
+#issued {margin:16px 0}
+#advanced-tokens>summary {padding:16px 0}

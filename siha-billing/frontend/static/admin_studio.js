@@ -94,6 +94,7 @@ async function loadTokens(){
         ...flagOptions().map(([id,title])=>new Option(title,id)));
     }
     await channels();
+    await refreshTickets();
   }catch(e){channelStatus.textContent=e.message;}
 }
 byId("publish-channels").onclick=()=>operation("publish-all");
@@ -378,3 +379,76 @@ async function loadCopy(force=false){
 window.addEventListener("beforeunload",e=>{
   if(draft&&changedCopy().length){e.preventDefault();e.returnValue=true;}
 });
+
+const installer=byId("bootstrap"), installFields=installer.elements;
+function resetCommand(){
+  byId("bootstrap-line").value="";
+  byId("command-box").hidden=true;
+  installer.querySelector("output").textContent="";
+}
+function chooseRole(){
+  const back=installFields.role.value==="back";
+  byId("parent-box").hidden=!back;
+  installFields.parent.required=back;
+  installFields.parent.disabled=!back;
+}
+installFields.role.onchange=chooseRole;
+for (const [button,field] of [["copy-bootstrap","bootstrap-line"],["copy-agent-key","agent-public"]]) {
+  const trigger=byId(button),label=trigger.textContent;
+  trigger.onclick=async()=>{
+    const input=byId(field);
+    try {
+      await navigator.clipboard.writeText(input.value);
+      trigger.textContent="Скопировано";
+    }catch{
+      input.focus();input.select();
+      trigger.textContent="Выделено · скопируйте вручную";
+    }
+    setTimeout(()=>{trigger.textContent=label;},2200);
+  };
+}
+async function refreshTickets(){
+  const data=await adminRequest("nodes/bootstrap");
+  const ready=!!data.public_key;
+  installer.querySelector("fieldset").disabled=!ready;
+  byId("backend-key").hidden=!ready;
+  byId("agent-public").value=data.public_key;
+  if(!ready)installer.querySelector("output").textContent="Установка доступна на защищённом стенде.";
+  const old=installFields.country.value;
+  installFields.country.replaceChildren(new Option("Выберите страну",""),
+    ...flagOptions().map(([,label])=>new Option(label,label)),
+    ...[...countryPicker.options].slice(1).map(o=>new Option(o.text,o.text)));
+  installFields.country.value=old;
+  installFields.parent.replaceChildren(new Option(data.parents.length?"Выберите Exit":"Сначала установите Exit",""),
+    ...data.parents.map(p=>new Option(p.label,p.id)));
+  chooseRole();
+  const states={new:"Ждёт запуска",claimed:"Установка",done:"Готово",expired:"Истёк"};
+  const labels={origin:"Origin",exit:"Exit",back:"Бек"};
+  byId("issued").replaceChildren(...data.items.map(item=>{
+    const row=element("article");
+    row.append(element("small",states[item.state],item.state==="done"?"active":""),element("h3",item.label),
+      element("span",item.country+" · "+labels[item.role]),
+      element("small",item.node?"Нода № "+item.node:"До "+new Date(item.expires).toLocaleString("ru-RU")));
+    if(!item.node)row.append(action("Отозвать",async()=>{
+      if(!confirm("Отозвать команду для «"+item.label+"»?"))return;
+      try{
+        await adminRequest("nodes/bootstrap",{action:"revoke",name:item.name});
+        resetCommand();await refreshTickets();
+      }catch(e){row.append(element("output",e.message));}
+    }));
+    return row;
+  }));
+}
+byId("refresh-tickets").onclick=()=>refreshTickets().catch(e=>{installer.querySelector("output").textContent=e.message;});
+handleForm(installer,async f=>{
+  resetCommand();
+  const result=await adminRequest("nodes/bootstrap",{action:"create",country:f.country.value,
+    role:f.role.value,label:f.label.value.trim(),parent:f.role.value==="back"?Number(f.parent.value):null});
+  if(byId("view-tokens").classList.contains("hidden"))return;
+  byId("bootstrap-line").value=result.command;
+  byId("command-box").hidden=false;
+  byId("command-box").scrollIntoView({block:"nearest"});
+  await refreshTickets();
+  return "Запустите на VPS до "+new Date(result.expires).toLocaleTimeString("ru-RU")+".";
+});
+window.addEventListener("pagehide",resetCommand);

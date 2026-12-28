@@ -239,7 +239,7 @@ async def probe(row, bindings):
         if not binding:
             return "isolated"
         source, transport_factory = binding
-        if source.origin != origin:
+        if source.origin != origin or (source.node_id and source.node_id != row["id"]):
             return "isolated"
         transport = transport_factory()
         success = "ready"
@@ -464,6 +464,12 @@ async def delete_node(request: Request, data: Check):
         )
         if removed:
             await conn.execute("DELETE FROM simulated_device_clients WHERE node=$1", f"n{data.id}")
+            await conn.execute("DELETE FROM imperia_node_catalog WHERE kind='agent-pin' AND name=ANY($1::text[])",
+                               [str(data.id), str(-data.id)])
+    from stores.provision import Operator
+    op = getattr(request.app.state, "node_operator", None)
+    if removed and isinstance(op, Operator):
+        await op.reload(request.app.state.db)
     return {"ok": True} if removed else error(409, "stale")
 
 
