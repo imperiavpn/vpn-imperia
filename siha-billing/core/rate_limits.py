@@ -38,6 +38,7 @@ class Rule:
 # Подбирались исходя из старых лимитов в ratelimit_inmem + reasonable burst:
 
 RULES: dict[str, Rule] = {
+    "mail_address": Rule("mail_address", capacity=4, refill_per_sec=4 / 3600, fail_mode="closed"),
     # /admin/login — 5 попыток / 15 мин. CLOSED: при недоступном Redis блокируем
     # (админка важнее, чем UX задержки), reputation не trim'им — админ
     # с одного-двух IP, ему нельзя «душить».

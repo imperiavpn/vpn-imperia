@@ -84,6 +84,8 @@ async def exercise(conn, tariff_id, with_redis):
                         side_effect=lambda key, value, ttl: cache.update({key: value})
                     )), patch.object(redis_store, "get", AsyncMock(side_effect=cache.get)):
                         await run(conn, pool, tariff_id, first, other, admin, viewer)
+                from tests.check_identity import exercise as identities
+                await identities(conn, browser, tariff_id, paid, with_redis)
     finally:
         await tx.rollback()
 

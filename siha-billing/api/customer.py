@@ -1,7 +1,7 @@
 """Versioned private account endpoints. Authenticated identity is never part of a business DTO."""
 from hashlib import sha256
 import time
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from asyncpg import UniqueViolationError
@@ -12,10 +12,10 @@ from fastapi.routing import APIRoute
 from pydantic import Field, SecretStr
 from redis.exceptions import RedisError
 
-from core import admin_access, auth, config, ratelimit
+from core import admin_access, auth, config, identity, mail, ratelimit
 from core.cabinet import Checkout, DeviceAction, Input, Invitation, Phone, Question, Renewal, Selection
 from core.utils import real_ip
-from stores import cabinet
+from stores import cabinet, identity as accounts
 from stores.admin_access import consume_launch
 
 
@@ -29,6 +29,10 @@ class LoginRequired(Exception):
 
 # Public codes are stable. Do not send internal exception strings or user input back to clients.
 CONFLICTS = {
+    "Invalid address": "invalid_address",
+    "Invalid credentials": "invalid_credentials",
+    "Choose subscription": "choose_subscription",
+    "Already linked": "already_linked",
     "Unknown promo": "promo_unavailable",
     "Invalid code": "promo_unavailable",
     "Inactive promo": "promo_unavailable",
@@ -81,8 +85,37 @@ class Login(Input):
     password: SecretStr = Field(min_length=1, max_length=72)
 
 
+class EmailRequest(Input):
+    email: str = Field(min_length=3, max_length=255)
+    intent: Literal["register", "link"]
+
+
+class EmailConfirmation(Login):
+    challenge: str = Field(pattern=r"^[a-f0-9]{32}$")
+    code: SecretStr = Field(min_length=8, max_length=8)
+
+
+class SiteCode(Input):
+    code: SecretStr = Field(min_length=22, max_length=22)
+
+
+class LinkTelegram(SiteCode):
+    password: SecretStr = Field(min_length=1, max_length=72)
+
+
 class Telegram(Input):
     initData: SecretStr = Field(min_length=1, max_length=16384)
+
+
+class CodeRequest(Telegram):
+    intent: Literal["login", "link"]
+
+
+async def limited(request: Request, email: str = "", *, sending=False) -> bool:
+    ip_rule, email_rule = ("register_ip", "mail_address") if sending else ("login_ip", "login_email")
+    if not (await ratelimit.check(ip_rule, real_ip(request))).allowed:
+        return True
+    return bool(email) and not (await ratelimit.check(email_rule, sha256(email.encode()).hexdigest())).allowed
 
 
 async def issue_session(uid: int):
@@ -95,9 +128,8 @@ async def issue_session(uid: int):
 @router.post("/auth/login")
 async def login(data: Login, request: Request):
     email = data.email.strip().lower()
-    for rule, subject in (("login_ip", real_ip(request)), ("login_email", sha256(email.encode()).hexdigest())):
-        if not (await ratelimit.check(rule, subject)).allowed:
-            return error(429, "try_later")
+    if await limited(request, email):
+        return error(429, "try_later")
     password = data.password.get_secret_value()
     if len(password.encode()) > 72 or "\0" in email:
         return error(401, "invalid_login")
@@ -110,8 +142,7 @@ async def login(data: Login, request: Request):
     return await issue_session(row["user_id"])
 
 
-@router.post("/auth/telegram")
-async def telegram(data: Telegram, request: Request):
+async def launch(data: Telegram, request: Request):
     try:
         bot_id = admin_access.admin_bot_id()
     except (OSError, ValueError):
@@ -127,6 +158,68 @@ async def telegram(data: Telegram, request: Request):
             return error(401, "invalid_launch")
         uid = await cabinet.telegram_user(conn, tg_id)
         await cabinet.account(conn, uid)
+    return uid
+
+
+@router.post("/auth/telegram")
+async def telegram(data: Telegram, request: Request):
+    uid = await launch(data, request)
+    return uid if isinstance(uid, Response) else await issue_session(uid)
+
+
+@router.post("/auth/telegram/code")
+async def telegram_code(data: CodeRequest, request: Request):
+    if await limited(request):
+        return error(429, "try_later")
+    uid = await launch(data, request)
+    if isinstance(uid, Response):
+        return uid
+    return {"code": await identity.site_code(uid, data.intent), "expires_in": identity.TELEGRAM_TTL}
+
+
+@router.post("/auth/telegram/redeem")
+async def telegram_login(data: SiteCode, request: Request):
+    if await limited(request):
+        return error(429, "try_later")
+    uid = await identity.redeem(data.code.get_secret_value(), "login")
+    if not uid:
+        return error(401, "invalid_code")
+    async with request.app.state.db.acquire() as conn:
+        account = await cabinet.account(conn, uid)
+        if not account.user["tg_id"]:
+            raise PermissionError
+    return await issue_session(uid)
+
+
+@router.post("/auth/email/code")
+async def email_code(data: EmailRequest, request: Request):
+    email = identity.address(data.email)
+    session = ""
+    if data.intent == "link":
+        session = request.cookies.get(config.SESSION_COOKIE_NAME, "")
+        if not await auth.read_session(request) or not auth.recent_session(session):
+            return error(401, "reauthenticate")
+    if await limited(request, email, sending=True):
+        return error(429, "try_later")
+    try:
+        challenge = await identity.send_code(email, session)
+    except mail.MailError:
+        return error(503, "mail_unavailable")
+    return {"challenge": challenge, "expires_in": identity.EMAIL_TTL}
+
+
+@router.post("/auth/register")
+async def register(data: EmailConfirmation, request: Request):
+    email = identity.address(data.email)
+    if await limited(request, email):
+        return error(429, "try_later")
+    password = data.password.get_secret_value()
+    if len(password) < 10 or len(password.encode()) > 72:
+        return error(422, "password_length")
+    if not await identity.verify_code(email, "", data.challenge, data.code.get_secret_value()):
+        return error(401, "invalid_code")
+    password_hash = await auth.hash_password_async(password)
+    uid = await accounts.register(request.app.state.db, email, password_hash)
     return await issue_session(uid)
 
 
@@ -147,7 +240,47 @@ async def current(request: Request):
 
 
 Account = Annotated[cabinet.Cabinet, Depends(current)]
+SubscriptionID = Annotated[int | None, Query(gt=0, lt=2**63)]
 ItemID = Annotated[int, Path(gt=0, lt=2**63)]
+
+
+@router.post("/auth/link/email")
+async def link_email(data: EmailConfirmation, request: Request, account: Account):
+    if not account.user["tg_id"] or account.user["email"]:
+        raise ValueError("Already linked")
+    session = request.cookies.get(config.SESSION_COOKIE_NAME, "")
+    if not auth.recent_session(session):
+        return error(401, "reauthenticate")
+    email = identity.address(data.email)
+    if await limited(request, email):
+        return error(429, "try_later")
+    password = data.password.get_secret_value()
+    if len(password.encode()) > 72:
+        return error(422, "password_length")
+    if not await identity.verify_code(email, session, data.challenge, data.code.get_secret_value()):
+        return error(401, "invalid_code")
+    uid = await accounts.combine(account.conn, session=session, actor=account.uid, telegram_uid=account.uid,
+                                 email=email, password=password, new_email_allowed=True)
+    return await issue_session(uid)
+
+
+@router.post("/auth/link/telegram")
+async def link_telegram(data: LinkTelegram, request: Request, account: Account):
+    email = account.user["email"]
+    if not email or account.user["tg_id"]:
+        raise ValueError("Already linked")
+    if await limited(request, email):
+        return error(429, "try_later")
+    password = data.password.get_secret_value()
+    if len(password.encode()) > 72:
+        return error(422, "password_length")
+    tg = await identity.redeem(data.code.get_secret_value(), "link")
+    if not tg:
+        return error(401, "invalid_code")
+    uid = await accounts.combine(account.conn, session=request.cookies[config.SESSION_COOKIE_NAME],
+                                 actor=account.uid, telegram_uid=tg, email=email, password=password,
+                                 new_email_allowed=False)
+    return await issue_session(uid)
 
 
 @router.get("/tariffs")
@@ -162,18 +295,18 @@ async def profile(account: Account):
 
 
 @router.post("/orders/preview")
-async def preview(data: Selection, account: Account):
-    return await account.price(data)
+async def preview(data: Selection, account: Account, subscription_id: SubscriptionID = None):
+    return await account.price(data, subscription_id=subscription_id)
 
 
 @router.post("/orders")
-async def create(data: Checkout, account: Account):
-    return await account.price(data)
+async def create(data: Checkout, account: Account, subscription_id: SubscriptionID = None):
+    return await account.price(data, subscription_id=subscription_id)
 
 
 @router.get("/orders")
-async def recent(account: Account):
-    return await account.orders()
+async def recent(account: Account, offset: Annotated[int, Query(ge=0, lt=2**31)] = 0):
+    return await account.orders(offset)
 
 
 @router.get("/orders/{order_id}")
@@ -187,28 +320,28 @@ async def cancel(order_id: UUID, account: Account):
 
 
 @router.post("/subscription/auto-renew")
-async def auto_renew(data: Renewal, account: Account):
-    return await account.renewal(data.enabled)
+async def auto_renew(data: Renewal, account: Account, subscription_id: SubscriptionID = None):
+    return await account.renewal(data.enabled, subscription_id=subscription_id)
 
 
 @router.post("/subscription/link")
-async def link(account: Account):
-    return await account.link()
+async def link(account: Account, subscription_id: SubscriptionID = None):
+    return await account.link(subscription_id=subscription_id)
 
 
 @router.post("/subscription/link/reissue")
-async def reissue(account: Account):
-    return await account.link(renew=True)
+async def reissue(account: Account, subscription_id: SubscriptionID = None):
+    return await account.link(renew=True, subscription_id=subscription_id)
 
 
 @router.get("/devices")
-async def devices(account: Account):
-    return await account.devices()
+async def devices(account: Account, subscription_id: SubscriptionID = None):
+    return await account.devices(subscription_id=subscription_id)
 
 
 @router.post("/devices")
-async def manage(data: DeviceAction, account: Account):
-    return await account.manage(data)
+async def manage(data: DeviceAction, account: Account, subscription_id: SubscriptionID = None):
+    return await account.manage(data, subscription_id=subscription_id)
 
 
 @router.get("/referrals")

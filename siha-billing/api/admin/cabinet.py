@@ -24,7 +24,7 @@ async def summary(request: Request):
 @router.get("/account")
 async def account(request: Request, user_id: Record):
     async with request.app.state.db.acquire() as conn:
-        customer = await cabinet.account(conn, user_id)
+        customer = await cabinet.account(conn, await conn.fetchval("SELECT imperia_account($1)", user_id))
         return {"profile": await customer.profile(), "orders": (await customer.orders())["items"]}
 
 

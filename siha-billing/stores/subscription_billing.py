@@ -80,7 +80,7 @@ async def _claim(conn, code: str, user_id: int, at: datetime, *, exclude=None) -
     if not row:
         raise ValueError("Unknown promo")
     used = await conn.fetchrow(
-        """SELECT count(*) AS claims, bool_or(c.user_id=$2) AS mine
+        """SELECT count(*) AS claims, bool_or(c.user_id=ANY(imperia_members($2))) AS mine
            FROM subscription_checkouts c LEFT JOIN subscription_orders o USING(order_id)
            WHERE c.promo_code=$1 AND c.cancelled_at IS NULL AND c.order_id IS DISTINCT FROM $4
              AND (o.order_id IS NOT NULL OR c.expires_at>$3)""", code, user_id, at, exclude,
@@ -97,16 +97,16 @@ async def bind_referrer(conn, user_id: int, inviter: int) -> bool:
     async with conn.transaction():
         await db.lock_two_users(conn, user_id, inviter)
         return bool(await conn.fetchval(
-            """UPDATE users SET invited_by=$2 WHERE user_id=$1 AND invited_by IS NULL
-               AND EXISTS (SELECT FROM users WHERE user_id=$2 AND invited_by IS DISTINCT FROM $1)
-               AND NOT EXISTS (SELECT FROM subscription_checkouts WHERE user_id=$1)
+            """UPDATE users SET invited_by=$2 WHERE user_id=$1 AND NOT is_deleted AND invited_by IS NULL
+               AND EXISTS (SELECT FROM users WHERE user_id=$2 AND NOT is_deleted AND imperia_account(invited_by) IS DISTINCT FROM $1)
+               AND NOT EXISTS (SELECT FROM subscription_checkouts WHERE user_id=ANY(imperia_members($1)))
                RETURNING true""", user_id, inviter,
         ))
 
 
 async def balance(conn, user_id: int) -> int:
     return int(await conn.fetchval(
-        "SELECT coalesce(sum(amount_kopecks),0) FROM referral_entries WHERE user_id=$1", user_id,
+        "SELECT coalesce(sum(amount_kopecks),0) FROM referral_entries WHERE user_id=ANY(imperia_members($1))", user_id,
     ))
 
 
@@ -150,13 +150,13 @@ async def settle(conn, order: Order, settings: Rules):
     if not order.cash_kopecks:
         return
     inviter = await conn.fetchval(
-        """SELECT i.user_id FROM users u JOIN users i ON i.user_id=u.invited_by
-           WHERE u.user_id=$1 AND i.user_id<>u.user_id""", order.user_id,
+        """SELECT i.user_id FROM users u JOIN users i ON i.user_id=imperia_account(u.invited_by)
+           WHERE u.user_id=imperia_account($1) AND i.user_id<>u.user_id""", order.user_id,
     )
     if inviter is None:
         return
     qualified = await conn.fetchval(
-        "SELECT EXISTS (SELECT FROM referral_entries WHERE payer_id=$1 AND kind='first')",
+        "SELECT EXISTS (SELECT FROM referral_entries WHERE payer_id=ANY(imperia_members($1)) AND kind='first')",
         order.user_id,
     )
     award = settings.reward(order.cash_kopecks, qualified=qualified)

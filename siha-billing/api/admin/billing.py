@@ -36,7 +36,7 @@ async def payments(request: Request):
         return _need_login_json()
     rows = await request.app.state.db.fetch(
         """SELECT p.payment_id, p.received_at, p.order_id, p.result, c.operation,
-                  c.user_id::text, p.amount_kopecks::text, c.discount_kopecks::text,
+                  imperia_account(c.user_id)::text AS user_id, p.amount_kopecks::text, c.discount_kopecks::text,
                   c.referral_kopecks::text
            FROM subscription_payments p JOIN subscription_checkouts c USING(order_id)
            ORDER BY p.received_at DESC, p.payment_id LIMIT 100"""

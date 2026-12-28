@@ -14,6 +14,10 @@ async function check(browser, { url, html, csp }, assets) {
                           active_draw:null, allow_referral:false}, draws:[], promos:[]};
   let policy = {ttl_hours:24, update_hours:24};
   let phone = null;
+  let user = null;
+  const siteCode = "A".repeat(22), address = "reader@example.invalid";
+  const method = new URL(url).search;
+
   let members = [{telegram_id:"123", role:"full"}];
   const edits = [];
   let tariffTickets = 0;
@@ -57,6 +61,48 @@ async function check(browser, { url, html, csp }, assets) {
       return route.fulfill({json:{self:"123",items:members}});
     }
     if (target.pathname === "/api/csrf") return route.fulfill({json:{token:"fixture"}});
+    if (target.pathname === "/api/v1/profile") {
+      if (!user) return route.fulfill({status:401,json:{error:"login_required"}});
+      const subscriptions = user.email && user.tg_id ? [2,5].map((n,i)=>({
+        subscription_id:i+1, active:{device_limit:n},last_period:{ends_at:"2030-01-01T00:00:00Z"}
+      })) : [];
+      return route.fulfill({json:{user, subscriptions, referrals:{balance_kopecks:8000},draw:{code:"DEMO",tickets:5}}});
+    }
+    if (target.pathname.startsWith("/api/v1/auth/")) {
+      assert.equal(req.method(),"POST");
+      assert.equal(req.headers()["x-csrf-token"],"fixture");
+      assert.equal(target.search, "");
+      const data = req.postDataJSON();
+      switch (target.pathname.slice("/api/v1/auth/".length)) {
+        case "email/code":
+          assert.equal(data.email,address);
+          assert.equal(data.intent,user ? "link" : "register");
+          return route.fulfill({json:{challenge:"a".repeat(32)}});
+        case "login":
+          if (data.password !== "demo-password") return route.fulfill({status:401,json:{error:"invalid_login"}});
+          user = {email:address};
+          break;
+        case "register":
+        case "link/email":
+          assert.equal(data.challenge,"a".repeat(32));
+          assert.equal(data.code, "12345678");
+          assert.equal(data.password,"demo-password");
+          user = {...user,email:data.email};
+          break;
+        case "telegram/code":
+          assert.deepEqual(data,{initData:"signed=fixture&user=example",intent:"link"});
+          return route.fulfill({json:{code:siteCode,expires_in:300}});
+        case "telegram/redeem":
+        case "link/telegram":
+          assert.equal(data.code,siteCode);
+          if (user) assert.equal(data.password, "demo-password");
+          user = {...user,tg_id:"321"};
+          break;
+        case "logout": user = null; break;
+        default: throw new Error("Unexpected authentication call");
+      }
+      return route.fulfill({json:{status:"ok"}});
+    }
     if (["/api/v1/draw","/api/v1/draw/phone"].includes(target.pathname)) {
       if (req.method() === "POST") {
         assert.equal(req.headers()["x-csrf-token"], "fixture");
@@ -125,7 +171,7 @@ async function check(browser, { url, html, csp }, assets) {
     await page.setViewportSize({width:396,height:820});
   }
   const mini = new URL(url).pathname === "/admin/mini";
-  const hash = mini ? "#tgWebAppData=" + encodeURIComponent("signed=fixture&user=example") : "";
+  const hash = mini || method === "?mini" ? "#tgWebAppData=" + encodeURIComponent("signed=fixture&user=example") : "";
   await page.goto(url + hash, { waitUntil: "domcontentloaded", timeout: 10000 });
   if (mini) {
     await page.waitForURL(origin + "/admin/access", {timeout:5000});
@@ -152,6 +198,61 @@ async function check(browser, { url, html, csp }, assets) {
     ]);
   }
   if (new URL(url).pathname in views) await checkPublic(page, new URL(url));
+  if (new URL(url).pathname === "/login") {
+    const click = selector => page.locator(selector).click();
+    const fill = (name, value) => page.locator("input[name=" + name + "]").fill(value);
+    const enterMail = async () => {
+      await fill("email",address);
+      await click("#submit");
+      await fill("code","12345678");
+      await fill("password","demo-password");
+      await click("#submit");
+      await page.locator("#profile").waitFor();
+    };
+    if (method === "?mini") {
+      assert.equal(new URL(page.url()).hash,"");
+      await click("[data-intent=link]");
+      await page.locator("#issued").waitFor();
+      assert.equal(await page.locator("#transfer").inputValue(),siteCode);
+    } else {
+      await page.locator("#via-tg").waitFor();
+      if (method) {
+        await click("#via-tg");
+        assert.equal(await page.locator("[name=password]").isVisible(),false);
+        await fill("code",siteCode);
+        await click("#submit");
+        await page.locator("#profile:visible,#problem:not(:empty)").first().waitFor();
+        assert.equal(await page.locator("#problem").textContent(),"");
+        await click("#connect");
+        await enterMail();
+        assert.equal(await page.locator("#return").getAttribute("href"),"/pricing"+method);
+      } else {
+        await click("#back");
+        await enterMail();
+        await click("#logout");
+        await fill("email",address);
+        await fill("password","wrong");
+        await click("#reveal");
+        assert.equal(await page.locator("[name=password]").getAttribute("type"),"text");
+        await click("#submit");
+        await page.locator("#problem:not(:empty)").waitFor();
+        await fill("password","demo-password");
+        await click("#submit");
+        await click("#connect");
+        await fill("password","demo-password");
+        await fill("code",siteCode);
+        await click("#submit");
+      }
+      await page.locator(".contract").last().waitFor();
+      assert.equal(await page.locator(".contract").count(),2);
+      assert.equal(await page.locator("#connect").isVisible(),false);
+      assert.equal(await page.locator("#mail-value").innerText(),address);
+      if (process.env.IMPERIA_SHOTS) await page.screenshot({path:path.join(process.env.IMPERIA_SHOTS,"merged.png"),fullPage:true});
+      await click("#logout");
+      await page.locator("#via-tg").waitFor();
+      assert.equal(await page.locator("input[name=password]").inputValue(),"");
+    }
+  }
   if (new URL(url).pathname === "/draw") {
     page.setDefaultTimeout(4000);
     await page.getByText("WINTER · Билетов 3").waitFor();
@@ -265,20 +366,21 @@ async function check(browser, { url, html, csp }, assets) {
 
 const views = {
   "/":"home", "/benefits":"benefits", "/pricing":"pricing", "/instructions":"instructions",
-  "/faq":"faq", "/terms":"terms", "/privacy":"privacy"
+  "/login":"login", "/faq":"faq", "/terms":"terms", "/privacy":"privacy"
 };
 
 async function checkPublic(page, url) {
   const view = views[url.pathname];
   assert.equal(await page.locator("html").getAttribute("data-view"),view);
   assert.equal(await page.locator("h1").count(),1);
+  if (view === "login" && !url.search) await page.locator("#via-tg").waitFor();
   for (const width of [320,375,396,768,900,1280,1440]) {
     const height = width < 500 ? 820 : 900;
     await page.setViewportSize({width,height});
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
               view + " overflow at " + width);
-    if (view === "home" && process.env.IMPERIA_SHOTS && [396,1440].includes(width)) {
-      await page.screenshot({path:path.join(process.env.IMPERIA_SHOTS,"home-"+width+".png"),fullPage:true});
+    if ((view === "home" || (view === "login" && !url.search)) && process.env.IMPERIA_SHOTS && [396,1440].includes(width)) {
+      await page.screenshot({path:path.join(process.env.IMPERIA_SHOTS,view+"-"+width+".png"),fullPage:true});
     }
   }
   await page.setViewportSize({width:396,height:820});
@@ -290,8 +392,7 @@ async function checkPublic(page, url) {
     assert.ok(await page.locator("#navigation a").first().evaluate(a => document.activeElement === a));
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#navigation").isVisible(),false);
-    await page.locator(".actions [data-open=account]").click();
-    await page.locator("#account .close").click();
+    assert.match(await page.locator(".actions [data-login]").getAttribute("href"),/^\/login\?tariff=/);
     await page.locator(".actions .primary").click();
     assert.equal(new URL(page.url()).hash,"#pricing");
     await page.locator(".tier:visible").last().click();
@@ -308,6 +409,7 @@ async function checkPublic(page, url) {
     const link = new URL(await page.locator("#share-url").inputValue());
     assert.equal(link.origin,url.origin);
     assert.equal(link.pathname + link.search, "/pricing?tariff=demo-90&devices=5");
+    assert.equal(await page.locator("#review [data-login]").getAttribute("href"),"/login"+link.search);
     await page.locator("#copy-choice").click();
     await page.locator("#copy-status:not(:empty)").waitFor();
     await page.keyboard.press("Escape");
@@ -333,7 +435,7 @@ async function checkPublic(page, url) {
 async function main() {
   const {pages,assets} = JSON.parse(execFileSync(process.argv[2] || "python",
     ["-I", "-B", path.join(__dirname, "browser_pages.py")], {encoding: "utf8", maxBuffer: 8 << 20}));
-  assert.equal(pages.length, 14);
+  assert.equal(pages.length, 17);
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_BIN || undefined, headless: true,
     args: ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND",

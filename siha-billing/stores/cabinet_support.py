@@ -89,6 +89,8 @@ class Inbox:
     async def send(self, data: Question):
         async with self.conn.transaction():
             await db.lock_user(self.conn, self.user_id)
+            if await self.conn.fetchval("SELECT is_deleted FROM users WHERE user_id=$1", self.user_id):
+                raise PermissionError
             thread = await support.find_open_thread_by_user(self.conn, self.user_id)
             if not thread:
                 thread = await support.create_thread(

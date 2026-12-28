@@ -72,6 +72,7 @@ function setupCalculator(calculator) {
     url.searchParams.set("tariff", tariff);
     url.searchParams.set("devices", previousLimit);
     share.value = url.href;
+    for (const login of document.querySelectorAll("[data-login]")) login.href = "/login" + url.search;
     share.hidden = true;
     status.textContent = "";
   }

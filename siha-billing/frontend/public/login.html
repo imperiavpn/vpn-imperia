@@ -1,0 +1,62 @@
+<link rel="stylesheet" href="/assets/login.css">
+<script src="/assets/login.js" defer></script>
+<section class="access wrap" aria-labelledby="heading">
+  <div class="crest" aria-hidden="true"><img src="/assets/seal.svg" width="360" height="360" alt=""></div>
+  <div class="entry">
+    <h1 id="heading" tabindex="-1">Войти в кабинет</h1>
+    <noscript>Для входа нужен JavaScript.</noscript>
+    <p id="notice" role="status">Проверяем сеанс…</p>
+    <div id="mini" hidden>
+      <p>Откройте кабинет в Telegram или получите одноразовый код для другого браузера.</p>
+      <button class="button primary" id="enter-mini">Войти здесь $arrow</button>
+      <button class="button secondary" data-intent="login">Код для входа на сайте</button>
+      <button class="text-link" data-intent="link">Код для привязки Telegram</button>
+    </div>
+    <div id="issued" hidden>
+      <p>Код действует 5 минут. Введите его только на сайте VPN Imperia. Никому его не пересылайте.</p>
+      <input id="transfer" readonly aria-label="Одноразовый код">
+      <button class="button primary" id="copy-code">Скопировать код</button>
+    </div>
+    <div id="methods" hidden>
+      <button type="button" class="button secondary" id="via-tg">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21.85 3.27C21.5 3 21 3 20.3 3.29L2.41 10.2c-1.6.64-1.63 1.49-.3 1.9l4.6 1.45 10.7-6.72c.51-.32.96-.1.58.27l-8.67 7.84 7.76 5.73c.98.58 1.69.28 1.94-.91L22 4.7c.13-.68.09-1.17-.15-1.43Z"/></svg>
+        Войти через Telegram
+      </button>
+      <div class="or">или по почте</div>
+    </div>
+    <form id="credentials" method="post" hidden>
+      <p id="hint"></p>
+      <label id="address">Электронная почта
+        <input name="email" type="email" required autocomplete="username" maxlength="254" placeholder="name@example.com">
+      </label>
+      <label id="otp"><span>Код из письма</span>
+        <input name="code" required autocomplete="one-time-code" spellcheck="false" autocapitalize="off">
+      </label>
+      <label id="secret"><span>Пароль</span>
+        <input name="password" type="password" required autocomplete="current-password" maxlength="72">
+        <button id="reveal" type="button" aria-label="Показать пароль" aria-pressed="false">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/>
+            <path class="slash" d="M3 3 21 21"/>
+          </svg>
+        </button>
+      </label>
+      <small id="warning" hidden>После подтверждения оба способа входа откроют общий кабинет. Подписки сохранят свои сроки и устройства. Билеты, платежи и реферальный баланс объединятся. Остальные сеансы завершатся.</small>
+      <button id="submit" class="button primary"><span>Войти</span> $arrow</button>
+      <button type="button" class="text-link" id="resend" hidden>Получить новый код</button>
+      <button type="button" class="text-link" id="back">Назад</button>
+    </form>
+    <div id="profile" hidden>
+      <div class="identities panel">
+        <div><small>Электронная почта</small><strong id="mail-value"></strong></div>
+        <div><small>Telegram ID</small><strong id="tg-value"></strong></div>
+      </div>
+      <button class="button primary" id="connect"></button>
+      <div id="plans"></div>
+      <p id="rewards"></p>
+      <a class="button secondary" href="/pricing" id="return">Выбрать тариф $arrow</a>
+      <button class="text-link" id="logout">Выйти из кабинета</button>
+    </div>
+    <p id="problem" role="alert"></p>
+  </div>
+</section>

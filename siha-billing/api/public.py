@@ -15,12 +15,13 @@ from stores import landing_store, subscriptions
 router = APIRouter()
 ROOT = Path(__file__).resolve().parents[1] / "frontend/public"
 TEMPLATES = {name: Template((ROOT / f"{name}.html").read_text(encoding="utf-8"))
-             for name in ("shell", "hero", "pricing")}
-ASSETS = {"imperial.css": "text/css", "public.css": "text/css", "public.js": "text/javascript",
+             for name in ("shell", "hero", "pricing", "login")}
+ASSETS = {"login.css": "text/css", "login.js": "text/javascript",
+          "imperial.css": "text/css", "public.css": "text/css", "public.js": "text/javascript",
           "crown.svg": "image/svg+xml", "seal.svg": "image/svg+xml"}
 SECTIONS = {"benefits": "Преимущества", "pricing": "Тарифы", "instructions": "Инструкции", "faq": "FAQ"}
 LEGAL = {"terms": "Пользовательское соглашение", "privacy": "Политика конфиденциальности"}
-PAGES = {"": "Один VPN для всех ваших устройств", **SECTIONS, **LEGAL}
+PAGES = {"": "Один VPN для всех ваших устройств", **SECTIONS, **LEGAL, "login": "Войти в кабинет"}
 PUBLIC_PATHS = {"/" + name for name in PAGES} | {"/assets/" + name for name in ASSETS}
 
 # Illustrations from the signed-off PDF. Non-numeric IDs cannot be sent as tariff IDs.
@@ -183,7 +184,9 @@ def render(view, catalogue, query, cfg):
     nav = "".join(f'<a href="{link(key)}"{current if view == key else ""}>{name}</a>'
                   for key, name in SECTIONS.items())
     content = []
-    if view in LEGAL:
+    if view == "login":
+        content.append(TEMPLATES["login"].substitute(arrow=icon("arrow")))
+    elif view in LEGAL:
         body = '<p class="draft">Проект документа. Условия ещё не утверждены.</p>'
         body += "".join(f"<h2>{heading}</h2><p>{copy}</p>" for heading, copy in DOCUMENTS[view])
         content.append(section(view, LEGAL[view], f'<article>{body}</article>', True))

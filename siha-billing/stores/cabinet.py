@@ -64,87 +64,144 @@ class Cabinet:
     async def tariffs(self):
         return await catalogue(self.conn)
 
+    async def contracts(self):
+        return await self.conn.fetch(
+            """SELECT id,user_id,auto_renew FROM subscriptions WHERE user_id=ANY(imperia_members($1))
+               ORDER BY (user_id=$1) DESC,id""", self.uid,
+        )
+
+    async def owner(self, subscription_id):
+        rows = await self.contracts()
+        if subscription_id is not None:
+            for row in rows:
+                if row["id"] == subscription_id:
+                    return row["user_id"]
+            raise OrderNotFound
+        if len(rows) > 1:
+            raise ValueError("Choose subscription")
+        return rows[0]["user_id"] if rows else self.uid
+
     async def profile(self):
         now = datetime.now(UTC)
-        active = await subscriptions.current_period(self.conn, self.uid, now)
-        tail = await self.conn.fetchrow(
-            """SELECT p.ends_at,p.device_limit,p.tariff_id,t.is_trial FROM subscription_periods p
-               JOIN subscriptions s ON s.id=p.subscription_id JOIN tariffs t ON t.id=p.tariff_id
-               WHERE s.user_id=$1 ORDER BY p.ends_at DESC LIMIT 1""", self.uid,
+        plans = []
+        for row in await self.contracts():
+            active = await subscriptions.current_period(self.conn, row["user_id"], now)
+            tail = await self.conn.fetchrow(
+                """SELECT p.ends_at,p.device_limit,p.tariff_id,t.is_trial FROM subscription_periods p
+                   JOIN tariffs t ON t.id=p.tariff_id
+                   WHERE p.subscription_id=$1 ORDER BY p.ends_at DESC LIMIT 1""", row["id"],
+            )
+            plans.append({"subscription_id": row["id"], "auto_renew": row["auto_renew"],
+                          "active": dict(active) if active else None, "last_period": dict(tail) if tail else None})
+        primary = plans[0] if plans else {}
+        pending = await self.conn.fetch(
+            """SELECT c.* FROM subscription_checkouts c WHERE c.user_id=ANY(imperia_members($1))
+               AND c.cancelled_at IS NULL AND expires_at>$2
+               AND NOT EXISTS(SELECT FROM subscription_orders o WHERE o.order_id=c.order_id)
+               ORDER BY c.expires_at,c.order_id""", self.uid, now,
         )
-        pending = await subscriptions.pending_order(self.conn, self.uid, now)
+        pending = [order_view(Order(**r), now) for r in pending]
         return {"user": {k: str(v) if k in ("user_id", "tg_id") and v is not None else v
                          for k, v in self.user.items() if k != "invitation"},
-                "active": dict(active) if active else None, "last_period": dict(tail) if tail else None,
-                "trial_eligible": tail is None and (await subscriptions.trial_settings(self.conn))[1].enabled,
-                "pending": order_view(pending, now) if pending else None,
+                "subscriptions": plans, "active": primary.get("active"), "last_period": primary.get("last_period"),
+                "trial_eligible": not plans and (await subscriptions.trial_settings(self.conn))[1].enabled,
+                "pending": pending[0] if pending else None, "pending_orders": pending,
                 "referrals": await self.referrals(), "draw": await self.draw()}
 
-    async def price(self, selection: Selection):
+    async def price(self, selection: Selection, subscription_id=None):
         now = datetime.now(UTC)
         preview = not isinstance(selection, Checkout)
         args = selection.model_dump()
         if preview:
             args["order_id"] = uuid4()
-        order = await subscriptions.create_order(self.conn, user_id=self.uid, at=now, preview=preview, **args)
+        uid = await self.owner(subscription_id)
+        order = await subscriptions.create_order(self.conn, user_id=uid, account_id=self.uid,
+                                                 at=now, preview=preview, **args)
         return order_view(order, now, preview=preview)
 
+    async def order_owner(self, order_id: UUID):
+        return await self.conn.fetchval(
+            """SELECT user_id FROM subscription_checkouts
+               WHERE order_id=$1 AND user_id=ANY(imperia_members($2))""", order_id, self.uid,
+        )
+
     async def order(self, order_id: UUID):
-        order = await subscriptions.get_order(self.conn, self.uid, order_id)
+        uid = await self.order_owner(order_id)
+        order = await subscriptions.get_order(self.conn, uid, order_id) if uid else None
         if not order:
             raise OrderNotFound
         return order_view(order, datetime.now(UTC))
 
-    async def orders(self):
+    async def orders(self, offset=0):
         rows = await self.conn.fetch(
-            """SELECT c.*,o.confirmed_at FROM subscription_checkouts c
+            """SELECT c.*,o.confirmed_at,s.id AS subscription_id FROM subscription_checkouts c
                LEFT JOIN subscription_orders o USING(order_id)
-               WHERE c.user_id=$1 ORDER BY c.created_at DESC,c.order_id LIMIT 100""", self.uid,
+               LEFT JOIN subscriptions s ON s.user_id=c.user_id
+               WHERE c.user_id=ANY(imperia_members($1)) ORDER BY c.created_at DESC,c.order_id
+               LIMIT 101 OFFSET $2""", self.uid, offset,
         )
         now = datetime.now(UTC)
-        return {"items": [order_view(Order(**row), now) for row in rows]}
+        items = []
+        for row in rows[:100]:
+            values = dict(row)
+            sid = values.pop("subscription_id")
+            items.append(dict(order_view(Order(**values), now), subscription_id=sid))
+        total = await self.conn.fetchval(
+            """SELECT coalesce(sum(o.paid_kopecks),0) FROM subscription_orders o
+               JOIN subscriptions s ON s.id=o.subscription_id WHERE s.user_id=ANY(imperia_members($1))""",
+            self.uid,
+        )
+        return {"items": items, "paid_kopecks": int(total), "next_offset": offset + 100 if len(rows) > 100 else None}
 
     async def cancel(self, order_id: UUID):
-        if not await subscriptions.cancel_order(
-            self.conn, user_id=self.uid, order_id=order_id, at=datetime.now(UTC),
+        uid = await self.order_owner(order_id)
+        if not uid or not await subscriptions.cancel_order(
+            self.conn, user_id=uid, order_id=order_id, at=datetime.now(UTC),
         ):
             raise ValueError("Order is not pending")
         return {"status": "cancelled"}
 
-    async def renewal(self, enabled: bool):
+    async def renewal(self, enabled: bool, subscription_id=None):
         changed = await self.conn.fetchval(
-            "UPDATE subscriptions SET auto_renew=$2 WHERE user_id=$1 RETURNING true", self.uid, enabled,
+            "UPDATE subscriptions SET auto_renew=$2 WHERE user_id=$1 RETURNING true", await self.owner(subscription_id), enabled,
         )
         if not changed:
             raise ValueError("No subscription")
         return {"auto_renew": enabled}
 
-    async def link(self, *, renew=False):
+    async def link(self, *, renew=False, subscription_id=None):
+        uid = await self.owner(subscription_id)
         async with self.conn.transaction():
-            await db.lock_user(self.conn, self.uid)
-            if not await subscriptions.current_period(self.conn, self.uid, datetime.now(UTC)):
+            await db.lock_user(self.conn, uid)
+            if not await subscriptions.current_period(self.conn, uid, datetime.now(UTC)):
                 raise ValueError("Subscription inactive")
-            return {"url": await devices.subscription_link(self.conn, self.uid, renew=renew)}
+            return {"url": await devices.subscription_link(self.conn, uid, renew=renew)}
 
-    async def devices(self):
-        return {"items": [dict(row) for row in await devices.devices(self.conn, self.uid)]}
+    async def devices(self, subscription_id=None):
+        return {"items": [dict(row) for row in await devices.devices(self.conn, await self.owner(subscription_id))]}
 
-    async def manage(self, action: DeviceAction):
-        await devices.manage(self.conn, self.uid, action.action, action.device_num)
+    async def manage(self, action: DeviceAction, subscription_id=None):
+        await devices.manage(self.conn, await self.owner(subscription_id), action.action, action.device_num)
         return {"status": "ok"}
 
     async def referrals(self):
         rules = await billing.rules(self.conn)
-        count = await self.conn.fetchval("SELECT count(*) FROM users WHERE invited_by=$1", self.uid)
-        return {"balance_kopecks": await billing.balance(self.conn, self.uid),
+        count = await self.conn.fetchval("SELECT count(*) FROM users WHERE invited_by=ANY(imperia_members($1)) AND NOT is_deleted", self.uid)
+        sums = await self.conn.fetchrow(
+            """SELECT coalesce(sum(amount_kopecks) FILTER (WHERE kind<>'spend'),0) AS earned,
+                      coalesce(-sum(amount_kopecks) FILTER (WHERE kind='spend'),0) AS spent
+               FROM referral_entries WHERE user_id=ANY(imperia_members($1))""", self.uid,
+        )
+        return {"balance_kopecks": int(sums["earned"] - sums["spent"]),
+                "earned_kopecks": int(sums["earned"]), "spent_kopecks": int(sums["spent"]),
                 "spending_allowed": rules.spending_allowed, "invitation": self.user["invitation"],
                 "invited": count, "threshold_kopecks": rules.threshold_kopecks,
                 "bonus_kopecks": rules.bonus_kopecks, "rate_bps": rules.rate_bps}
 
     async def invite(self, invitation: UUID):
         inviter = await self.conn.fetchval(
-            """SELECT user_id FROM users WHERE invitation=$1 AND NOT is_deleted
-               AND NOT is_frozen AND NOT is_chargeback_banned""", invitation,
+            """SELECT a.user_id FROM users u JOIN users a ON a.user_id=imperia_account(u.user_id)
+               WHERE u.invitation=$1 AND NOT a.is_deleted AND NOT a.is_frozen AND NOT a.is_chargeback_banned""", invitation,
         )
         if not inviter or not await billing.bind_referrer(self.conn, self.uid, inviter):
             raise ValueError("Cannot bind referrer")
@@ -155,8 +212,7 @@ class Cabinet:
         if data["code"]:
             rules = await self.conn.fetchrow(
                 """SELECT extra_enabled, step_kopecks, allow_referral,
-                   coalesce((SELECT remainder FROM draw_awards WHERE code=$1 AND user_id=$2
-                             ORDER BY id DESC LIMIT 1),0) AS remainder_kopecks
+                   imperia_remainder($2,$1) AS remainder_kopecks
                    FROM draw_policies WHERE code=$1""", data["code"], self.uid,
             )
             data.update(rules)

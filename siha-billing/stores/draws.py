@@ -11,10 +11,7 @@ async def award(conn, code: str, order: Order):
         "SELECT extra_enabled, step_kopecks FROM draw_policies WHERE code=$1", code,
     )
     policy = Policy(**row)
-    previous = await conn.fetchval(
-        """SELECT remainder FROM draw_awards WHERE code=$1 AND user_id=$2
-           ORDER BY id DESC LIMIT 1""", code, order.user_id,
-    )
+    previous = await conn.fetchval("SELECT imperia_remainder($1,$2)", order.user_id, code)
     base, extra, remainder = policy.award(order, previous or 0)
     await conn.execute(
         """INSERT INTO draw_awards(code, order_id, user_id, step_kopecks,
@@ -31,7 +28,7 @@ async def profile(conn, user_id: int):
                   coalesce(sum(a.base_count + a.extra_count),0)::bigint AS tickets
            FROM billing_rules b JOIN users u ON u.user_id=$1
            LEFT JOIN draw_contacts c ON c.user_id=u.user_id
-           LEFT JOIN draw_awards a ON a.code=b.active_draw AND a.user_id=u.user_id
+           LEFT JOIN draw_awards a ON a.code=b.active_draw AND a.user_id=ANY(imperia_members(u.user_id))
            GROUP BY b.active_draw, c.phone""", user_id,
     )
     if not row:
@@ -44,16 +41,16 @@ async def save_phone(conn, user_id: int, value: str, *, support_case: int | None
     if support_case is not None:
         integer(support_case, 1, 2**63 - 1)
     async with conn.transaction():
-        if not await conn.fetchval("SELECT true FROM users WHERE user_id=$1 FOR KEY SHARE", user_id):
+        if not await conn.fetchval("SELECT true FROM users WHERE user_id=imperia_account($1) AND NOT is_deleted FOR KEY SHARE", user_id):
             raise ValueError("Unknown user")
         changed = await conn.fetchval(
-            """INSERT INTO draw_contacts(user_id,phone) VALUES ($1,$2)
+            """INSERT INTO draw_contacts(user_id,phone) VALUES (imperia_account($1),$2)
                ON CONFLICT (user_id) DO UPDATE SET phone=excluded.phone
                WHERE draw_contacts.phone<>excluded.phone RETURNING true""", user_id, phone,
         )
         if changed:
             await conn.execute(
-                "INSERT INTO draw_contact_events(user_id,support_case) VALUES ($1,$2)",
+                "INSERT INTO draw_contact_events(user_id,support_case) VALUES (imperia_account($1),$2)",
                 user_id, support_case,
             )
 
@@ -63,11 +60,11 @@ async def campaigns(conn):
         """SELECT d.code, d.allow_referral, d.extra_enabled, d.step_kopecks,
                   coalesce(sum(a.base_count + a.extra_count),0)::bigint AS tickets,
                   coalesce(sum(a.base_count + a.extra_count) FILTER (WHERE c.phone IS NOT NULL),0)::bigint AS eligible,
-                  count(DISTINCT a.user_id) AS participants,
-                  count(DISTINCT a.user_id) FILTER (WHERE c.phone IS NULL) AS missing
+                  count(DISTINCT imperia_account(a.user_id)) AS participants,
+                  count(DISTINCT imperia_account(a.user_id)) FILTER (WHERE c.phone IS NULL) AS missing
            FROM draw_policies d
            LEFT JOIN draw_awards a ON a.code=d.code AND (a.base_count>0 OR a.extra_count>0)
-           LEFT JOIN draw_contacts c ON c.user_id=a.user_id
+           LEFT JOIN draw_contacts c ON c.user_id=imperia_account(a.user_id)
            GROUP BY d.code ORDER BY d.code"""
     )
     return [dict(row) for row in rows]
@@ -78,7 +75,7 @@ async def snapshot(conn, code: str) -> tuple[Batch, ...]:
     rows = await conn.fetch(
         """SELECT a.id, a.base_count + a.extra_count AS tickets, c.phone
            FROM draw_awards a JOIN subscription_orders o USING(order_id)
-           JOIN draw_contacts c ON c.user_id=a.user_id
+           JOIN draw_contacts c ON c.user_id=imperia_account(a.user_id)
            WHERE a.code=$1 AND (a.base_count>0 OR a.extra_count>0)
            ORDER BY o.confirmed_at, a.id""", code,
     )
@@ -93,10 +90,10 @@ async def remind(conn, code: str, send):
         if code != active:
             raise ValueError("Inactive draw")
         recipients = await conn.fetch(
-            """SELECT DISTINCT a.user_id FROM draw_awards a
-               LEFT JOIN draw_contacts c ON c.user_id=a.user_id
+            """SELECT DISTINCT imperia_account(a.user_id) AS user_id FROM draw_awards a
+               LEFT JOIN draw_contacts c ON c.user_id=imperia_account(a.user_id)
                WHERE a.code=$1 AND c.phone IS NULL AND (a.base_count>0 OR a.extra_count>0)
-               ORDER BY a.user_id""", code,
+               ORDER BY user_id""", code,
         )
     sent = 0
     for row in recipients:

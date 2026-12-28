@@ -754,7 +754,7 @@ async def run(with_redis):
     )
     try:
         assert await owner.fetchval("SELECT current_setting('imperia.profile',true)") == "test"
-        assert await owner.fetchval("SELECT max(version) FROM imperia_meta.migrations") == 9
+        assert await owner.fetchval("SELECT max(version) FROM imperia_meta.migrations") == 10
         assert not await owner.fetchval("SELECT EXISTS (SELECT FROM plans WHERE is_active)")
         for table in ("payments", "devices", "transactions"):
             assert not await owner.fetchval(f"SELECT EXISTS (SELECT FROM {table})")

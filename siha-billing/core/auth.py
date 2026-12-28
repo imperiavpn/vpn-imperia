@@ -66,6 +66,14 @@ def _nonce(token: str) -> str | None:
     return value if isinstance(value, str) and len(value) == 64 else None
 
 
+def recent_session(token: str) -> bool:
+    try:
+        _serializer.loads(token, max_age=900)
+    except BadData:
+        return False
+    return True
+
+
 async def read_session_token(token: str) -> int | None:
     nonce = _nonce(token)
     if not nonce:

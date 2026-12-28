@@ -26,7 +26,7 @@
     </button>
     <nav id="navigation" aria-label="Основное меню">
       $navigation
-      <button class="button secondary" type="button" data-open="account">Войти в кабинет $arrow</button>
+      <a class="button secondary" href="/login" data-login>Войти в кабинет $arrow</a>
     </nav>
   </div>
 </header>
@@ -40,12 +40,4 @@ $content
     <a class="up" href="#main" aria-label="Наверх">$arrow</a>
   </div>
 </footer>
-<dialog id="account" aria-labelledby="account-title">
-  <form method="dialog"><button class="close" aria-label="Закрыть">×</button></form>
-  <img src="/assets/crown.svg" alt="" width="44" height="44">
-  <h2 id="account-title">Личный кабинет</h2>
-  <p>Вход на сайте пока закрыт. В демоверсии можно подобрать тариф и посмотреть, как подключить устройства.</p>
-  <a class="button primary" href="$pricing">Выбрать тариф $arrow</a>
-  <a class="text-link" href="$instructions">Как подключиться?</a>
-</dialog>
 </body></html>

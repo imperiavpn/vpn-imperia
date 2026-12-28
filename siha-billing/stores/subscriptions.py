@@ -111,17 +111,27 @@ async def _tail(conn, user_id: int):
     )
 
 
+async def lock_billing(conn, user_id: int):
+    # Lock the individual contract first (same order as merge), then the shared spending pool.
+    await db.lock_user(conn, user_id)
+    await conn.execute("SELECT pg_advisory_xact_lock(604185, hashint8(imperia_account($1)))", user_id)
+
+
 async def create_order(conn, *, order_id: UUID, user_id: int, operation: str,
                        tariff_id: int, devices: int, at: datetime,
                        promo_code: str | None = None, referral_kopecks: int = 0,
-                       preview: bool = False) -> Order:
+                       preview: bool = False, account_id: int | None = None) -> Order:
     """Price under the same locks for previews and checkout. Previews never reserve or activate."""
     promo_code = normalize_code(promo_code) if promo_code is not None else None
     integer(referral_kopecks, 0, 2**63 - 1)
     if type(devices) is not int or type(tariff_id) is not int:
         raise ValueError("Invalid selection")
     async with conn.transaction():
-        await db.lock_user(conn, user_id)
+        await lock_billing(conn, user_id)
+        if account_id is not None and not await conn.fetchval(
+            "SELECT imperia_account($1)=$2", user_id, account_id,
+        ):
+            raise PermissionError
         existing = await get_order(conn, user_id, order_id)
         if existing:
             if (existing.operation, existing.tariff_id, existing.device_limit,
@@ -134,10 +144,19 @@ async def create_order(conn, *, order_id: UUID, user_id: int, operation: str,
                    OR EXISTS (SELECT FROM subscription_checkouts WHERE order_id=$1)""", order_id,
         ):
             raise ValueError("Order ID unavailable")
-        if await pending_order(conn, user_id, at):
+        if await conn.fetchval(
+            """SELECT EXISTS(SELECT FROM subscription_checkouts c
+               WHERE user_id=ANY(imperia_members($1)) AND cancelled_at IS NULL AND expires_at>$2
+               AND NOT EXISTS(SELECT FROM subscription_orders o WHERE o.order_id=c.order_id))""", user_id, at,
+        ):
             raise ValueError("Complete or cancel the pending order first")
 
         tariff, is_trial = await _tariff(conn, tariff_id)
+        if operation in ("trial", "purchase") and await conn.fetchval(
+            """SELECT EXISTS(SELECT FROM subscriptions WHERE user_id=ANY(imperia_members($1))
+               AND user_id<>$1) AND NOT EXISTS(SELECT FROM subscriptions WHERE user_id=$1)""", user_id,
+        ):
+            raise ValueError("Choose subscription")
         tail = await _tail(conn, user_id)
         current = await current_period(conn, user_id, at) if operation == "upgrade" else None
         order = quote(
@@ -169,7 +188,7 @@ async def create_order(conn, *, order_id: UUID, user_id: int, operation: str,
 
 async def cancel_order(conn, *, order_id: UUID, user_id: int, at: datetime) -> bool:
     async with conn.transaction():
-        await db.lock_user(conn, user_id)
+        await lock_billing(conn, user_id)
         order = await get_order(conn, user_id, order_id)
         if not order or at < order.created_at or order.status(at) != "pending":
             return False
@@ -189,7 +208,7 @@ async def record_payment(conn, *, order_id: UUID, payment: Payment, at: datetime
         )
         if user_id is None:
             raise ValueError("Unknown invoice")
-        await db.lock_user(conn, user_id)
+        await lock_billing(conn, user_id)
         await conn.execute("SELECT pg_advisory_xact_lock(604184, hashtext($1))", payment.payment_id)
         previous = await conn.fetch(
             """SELECT order_id, amount_kopecks, successful FROM subscription_payments

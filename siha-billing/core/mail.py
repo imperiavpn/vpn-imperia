@@ -190,8 +190,8 @@ async def send_verification_code(to_email: str, code: str) -> None:
     body = (
         f"Здравствуйте!\n\n"
         f"Ваш код подтверждения: {code}\n\n"
-        f"Введите его на странице регистрации в течение 15 минут.\n"
-        f"Если вы не регистрировались — просто проигнорируйте это письмо.\n\n"
+        f"Код действует 15 минут. Введите его на сайте VPN Imperia для регистрации или привязки почты.\n"
+        f"Не сообщайте код другим людям. Если вы его не запрашивали, проигнорируйте письмо.\n\n"
         f"— Команда VPN Imperia"
     )
     _check_configured()
@@ -203,7 +203,6 @@ async def send_verification_code(to_email: str, code: str) -> None:
     else:  # smtp
         msg = _build_message(to_email, subject, body)
         await _send(msg)
-    log.info("Verification code sent to %s via %s", to_email, backend)
 
 
 async def send_node_token_pw_confirm(to_email: str, link: str, kind: str) -> None:

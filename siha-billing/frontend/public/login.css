@@ -1,0 +1,44 @@
+[data-view=login] [data-login] { display: none }
+.access { min-height: calc(100svh - 110px); padding: 18px 0 50px; display: grid; align-content: center; gap: 20px }
+.crest { justify-self: center; width: clamp(80px,13svh,117px) }
+.crest img { height: auto; width: 100% }
+.entry { width: min(100%,398px); min-width: 0; justify-self: center; text-align: center; overflow-wrap: anywhere }
+.entry h1 { font: 400 clamp(1.8rem,8vw,2.4rem)/1.14 var(--display); margin-bottom: 26px; outline: none }
+.entry p { font-size: .94rem }
+.entry p:not(:empty) { margin: 0 0 20px }
+.entry #problem:not(:empty) { color: var(--error); margin: 14px 0 }
+.entry #notice { color: var(--success) }
+.entry .secondary svg { color: var(--gold) }
+.or { display: flex; align-items: center; gap: 13px; color: var(--muted); font-size: .84rem; margin: 20px 0 14px }
+.or::before,.or::after { content: ""; height: 1px; background: var(--stroke); flex: 1 }
+.entry label { display: block; position: relative; margin-bottom: 16px; text-align: left; font-size: .9rem }
+.entry input {
+  display: block; width: 100%; margin-top: 7px; background: var(--surface); padding: 13px 15px;
+  min-height: var(--tap); border: 1px solid #44484e; border-radius: 13px; font-size: 1rem;
+}
+.entry input:focus { outline: 1px solid var(--gold); border-color: var(--gold) }
+.entry input:read-only { color: var(--gold) }
+.entry input::placeholder { color: #999fa7 }
+#secret input { padding-right: 56px }
+#reveal { display: grid; place-items: center; position: absolute; bottom: 1px; right: 3px; width: 50px; height: 52px; color: var(--muted) }
+#reveal[aria-pressed=false] .slash { display: none }
+#submit { margin-top: 8px }
+#warning { display: block; text-align: left; margin: 4px 0 12px }
+.entry .text-link { margin: 10px 0 0; width: 100% }
+.entry button:disabled { opacity: .6; cursor: wait }
+.entry .button + .button,#copy-code { margin-top: 14px }
+#transfer { text-align: center; font-family: monospace }
+.identities, .contract { text-align: left; padding: 18px; margin-bottom: 15px }
+.identities strong,.contract strong { display: block; font-size: 1rem; font-weight: 500 }
+.identities div + div { border-top: 1px solid var(--stroke); margin-top: 12px; padding-top: 10px }
+.contract { border: 1px solid var(--stroke); border-radius: 14px }
+.contract strong { color: var(--gold) }
+#plans:not(:empty) { margin-top: 20px }
+#rewards:not(:empty) { margin-top: 20px }
+@media (min-width: 900px) {
+  .access { grid-template-columns: 1fr 1fr; align-items: center; gap: 9%; min-height: 78svh; padding-block: 74px }
+  .crest { width: min(100%, 430px); position: relative }
+  .crest::before { content: ""; position: absolute; inset: -14%; border-radius: 50%; border: 1px solid #eac88922; background: radial-gradient(circle,#b98d471a,transparent 70%); pointer-events: none }
+  .entry { justify-self: start }
+  .entry h1 { font-size: 2.6rem; margin-bottom: 32px }
+}
