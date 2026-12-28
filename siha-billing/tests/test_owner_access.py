@@ -76,6 +76,8 @@ class OwnerTest(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(config.RESEND_API_KEY)
                 self.assertEqual((await c.get(url)).json()["services"],[])
                 for kind, (_, fields) in services.CATALOG.items():
+                    if kind == "git":  # not a config attribute, tested in test_git_account.py
+                        continue
                     values = {k:secrets.token_hex(18) for k in fields}
                     demo = {"SMTP_FROM":"demo@example.invalid","SMTP_PORT":"587","SMTP_HOST":"smtp.example.invalid",
                             "BOT_USERNAME":"test_my_vpnbot","SUPPORT_BOT_USERNAME":"test_my_supportbot",

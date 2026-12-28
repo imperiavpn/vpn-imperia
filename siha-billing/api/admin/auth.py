@@ -6,7 +6,7 @@ import re
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from core import config, owner, services, ratelimit, security_utils, mail
+from core import config, owner, services, ratelimit, security_utils, mail, git_account
 from api.admin._common import (
     COOKIE_NAME, DASHBOARD_HTML, LOGIN_HTML, PENDING_COOKIE_NAME, _is_authed,
     _issue_2fa_challenge, _verify_2fa_code, _need_login_json,
@@ -222,6 +222,17 @@ async def manage(request: Request, data: dict):
     ip = request.state.owner_ip
     action = data.get("action")
     try:
+        if action == "service" and data.get("kind") == "git" and data.get("op") == "test":
+            with owner.db() as c:
+                row = c.execute("SELECT kind, data FROM integrations WHERE kind='git'").fetchone()
+                saved = services.decode(row) if row else None
+            try:
+                profile = git_account.profile(data.get("values", saved), saved, probe=True)
+                branch = await asyncio.to_thread(git_account.execute, profile, "ls-remote")
+            except (OSError, asyncio.TimeoutError):
+                return error(git_account.FAILURE)
+            return success(branch=branch, msg=("Ветка доступна для чтения." if profile["secret"] else
+                                "Ветка доступна публично. Авторизация не проверялась."))
         if action == "email-start":
             if blocked := await limited(ip, "admin_2fa"):
                 return blocked
@@ -250,6 +261,8 @@ async def manage(request: Request, data: dict):
                 services.update(c, str(data.get("kind")), str(data.get("op")), data.get("values"))
             else:
                 return error("Неизвестное действие.")
+        if action == "service" and data.get("op") in ("save", "clear", "delete"):
+            services.prune()
     except ValueError as exc:
         return error(str(exc))
     return success()

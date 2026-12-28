@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from cryptography.fernet import Fernet
 import json
 
-from core import owner
+from core import owner, git_account, service_creds
 
 
 # Field definitions also drive the form. A password field never goes back over HTTP.
@@ -17,12 +17,13 @@ TOKEN = ("Токен бота", "password")
 BOT = ("Имя бота без @", "text")
 MAIL = ("resend", "smtp", "unisender")
 CATALOG = {
+    "git": ("Git / GitHub", git_account.FIELDS),
     "resend": ("Resend", {"SMTP_FROM": FROM, "RESEND_API_KEY": KEY}),
     "smtp": ("SMTP", {"SMTP_HOST": ("Сервер", "text"), "SMTP_PORT": ("Порт TLS 465 или STARTTLS 587", "number"),
                       "SMTP_FROM": FROM, "SMTP_USER": ("Логин", "text"), "SMTP_PASS": ("Пароль", "password")}),
     "unisender": ("UniSender Go", {"SMTP_FROM": FROM, "UNISENDER_API_KEY": KEY}),
-    "platega": ("Platega", {"PLATEGA_MERCHANT_ID": ("Merchant ID", "text"), "PLATEGA_API_KEY": KEY}),
-    "lava": ("Lava", {"LAVA_SHOP_ID": ("Shop ID", "text"), "LAVA_SECRET_KEY": KEY,
+    "platega": ("Platega", {"PLATEGA_MERCHANT_ID": ("Merchant ID", "password"), "PLATEGA_API_KEY": KEY}),
+    "lava": ("Lava", {"LAVA_SHOP_ID": ("Shop ID", "password"), "LAVA_SECRET_KEY": KEY,
                       "LAVA_WEBHOOK_SECRET": ("Секрет уведомлений", "password")}),
     "bot": ("Telegram · основной", {"BOT_USERNAME": BOT, "BOT_TOKEN": TOKEN}),
     "support": ("Telegram · поддержка", {"SUPPORT_BOT_USERNAME": BOT, "SUPPORT_BOT_TOKEN": TOKEN,
@@ -30,7 +31,7 @@ CATALOG = {
 }
 CUSTOM = ("Другой API", {"name": ("Название", "text"), "endpoint": ("Адрес API (HTTPS)", "url"),
                          "token": ("Ключ доступа", "password")})
-FIELDS = {k for _, fields in CATALOG.values() for k in fields}
+FIELDS = {k for kind, (_, fields) in CATALOG.items() if kind != "git" for k in fields}
 FIELDS.update(("SMTP_USE_TLS", "SMTP_USE_STARTTLS", "SUPPORT_TG_ENABLED", "ADMIN_EMAIL"))
 
 
@@ -40,8 +41,65 @@ def cipher():
     return Fernet(base64.urlsafe_b64encode(key))
 
 
+def secret_fields(kind):
+    return {k for k, (_, field) in CATALOG.get(kind, CUSTOM)[1].items() if field == "password"}
+
+
+def metadata(row):
+    try:
+        record = json.loads(row["data"])
+        if record["version"] != 2 or not isinstance(record["credentials"], dict):
+            raise ValueError
+        return record
+    except (ValueError, KeyError, TypeError):
+        raise ValueError(service_creds.ERROR) from None
+
+
 def decode(row):
-    return json.loads(cipher().decrypt(row["data"]))
+    record = metadata(row)
+    data = dict(record["values"])
+    for key, ref in record["credentials"].items():
+        data[key] = service_creds.read(row["kind"], key, ref)
+    return data
+
+
+def persist(c, kind, values, previous=None, refs=None):
+    private = secret_fields(kind)
+    links = {}
+    for key in private:
+        if key not in values:
+            continue
+        if refs and key in refs and previous.get(key) == values[key]:
+            links[key] = refs[key]
+        else:
+            links[key] = service_creds.write(kind, key, values[key])
+    record = {"version": 2, "credentials": links,
+              "values": {k: v for k, v in values.items() if k not in private}}
+    c.execute("""INSERT INTO integrations VALUES(?,0,?)
+                 ON CONFLICT(kind) DO UPDATE SET data=excluded.data""", (kind, json.dumps(record).encode()))
+
+
+def prune():
+    # Collect only after commit, never before SQLite has made a replacement durable.
+    with owner.db(True) as c:
+        keep = {ref for row in c.execute("SELECT data FROM integrations")
+                for ref in metadata(row)["credentials"].values()}
+        service_creds.prune(keep)
+
+
+def migrate():
+    """Import the old Fernet rows once, preserving settings and enabled flags."""
+    with owner.db(True) as c:
+        for row in c.execute("SELECT * FROM integrations").fetchall():
+            if row["data"].startswith(b"{"):
+                metadata(row)
+                continue
+            values = json.loads(cipher().decrypt(row["data"]))
+            persist(c, row["kind"], values)
+            new = c.execute("SELECT * FROM integrations WHERE kind=?", (row["kind"],)).fetchone()
+            if new["enabled"] != row["enabled"] or decode(new) != values:
+                raise RuntimeError("Не удалось проверить перенос профиля.")
+    prune()
 
 
 def email(value):
@@ -54,10 +112,11 @@ def public(c):
     result = []
     for row in c.execute("SELECT * FROM integrations ORDER BY rowid"):
         kind = row["kind"]
-        values = decode(row)
+        item = metadata(row)
         fields = CATALOG.get(kind, CUSTOM)[1]
-        visible = {k: v for k, v in values.items() if fields[k][1] != "password"}
-        result.append(dict(kind=kind, enabled=bool(row["enabled"]), values=visible))
+        visible = {k: v for k, v in item["values"].items() if k in fields and fields[k][1] != "password"}
+        status = {k: k in item["credentials"] for k in secret_fields(kind)}
+        result.append(dict(kind=kind, enabled=bool(row["enabled"]), values=visible, secrets=status))
     return result
 
 
@@ -70,7 +129,7 @@ def custom_profile(kind):
 
 def update(c, kind, action, values):
     custom = kind == "custom" or bool(re.fullmatch("custom-[a-f0-9]{24}", kind))
-    if (kind not in CATALOG and not custom) or action not in ("save", "enable", "disable", "delete"):
+    if (kind not in CATALOG and not custom) or action not in ("save", "enable", "disable", "delete", "clear"):
         raise ValueError("Неизвестный сервис или действие.")
     row = c.execute("SELECT * FROM integrations WHERE kind=?", (kind,)).fetchone()
     if kind == "custom" and action == "save":
@@ -82,7 +141,17 @@ def update(c, kind, action, values):
     if action == "delete":
         c.execute("DELETE FROM integrations WHERE kind=?", (kind,))
         return
+    if action == "clear":
+        field = values.get("field") if isinstance(values, dict) else None
+        if not isinstance(field, str) or field not in secret_fields(kind):
+            raise ValueError("Неизвестный секрет.")
+        record = metadata(row)
+        record["credentials"].pop(field, None)
+        c.execute("UPDATE integrations SET enabled=0, data=? WHERE kind=?", (json.dumps(record).encode(), kind))
+        return
     if action in ("enable", "disable"):
+        if action == "enable" and not secret_fields(kind).issubset(decode(row)):
+            raise ValueError("Задайте недостающие секреты перед включением.")
         if kind in MAIL and action == "enable":
             if c.execute("SELECT 1 FROM integrations WHERE enabled AND kind IN (?,?,?) AND kind<>?",
                          (*MAIL, kind)).fetchone():
@@ -92,7 +161,11 @@ def update(c, kind, action, values):
     fields = CATALOG.get(kind, CUSTOM)[1]
     if not isinstance(values, dict) or set(values) - fields.keys():
         raise ValueError("Проверьте поля сервиса.")
-    data = decode(row) if row else {}
+    previous = decode(row) if row else {}
+    data = previous.copy()
+    if kind == "git":
+        data = git_account.profile(values, data)
+        fields = {}
     for key, (label, field) in fields.items():
         value = values.get(key, "")
         if not isinstance(value, str) or (value and not value.isprintable()):
@@ -123,9 +196,7 @@ def update(c, kind, action, values):
         if key == "SUPPORT_FORUM_CHAT_ID" and not re.fullmatch(r"-?[1-9]\d{0,18}", value):
             raise ValueError("Проверьте ID группы.")
         data[key] = int(value) if key in ("SMTP_PORT", "SUPPORT_FORUM_CHAT_ID") else value
-    encrypted = cipher().encrypt(json.dumps(data).encode())
-    c.execute("""INSERT INTO integrations VALUES(?,0,?)
-                 ON CONFLICT(kind) DO UPDATE SET data=excluded.data""", (kind, encrypted))
+    persist(c, kind, data, previous, metadata(row)["credentials"] if row else {})
 
 
 def setting(key):
@@ -134,7 +205,7 @@ def setting(key):
             return owner.current(c)["email"]
         opts = {}
         for row in c.execute("SELECT * FROM integrations WHERE enabled"):
-            if row["kind"] not in CATALOG:
+            if row["kind"] == "git" or row["kind"] not in CATALOG:
                 continue
             if key in CATALOG[row["kind"]][1] or key in ("SMTP_USE_TLS", "SMTP_USE_STARTTLS", "SUPPORT_TG_ENABLED"):
                 opts.update(decode(row))

@@ -70,6 +70,74 @@ window.loadOwner = (() => {
     box.append(el('h3',title),el('p',hint,'op-note'));
     return box;
   }
+  function secretStatus(parent,service,key) {
+    if(!service) return;
+    const set=service.secrets[key];
+    const line=el('div',undefined,'op-secret');
+    line.append(el('span',set?'Задано':'Не задано'));
+    if(set) line.append(button('Удалить секрет',async()=>{
+      if(!confirm('Удалить этот секрет и выключить сервис? Несохранённые изменения формы будут потеряны.')) return;
+      await request({action:'service',kind:service.kind,op:'clear',values:{field:key}});
+      parent.closest('dialog').close();
+      await load();
+    },'op-danger'));
+    parent.append(line);
+  }
+  function gitFields(fields, service) {
+    const current=service?.values || {};
+    const repo=field(fields,'URL репозитория','repository','text',current.repository || 'https://github.com/imperiavpn/vpn-imperia.git');
+    repo.spellcheck=false;
+    const branch=field(fields,'Рабочая ветка (необязательно)','branch','text',current.branch || '','Авто · текущая ветка сервера');
+    branch.required=false;
+    branch.spellcheck=false;
+    const authors=el('div',undefined,'op-author');
+    field(authors,'Имя автора · user.name','author','text',current.author);
+    field(authors,'Email автора · user.email','email','email',current.email);
+    fields.append(authors);
+    const label=el('label','Авторизация'), method=el('select');
+    method.name='method';
+    method.add(new Option('Personal Access Token (PAT)','pat'));
+    method.add(new Option('SSH-ключ','ssh'));
+    method.value=current.method || 'pat';
+    label.append(method);
+    const secret=el('div'), status=el('p','','op-badge');
+    status.hidden=true; status.role='status';
+    const renderSecret=()=>{
+      secret.replaceChildren();
+      const keep=current.method===method.value && service?.secrets.secret;
+      const hint=keep?'Оставьте пустым, чтобы сохранить текущий секрет':'';
+      if(method.value==='ssh'){
+        const label=el('label','Закрытый SSH-ключ'), input=el('textarea');
+        Object.assign(input,{name:'secret',rows:4,spellcheck:false,autocomplete:'off',required:!keep,
+          placeholder:hint||'Вставьте ключ OpenSSH или PEM без парольной фразы'});
+        label.append(input);
+        secret.append(label,el('p','Используйте отдельный ключ GitHub. Для подключения используется git@github.com.','op-note'));
+      }else{
+        const token=field(secret,'Personal Access Token','secret','password','',hint||'Введите токен GitHub');
+        token.required=!keep;
+        secret.append(el('p',keep?'Сохранённый токен не отображается.':'Для чтения публичной ветки можно проверить URL без токена. Для сохранения нужен PAT.','op-note'));
+      }
+      if(current.method===method.value) secretStatus(secret,service,'secret');
+      status.hidden=true;
+    };
+    method.onchange=renderSecret;
+    renderSecret();
+    const test=button('Проверить подключение',async()=>{
+      const form=fields.closest('form');
+      const values=Object.fromEntries(new FormData(form));
+      status.hidden=true;
+      test.textContent='Проверяем…';
+      try {
+        const res=await request({action:'service',kind:'git',op:'test',values});
+        const now=new FormData(form);
+        if(Object.entries(values).every(([k,v])=>v===now.get(k))){
+          status.textContent=res.branch+' · '+res.msg; status.hidden=false;
+        }
+      } finally {test.textContent='Проверить подключение';}
+    });
+    fields.oninput=()=>{status.hidden=true;};
+    fields.append(label,secret,test,status,el('p','Проверка читает ветку через git ls-remote. Она не меняет файлы и не проверяет право на запись. Пустое поле выбирает текущую ветку сервера. Для pull и push указанная ветка должна совпадать с локальной.','op-note'));
+  }
   function edit(data, service) {
     const adding = !service;
     const type = service?.kind.startsWith('custom-')?'custom':service?.kind;
@@ -85,11 +153,14 @@ window.loadOwner = (() => {
     select.hidden=!adding;
     const update=()=>{
       fields.replaceChildren();
+      box.classList.toggle('op-git',select.value==='git');
+      if(select.value==='git') return gitFields(fields,service);
       if(select.value==='custom') fields.append(el('p','Профиль для нового API. Для отправки запросов понадобится адаптер этого сервиса.','op-note'));
       for(const [key,[label,type]] of Object.entries(data.catalog[select.value][1])) {
-        const keep= !adding && type==='password';
+        const keep=type==='password' && service?.secrets[key];
         const input=field(fields,label,key,type,service?.values[key]??'',keep?'Оставьте пустым, чтобы сохранить текущий':'');
         input.required=!keep;
+        if(type==='password') secretStatus(fields,service,key);
       }
     };
     select.onchange=update;
@@ -137,7 +208,7 @@ window.loadOwner = (() => {
     toggle.disabled=!activeMail&&!data.email;
     email.append(toggle,el('p',data.email||(activeMail?'Подтвердите адрес владельца.':'Сначала добавьте и включите почтовый сервис ниже.'),'op-note'));
     grid.append(access,email);
-    const integrations=card('Интеграции / Сервисы','Почта, платёжные системы и Telegram. На тестовом стенде боты и приём платежей не запущены.');
+    const integrations=card('Интеграции / Сервисы','Git, почта, платёжные системы и Telegram. На тестовом стенде боты и приём платежей не запущены.');
     const add=button('+ Добавить сервис',()=>edit(data),'op-primary');
     integrations.append(add);
     if(!data.services.length) integrations.append(el('div','Сервисы ещё не подключены','op-empty'));
@@ -145,8 +216,21 @@ window.loadOwner = (() => {
       const row=el('div',undefined,'op-row'), name=el('div',undefined,'op-name');
       const title=s.values.name||data.catalog[s.kind][0];
       name.append(el('strong',title),el('small',s.values.endpoint||Object.values(s.values)[0]||''));
+      if(s.kind==='git'){
+        name.lastChild.textContent=s.values.repository+' · '+(s.values.branch || 'Авто')+' · '+s.values.method.toUpperCase();
+        const result=el('small','');
+        name.append(result);
+        name.append(button('Проверить подключение',async()=>{
+          result.textContent='';
+          const check=await request({action:'service',kind:'git',op:'test'});
+          result.textContent=check.branch+' · '+check.msg;
+        },'op-test'));
+      }
       const change=async op=>{await request({action:'service',kind:s.kind,op});await load();};
       const sw=button(s.enabled?'Включён':'Выключен',()=>change(s.enabled?'disable':'enable'),'op-switch');
+      const missing=Object.values(s.secrets).some(set=>!set);
+      if(missing) name.append(el('small','Задайте недостающие секреты для включения.'));
+      sw.disabled=missing && !s.enabled;
       sw.role='switch';sw.setAttribute('aria-checked',String(s.enabled));
       row.append(name,sw,button('Изменить',()=>edit(data,s)),button('Удалить',async()=>{
         if(confirm('Удалить '+title+' и его секреты?'))await change('delete');

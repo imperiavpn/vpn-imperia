@@ -26,6 +26,7 @@ sihaweb пока ТОЖЕ обслуживает /admin (как раньше), n
 """
 
 import logging
+import os
 from contextlib import asynccontextmanager
 
 import uvicorn
@@ -34,7 +35,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path as _Path
 
-from core import config
+from core import config, git_account
 
 from core import db
 
@@ -63,6 +64,10 @@ async def lifespan(app: FastAPI):
     Через PgBouncer transaction-mode оба процесса дёргают свой пул логических
     коннектов, pgbouncer мультиплексирует в общий backend-pool."""
     log.info("Sihaadmin: подключение к БД (через pgbouncer:%s)", config.DB_PORT)
+    if os.environ.get("IMPERIA_OWNER_DIR"):
+        from core import services
+        services.migrate()
+    git_account.activate()
     app.state.db = await db.create_pool()
     # Hot-reload business_settings.json — админка при своих запросах
     # (например, /admin/api/dashboard) должна видеть свежие лимиты/бонусы.

@@ -27,3 +27,14 @@
 #owner-panel .op-error:not(:empty){padding:12px;margin:10px 0;background:#492837;color:#ffcac4;border-radius:10px}
 #owner-panel dialog .op-line{justify-content:flex-end}
 @media(max-width:850px){#owner-panel .op-grid{grid-template-columns:1fr}#owner-panel .op-name{flex-basis:100%}#owner-panel article{padding:15px}#owner-panel label{flex-basis:100%}#owner-panel input{font-size:16px}}
+#owner-panel dialog.op-git,#owner-panel .op-git *{box-sizing:border-box;min-width:0}
+#owner-panel dialog.op-git{width:min(560px,94vw);overflow-wrap:anywhere}
+#owner-panel .op-author{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#owner-panel .op-author label{margin:0}
+#owner-panel .op-git textarea{display:block;width:100%;margin-top:5px;padding:10px;border:1px solid #41506a;border-radius:9px;background:#0d1624;color:#fff;resize:vertical;font:14px/1.5 monospace;-webkit-text-security:disc}
+#owner-panel .op-git .op-badge{display:block;margin:10px 0}
+#owner-panel .op-git .op-badge[hidden]{display:none}
+#owner-panel .op-test{height:32px;margin-top:8px;color:#90f3d9;background:#173940}
+@media(max-width:540px){#owner-panel .op-author{grid-template-columns:1fr}#owner-panel .op-git textarea{font-size:16px}}
+#owner-panel .op-secret{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:6px 0 14px;color:#a6b8ce;font-size:13px}
+#owner-panel .op-secret button{height:32px}
