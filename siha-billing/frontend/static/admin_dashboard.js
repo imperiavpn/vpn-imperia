@@ -46,7 +46,7 @@ function switchTab(t){
   if(t==='files') loadFilesList();
   if(t==='bot') switchBot(botSub);
   if(t==='sub-settings') loadSubSettings();
-  if(t==='system'){ loadSystem(); loadProdVersion(); loadRollback(); }
+  if(t==='system'){ loadOwner(); loadSystem(); loadProdVersion(); loadRollback(); }
   if(t==='errors') loadErrors();
   if(t==='telemetry') tmSetMode(tmMode);
   if(t==='audit') loadAudit();

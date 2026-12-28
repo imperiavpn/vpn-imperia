@@ -760,6 +760,7 @@
 
   <!-- ВКЛАДКА: СИСТЕМА -->
   <div id="view-system" class="hidden">
+    <section id="owner-panel" aria-label="Доступ и сервисы"></section>
     <!-- 2.1: версия прода (read-only). Данные пишет scripts/ops/deploy.sh. -->
     <div class="bg-gray-800 rounded-2xl p-4 border border-gray-700 mb-5 max-w-2xl">
       <div class="font-bold mb-2"><i class="fa-solid fa-code-branch mr-2 text-purple-400"></i> Версия на проде</div>
@@ -1728,5 +1729,7 @@
   </div>
 </div>
 
+<link rel="stylesheet" href="/admin/static/owner.css">
+<script src="/admin/static/owner.js" defer></script>
 <script src="/admin/static/admin_dashboard.js" defer></script>
 </body></html>

@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+ip=${SSH_CONNECTION%% *}
+test -n "$ip"
+exec /usr/sbin/runuser -u imperiabase -- /usr/bin/env IMPERIA_OWNER_DIR=/var/lib/imperia-owner /srv/imperia-base/venv/bin/python -I -B /srv/imperia-base/repo/siha-billing/core/owner.py "$ip"

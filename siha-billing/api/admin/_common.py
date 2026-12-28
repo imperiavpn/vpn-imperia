@@ -56,7 +56,7 @@ from stores import domain_store
 
 from stores import inbound_overrides_store
 
-from core import config
+from core import config, owner
 
 from stores import config_files
 
@@ -98,21 +98,8 @@ _SECRET = config.ADMIN_SECRET.encode()
 COOKIE_NAME = "siha_admin"
 PENDING_COOKIE_NAME = "siha_admin_pending_2fa"
 
-# Sprint 2.C.1: bcrypt-хеш ADMIN_PASSWORD. Приоритет:
-#   1) ADMIN_PASSWORD_HASH в .env (рекомендуется — plaintext не хранится в .env)
-#   2) ADMIN_PASSWORD в .env (legacy) → хешируем in-memory при загрузке модуля.
-# При логине сравниваем через bcrypt.checkpw (constant-time).
-if config.ADMIN_PASSWORD_HASH and security_utils.is_bcrypt_hash(config.ADMIN_PASSWORD_HASH):
-    _admin_pwd_hash = config.ADMIN_PASSWORD_HASH.encode("utf-8")
-elif config.ADMIN_PASSWORD:
-    _admin_pwd_hash = security_utils.admin_password_to_hash(config.ADMIN_PASSWORD)
-    log.warning(
-        "ADMIN_PASSWORD задан в plaintext. Рекомендую сгенерировать "
-        "ADMIN_PASSWORD_HASH в .env: "
-        "python -c 'import bcrypt; print(bcrypt.hashpw(b\"YOUR_PWD\", bcrypt.gensalt(12)).decode())'"
-    )
-else:
-    _admin_pwd_hash = b""
+# Передаётся в том числе в повторные проверки пароля в других разделах.
+_admin_pwd_hash = owner.password_hash
 
 # Sprint 2.C.3: Origin-check для state-changing POST'ов реализован
 # middleware'ом в admin_app.py (admin_csrf_middleware) — покрывает все
@@ -134,23 +121,8 @@ ADMIN_2FA_TTL_SECONDS = 300   # 5 минут
 _real_ip = utils.real_ip
 
 
-def _session_token(ip: str) -> str:
-    """Токен сессии включает IP клиента — при его смене кука инвалидируется
-    и нужен повторный логин. v2 в названии — чтобы старые куки v1
-    автоматически перестали работать после обновления."""
-    payload = f"siha-admin-session-v2:{ip}".encode()
-    return hmac.new(_SECRET, payload, hashlib.sha256).hexdigest()
-
-
 def _is_authed(request: Request) -> bool:
-    # Sprint 2.C.1: проверяем _admin_pwd_hash (заполнен из либо ADMIN_PASSWORD_HASH,
-    # либо ADMIN_PASSWORD plaintext). ADMIN_PASSWORD сам по себе может быть пуст
-    # если юзер задал только HASH — это нормально.
-    if not _admin_pwd_hash:
-        return False
-    token = request.cookies.get(COOKIE_NAME, "")
-    expected = _session_token(_real_ip(request))
-    return bool(token) and hmac.compare_digest(token, expected)
+    return getattr(request.state, "owner_authenticated", False)
 
 
 def verify_admin_password(plaintext: str) -> bool:
@@ -159,24 +131,6 @@ def verify_admin_password(plaintext: str) -> bool:
     if not _admin_pwd_hash or not plaintext:
         return False
     return security_utils.admin_password_check(plaintext, _admin_pwd_hash)
-
-
-def _admin_tier(request: Request) -> int:
-    """Sprint 1.D.4: tier для IP, выставляется nginx geo-блоком в заголовке X-Admin-Tier.
-      2 = full trust (статичные IP из whitelist)  — без email-2FA
-      1 = subnet (VAINAHTELECOM подсеть)            — нужен email-код при логине
-      0 = deny                                      — не должны сюда долететь (nginx 444)
-
-    Если nginx по какой-то причине не выставил header (прямое подключение к
-    :8001 в обход reverse-proxy), считаем deny — fail-safe.
-    """
-    raw = (request.headers.get("X-Admin-Tier") or "").strip()
-    try:
-        return int(raw)
-    except ValueError:
-        return 0
-
-
 
 
 def _purge_expired_codes() -> None:
@@ -200,7 +154,7 @@ def _generate_2fa_code() -> str:
     return f"{secrets.randbelow(10 ** 6):06d}"
 
 
-async def _issue_2fa_challenge(ip: str) -> str:
+async def _issue_2fa_challenge(ip: str, email: str) -> str:
     """Генерирует код, шлёт email, возвращает nonce для pending-cookie."""
     _purge_expired_codes()
     nonce = secrets.token_urlsafe(32)
@@ -211,9 +165,7 @@ async def _issue_2fa_challenge(ip: str) -> str:
         "expires_at": time.time() + ADMIN_2FA_TTL_SECONDS,
         "attempts": 0,
     }
-    if not config.ADMIN_EMAIL:
-        raise RuntimeError("ADMIN_EMAIL не задан в .env — email-2FA невозможна")
-    await mail.send_admin_login_code(config.ADMIN_EMAIL, code, ip)
+    await mail.send_admin_login_code(email, code, ip.split("|", 1)[0])
     return nonce
 
 
@@ -693,9 +645,7 @@ __all__ = [
 
     # helpers
     '_real_ip',
-    '_session_token',
     '_is_authed',
-    '_admin_tier',
     '_purge_expired_codes',
     '_hash_code',
     '_generate_2fa_code',

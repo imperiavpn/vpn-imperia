@@ -1,176 +1,255 @@
-"""admin/auth.py — роуты группы «auth».
-
-Автоматически сгенерирован scratchpad/split_admin_panel.py из старого
-моно-файла api/admin_panel.py. Не менять руками — при следующем распиле
-будет перезаписан. Правки роутов делать здесь напрямую — скрипт больше
-не должен запускаться повторно.
-"""
-from __future__ import annotations
+"""Owner-only login, mandatory password enrollment and system controls."""
+import asyncio
+import ipaddress
+import re
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
+from core import config, owner, services, ratelimit, security_utils, mail
 from api.admin._common import (
-    ADMIN_2FA_TTL_SECONDS,
-    COOKIE_NAME,
-    DASHBOARD_HTML,
-    LOGIN_HTML,
-    NO_PASSWORD_HTML,
-    PENDING_COOKIE_NAME,
-    VERIFY_CODE_HTML,
-    _admin_pwd_hash,
-    _admin_tier,
-    _is_authed,
-    _issue_2fa_challenge,
-    _real_ip,
-    _session_token,
-    _verify_2fa_code,
-    log,
-    mail,
-    metrics,
-    ratelimit,
-    security_utils,
+    COOKIE_NAME, DASHBOARD_HTML, LOGIN_HTML, PENDING_COOKIE_NAME, _is_authed,
+    _issue_2fa_challenge, _verify_2fa_code, _need_login_json,
 )
 
-router = APIRouter(prefix="/admin", tags=["admin"])
+router = APIRouter(prefix="/admin")
+BRIDGE = "imperia_link"
+SETUP = "imperia_setup"
+ACTIVATE = "imperia_email"
 
 
-@router.get("", response_class=HTMLResponse)
-@router.get("/", response_class=HTMLResponse)
-async def admin_home(request: Request):
-    if not _admin_pwd_hash:
-        return HTMLResponse(NO_PASSWORD_HTML, status_code=500)
-    if not _is_authed(request):
-        return RedirectResponse(url="/admin/login", status_code=302)
+def error(msg, status=400):
+    return JSONResponse({"status": "error", "msg": msg}, status_code=status)
+
+
+def success(cookie=None, value=None, ttl=300, **params):
+    response = JSONResponse({"status": "ok", **params})
+    if cookie:
+        response.set_cookie(cookie, value, max_age=ttl, httponly=True, secure=True,
+                            samesite="strict", path="/admin")
+    return response
+
+
+def session(ip, agent):
+    with owner.db(True) as c:
+        if not owner.permitted(c, ip) or not owner.current(c)["hash"]:
+            return error("Доступ закрыт.", 403)
+        token = owner.issue(c, "session", ip, owner.SESSION, agent=agent)
+    return success(COOKIE_NAME, token, owner.SESSION)
+
+
+def reauth(request, status, message):
+    if status == 401 and request.url.path in ("/admin", "/admin/"):
+        response = RedirectResponse("/admin/login", 302)
+    else:
+        response = error(message, status)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Imperia-Reauth"] = "1"
+    response.delete_cookie(COOKIE_NAME, path="/admin", secure=True, httponly=True, samesite="strict")
+    return response
+
+
+async def access(request, call_next):
+    path = request.url.path
+    if not (path == "/admin" or path.startswith("/admin/")):
+        return await call_next(request)
+    peer = request.client.host if request.client else ""
+    if peer not in ("127.0.0.1", "::1"):
+        return error("Вход только через HTTPS.", 403)
+    try:
+        source = ipaddress.ip_address(request.headers.get("x-real-ip", ""))
+    except ValueError:
+        return error("Адрес не определён.", 403)
+    bad_origin = (request.method not in ("GET", "HEAD") and
+                  request.headers.get("origin") != "https://" + config.MAIN_DOMAIN)
+    agents = request.headers.getlist("user-agent")
+    agent = owner.digest(agents[0]) if len(agents) == 1 and agents[0].strip() else None
+    token = request.cookies.get(COOKIE_NAME, "")
+    setup_ticket = request.cookies.get(SETUP, "")
+    # A bridge only supplies the address of the authenticated SSH connection.
+    bridge = path == "/admin/bridge" and source.is_loopback
+    with owner.db(True) as c:
+        if bridge and request.method == "POST" and not bad_origin:
+            ip = owner.lookup(c, "link", request.headers.get("x-owner-link", ""), True)
+        elif source.is_loopback:
+            ip = owner.lookup(c, "bridge", request.cookies.get(BRIDGE, ""))
+        else:
+            ip = str(source)
+        authenticated = owner.valid_ticket(c, "session", token, ip, agent)
+        if setup_ticket:
+            owner.valid_ticket(c, "setup", setup_ticket, ip, agent)
+        if bad_origin:
+            return error("Запрос отклонён.", 403)
+        if not agent:
+            return reauth(request, 403, "Для входа нужен User-Agent.")
+        if bridge and request.method == "GET":
+            return HTMLResponse(LOGIN_HTML, headers={"Cache-Control": "no-store"})
+        if not ip or not owner.permitted(c, ip):
+            return reauth(request, 403, "IP не разрешён или ссылка истекла. Проверьте доступ и войдите заново.")
+        if bridge:
+            if request.method != "POST":
+                return error("Запрос отклонён.", 405)
+            return success(BRIDGE, owner.issue(c, "bridge", ip, owner.SESSION), owner.SESSION)
+        request.state.owner_ip = ip
+        request.state.owner_agent = agent
+        request.state.owner_authenticated = authenticated
+        if not authenticated and path not in (
+            "/admin/login", "/admin/setup", "/admin/verify-code", "/admin/logout"
+        ):
+            return reauth(request, 401, "Сеанс завершён. Войдите заново.")
+    # Existing audit and password checks must see the same IP in a tunnel.
+    headers = [(k, v) for k, v in request.scope["headers"] if k not in (b"x-real-ip", b"x-forwarded-for")]
+    request.scope["headers"] = headers + [(b"x-real-ip", ip.encode()), (b"x-forwarded-for", ip.encode())]
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@router.get("")
+@router.get("/")
+async def home(request: Request):
     return HTMLResponse(DASHBOARD_HTML)
 
-@router.get("/login", response_class=HTMLResponse)
-async def admin_login_page(request: Request):
+
+@router.get("/login")
+@router.get("/verify-code")
+@router.get("/setup")
+async def login_page(request: Request):
     if _is_authed(request):
-        return RedirectResponse(url="/admin", status_code=302)
+        return RedirectResponse("/admin", 302)
     return HTMLResponse(LOGIN_HTML)
 
-@router.post("/login")
-async def admin_login(request: Request):
-    if not _admin_pwd_hash:
-        return JSONResponse(
-            {"status": "error",
-             "msg": "Ни ADMIN_PASSWORD ни ADMIN_PASSWORD_HASH не заданы в .env"},
-            status_code=500,
-        )
-    ip = _real_ip(request)
-    # Sprint 2.A: Redis token-bucket + adaptive reputation. fail_mode=closed —
-    # при недоступном Redis админка отвечает 503 (важнее блокировать брутфорс
-    # чем сохранить UX задержек).
-    result = await ratelimit.check("admin_login", ip)
+
+async def limited(ip, name="admin_login"):
+    result = await ratelimit.check(name, ip)
     if not result.allowed:
-        await ratelimit.penalty("admin_login", ip, severity="block")
-        metrics.rate_limited_total.labels(endpoint="admin_login").inc()
-        metrics.login_attempts_total.labels(source="admin", result="rate_limited").inc()
-        return JSONResponse(
-            {"status": "error",
-             "msg": f"Слишком много попыток. Попробуйте через {result.retry_after} сек."},
-            status_code=429,
-            headers={"Retry-After": str(result.retry_after)},
-        )
+        return error(f"Слишком много попыток. Повторите через {result.retry_after} сек.", 429)
+
+
+@router.post("/login")
+async def login(request: Request, data: dict):
+    ip = request.state.owner_ip
+    if blocked := await limited(ip):
+        return blocked
+    password = data.get("password")
+    if not isinstance(password, str) or not password or len(password) > 128:
+        return error("Введите пароль.")
+    with owner.db() as c:
+        row = owner.current(c)
+    if not row["hash"]:
+        ticket = owner.begin_setup(ip, password, request.state.owner_agent)
+        if ticket:
+            return success(SETUP, ticket, owner.SETUP, next="setup")
+    elif await security_utils.admin_password_check_async(password, row["hash"]):
+        await ratelimit.reward("admin_login", ip)
+        if row["email"]:
+            return await send_code(ip + "|" + request.state.owner_agent, row["email"], PENDING_COOKIE_NAME)
+        return session(ip, request.state.owner_agent)
+    await ratelimit.penalty("admin_login", ip, severity="auth_fail")
+    return error("Неверный или уже использованный пароль.", 403)
+
+
+@router.post("/setup")
+async def setup(request: Request, data: dict):
+    ip = request.state.owner_ip
+    ticket = request.cookies.get(SETUP, "")
+    with owner.db(True) as c:
+        if not owner.valid_ticket(c, "setup", ticket, ip, request.state.owner_agent):
+            return error("Сначала войдите по одноразовому паролю.", 403)
+    value = data.get("password")
+    if (not isinstance(value, str) or len(value.strip()) < 12 or len(value.encode()) > 72
+            or re.fullmatch("[a-f0-9]{64}", value)):
+        return error("Придумайте новый пароль от 12 символов, максимум 72 байта.")
+    if data.get("confirm") != value:
+        return error("Пароли не совпадают.")
+    hashed = await asyncio.to_thread(security_utils.admin_password_to_hash, value)
     try:
-        data = await request.json()
+        token = owner.finish_setup(ip, ticket, hashed, request.state.owner_agent)
+    except ValueError as exc:
+        return error(str(exc), 403)
+    r = success(COOKIE_NAME, token, owner.SESSION)
+    r.delete_cookie(SETUP, path="/admin")
+    return r
+
+
+async def send_code(ip, email, cookie):
+    if not mail.is_configured():
+        return error("Сначала подключите почтовый сервис.")
+    try:
+        nonce = await _issue_2fa_challenge(ip, email)
     except Exception:
-        data = {}
-    # Sprint 2.C.1: bcrypt-проверка вместо hmac (constant-time + brute-resistant)
-    if not await security_utils.admin_password_check_async(
-            str(data.get("password", "")), _admin_pwd_hash):
-        await ratelimit.penalty("admin_login", ip, severity="auth_fail")
-        metrics.login_attempts_total.labels(source="admin", result="wrong_password").inc()
-        return JSONResponse({"status": "error", "msg": "Неверный пароль"}, status_code=403)
-    # Sprint 2.A: reward (чистит bucket + +reputation).
-    await ratelimit.reward("admin_login", ip)
+        return error("Не удалось отправить код. Проверьте настройки почты.", 503)
+    return success(cookie, nonce, 300, next="verify")
 
-    tier = _admin_tier(request)
-    # Sprint 1.D.4: tier=1 (subnet) → email-код. tier=2 (whitelist) → прямой логин.
-    # Если ни tier, ни header нет (header пустой), считаем direct-access (например
-    # из curl на VDS) — пропускаем 2FA. Реальный наружный трафик ВСЕГДА проходит
-    # через nginx и выставляет X-Admin-Tier.
-    if tier == 1:
-        try:
-            nonce = await _issue_2fa_challenge(ip)
-        except mail.MailError as e:
-            log.error("admin 2FA mail failed: %s", e)
-            return JSONResponse({"status": "error",
-                                 "msg": "Не удалось отправить код. Попробуйте позже."},
-                                status_code=500)
-        except RuntimeError as e:
-            log.error("admin 2FA config: %s", e)
-            return JSONResponse({"status": "error", "msg": str(e)}, status_code=500)
-        metrics.login_attempts_total.labels(source="admin", result="2fa_pending").inc()
-        resp = JSONResponse({"status": "2fa_required", "msg": "Код отправлен на email"})
-        # pending-кука: подписанный nonce. Сама по себе доступ не даёт.
-        resp.set_cookie(PENDING_COOKIE_NAME, nonce,
-                        httponly=True, samesite="strict", path="/admin",
-                        max_age=ADMIN_2FA_TTL_SECONDS)
-        return resp
-
-    metrics.login_attempts_total.labels(source="admin", result="ok").inc()
-    resp = JSONResponse({"status": "ok"})
-    resp.set_cookie(COOKIE_NAME, _session_token(ip),
-                    httponly=True, samesite="strict", path="/admin", max_age=60 * 60 * 24 * 14)
-    return resp
-
-@router.get("/verify-code", response_class=HTMLResponse)
-async def admin_verify_code_page(request: Request):
-    """Sprint 1.D.4: страница ввода 6-значного кода после ввода пароля
-    из subnet-IP. Куки pending должна быть установлена predшествующим /login."""
-    if _is_authed(request):
-        return RedirectResponse(url="/admin", status_code=302)
-    if not request.cookies.get(PENDING_COOKIE_NAME):
-        return RedirectResponse(url="/admin/login", status_code=302)
-    return HTMLResponse(VERIFY_CODE_HTML)
 
 @router.post("/verify-code")
-async def admin_verify_code(request: Request):
-    nonce = request.cookies.get(PENDING_COOKIE_NAME, "")
-    if not nonce:
-        return JSONResponse({"status": "error", "msg": "Сессия истекла, войдите заново"}, status_code=400)
-    ip = _real_ip(request)
-    # Отдельный bucket для 2FA — не блокирует первичный логин при подборе кода.
-    result = await ratelimit.check("admin_2fa", ip)
-    if not result.allowed:
-        await ratelimit.penalty("admin_2fa", ip, severity="block")
-        metrics.rate_limited_total.labels(endpoint="admin_2fa").inc()
-        return JSONResponse({"status": "error",
-                             "msg": f"Слишком много попыток. Попробуйте через {result.retry_after} сек."},
-                            status_code=429, headers={"Retry-After": str(result.retry_after)})
-    try:
-        data = await request.json()
-    except Exception:
-        data = {}
-    code = str(data.get("code", "")).strip()
-    if not code:
-        return JSONResponse({"status": "error", "msg": "Введите код из письма"}, status_code=400)
-    ok, err = _verify_2fa_code(nonce, code, ip)
+async def verify(request: Request, data: dict):
+    ip = request.state.owner_ip
+    if blocked := await limited(ip, "admin_2fa"):
+        return blocked
+    ok, msg = _verify_2fa_code(request.cookies.get(PENDING_COOKIE_NAME, ""), str(data.get("code", "")), ip + "|" + request.state.owner_agent)
     if not ok:
-        await ratelimit.penalty("admin_2fa", ip, severity="auth_fail")
-        metrics.login_attempts_total.labels(source="admin", result="2fa_wrong").inc()
-        # Если код невалиден / попыток исчерпано — чистим pending-cookie
-        if "Войдите заново" in err:
-            resp = JSONResponse({"status": "expired", "msg": err}, status_code=401)
-            resp.delete_cookie(PENDING_COOKIE_NAME, path="/admin")
-            return resp
-        return JSONResponse({"status": "error", "msg": err}, status_code=403)
+        return error(msg, 403)
+    r = session(ip, request.state.owner_agent)
+    r.delete_cookie(PENDING_COOKIE_NAME, path="/admin")
+    return r
 
-    metrics.login_attempts_total.labels(source="admin", result="2fa_ok").inc()
-    await ratelimit.reward("admin_2fa", ip)
-    await ratelimit.reward("admin_login", ip)
-    resp = JSONResponse({"status": "ok"})
-    resp.set_cookie(COOKIE_NAME, _session_token(ip),
-                    httponly=True, samesite="strict", path="/admin", max_age=60 * 60 * 24 * 14)
-    resp.delete_cookie(PENDING_COOKIE_NAME, path="/admin")
-    return resp
 
 @router.get("/logout")
-async def admin_logout():
-    resp = RedirectResponse(url="/admin/login", status_code=302)
-    resp.delete_cookie(COOKIE_NAME, path="/admin")
-    resp.delete_cookie(PENDING_COOKIE_NAME, path="/admin")
-    return resp
+async def logout(request: Request):
+    with owner.db(True) as c:
+        c.execute("DELETE FROM tickets WHERE key=?", (owner.digest(request.cookies.get(COOKIE_NAME, "")),))
+    r = RedirectResponse("/admin/login", 302)
+    for name in (COOKIE_NAME, PENDING_COOKIE_NAME, ACTIVATE, SETUP):
+        r.delete_cookie(name, path="/admin")
+    return r
 
+
+@router.get("/api/system/owner")
+async def overview(request: Request):
+    if not _is_authed(request):
+        return _need_login_json()
+    with owner.db() as c:
+        return success(ip=request.state.owner_ip, networks=owner.networks(c),
+                       email=owner.current(c)["email"], catalog={**services.CATALOG, "custom": services.CUSTOM},
+                       services=services.public(c))
+
+
+@router.post("/api/system/owner")
+async def manage(request: Request, data: dict):
+    if not _is_authed(request):
+        return _need_login_json()
+    ip = request.state.owner_ip
+    action = data.get("action")
+    try:
+        if action == "email-start":
+            if blocked := await limited(ip, "admin_2fa"):
+                return blocked
+            email = services.email(str(data.get("email", "")).strip())
+            # Bind the challenge to the target mailbox as well as this client.
+            return await send_code(ip + "|" + request.state.owner_agent + "|" + email, email, ACTIVATE)
+        with owner.db(True) as c:
+            if not owner.valid_ticket(c, "session", request.cookies.get(COOKIE_NAME, ""), ip, request.state.owner_agent):
+                return _need_login_json()
+            if action in ("add", "remove"):
+                owner.whitelist(c, ip, str(data.get("network", "")), action == "remove")
+            elif action in ("email-enable", "email-disable"):
+                email = ""
+                if action == "email-enable":
+                    email = services.email(str(data.get("email", "")).strip())
+                    ok, msg = _verify_2fa_code(request.cookies.get(ACTIVATE, ""),
+                                               str(data.get("code", "")), ip + "|" + request.state.owner_agent + "|" + email)
+                    if not ok:
+                        return error(msg, 403)
+                    if not mail.is_configured():
+                        return error("Подключите почту заново.")
+                c.execute("UPDATE owner SET email=?", (email,))
+                c.execute("DELETE FROM tickets WHERE purpose='session' AND key<>?",
+                          (owner.digest(request.cookies[COOKIE_NAME]),))
+            elif action == "service":
+                services.update(c, str(data.get("kind")), str(data.get("op")), data.get("values"))
+            else:
+                return error("Неизвестное действие.")
+    except ValueError as exc:
+        return error(str(exc))
+    return success()

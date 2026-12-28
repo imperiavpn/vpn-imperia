@@ -47,6 +47,7 @@ from core import security_utils
 from core.utils import real_ip as _real_ip
 
 from api.admin_panel import router as admin_router
+from api.admin.auth import access as owner_access
 from prometheus_fastapi_instrumentator import Instrumentator
 
 logging.basicConfig(
@@ -140,6 +141,7 @@ async def admin_csrf_middleware(request: Request, call_next):
     return await call_next(request)
 
 
+app.middleware("http")(owner_access)
 app.include_router(admin_router)
 
 # Sprint 1.D.1: HTTP auto-instrumentation + /metrics endpoint.

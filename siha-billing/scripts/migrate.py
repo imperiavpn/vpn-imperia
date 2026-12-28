@@ -7,7 +7,7 @@
   • Таблицы админ-панели (servers, bypass_ips)
   • Контент бота (bot_messages, bot_buttons)
   • Индексы
-  • Однократный перенос серверов и bypass-адресов из .env
+  • Первичная установка оставляет прикладные таблицы пустыми
 
 Скрипт идемпотентен: можно запускать многократно, ничего не сломается.
 """
@@ -19,7 +19,6 @@ from core import db
 
 from core import config
 
-from bot import bot_content as bc
 
 
 logging.basicConfig(level=config.LOG_LEVEL, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -639,6 +638,7 @@ ALTERS = [
     "ALTER TABLE devices ADD COLUMN IF NOT EXISTS bonus_convert_plan_id INTEGER REFERENCES plans(id);",
     # Частичный индекс для почасового воркера жизненного цикла бонусов (sihabonus):
     # запрос по is_bonus=TRUE + окно expires_at. Малое подмножество — индекс лёгкий.
+    "ALTER TABLE devices ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;",
     "CREATE INDEX IF NOT EXISTS idx_devices_bonus_expiry ON devices(expires_at) WHERE is_bonus = TRUE;",
     # ── Автопродление (F3) ──
     # auto_renew=FALSE → устройство НЕ продлевается: в ближайший биллинг (00:00)
@@ -861,33 +861,6 @@ ALTERS = [
             GRANT USAGE, SELECT ON SEQUENCE identity_history_id_seq TO siha_user;
         END IF;
     END$$;
-    """,
-    # REG-037: добавляем кнопку «🏠 Главное меню» в reply-keyboard main-меню
-    # для существующих установок. Идемпотентно — пропускает если уже есть.
-    # Row = max+1 (внизу) чтобы не ломать существующую раскладку Мухаммада.
-    """
-    INSERT INTO bot_buttons (menu, action, text, kind, row, position, enabled)
-    SELECT 'main', 'main_menu', '🏠 Главное меню', 'action',
-           COALESCE((SELECT MAX(row) FROM bot_buttons WHERE menu = 'main'), -1) + 1,
-           0, TRUE
-     WHERE NOT EXISTS (
-         SELECT 1 FROM bot_buttons WHERE menu = 'main' AND action = 'main_menu'
-     );
-    """,
-    # Кнопка «🤝 Пригласить друга» — рефералка. Идемпотентно, как main_menu.
-    # На проде bot_buttons уже заполнен, `_seed_bot_content` для новых
-    # DEFAULT_BUTTONS-строк отработает и без этого ALTER, но: явный
-    # INSERT из migrate.py гарантирует что кнопка появится сразу после
-    # `sudo systemctl start sihamigrate` (не после следующего рестарта
-    # sihabot с прогонкой seed'ера через 1ч TTL кэша). Дополнительно
-    # bot_content._inject_required_actions добавляет её synth-строкой
-    # даже без миграции — двойная защита.
-    """
-    INSERT INTO bot_buttons (menu, action, text, kind, row, position, enabled)
-    SELECT 'main', 'invite_friend', '🤝 Пригласить друга', 'action', 5, 1, TRUE
-     WHERE NOT EXISTS (
-         SELECT 1 FROM bot_buttons WHERE menu = 'main' AND action = 'invite_friend'
-     );
     """,
     # REG-024 backfill: для существующих юзеров копируем tg_id и email
     # в identity_history с received_bonus = соответствующий флаг. Без
@@ -1459,7 +1432,6 @@ ALTERS = [
     # devices: срок месячной подписки, докупленные ГБ, кол-во юзеров тарифа (тир N).
     #   auto_renew уже существует (фича автопродления) — переиспользуем, не дублируем.
     #   user_count = N (тир): лимит по xHWID, формула скорости, тарифная сетка.
-    "ALTER TABLE devices ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;",
     "ALTER TABLE devices ADD COLUMN IF NOT EXISTS data_quota_gb_bonus INTEGER NOT NULL DEFAULT 0;",
     #   Докупленные/бонусные ГБ — тоже дробные (суммирование welcome 0.5 + promo и
     #   докупка дробью). INTEGER → DOUBLE PRECISION, идемпотентно.
@@ -1536,8 +1508,6 @@ ALTERS = [
     #   transaction_items: детализация пауз/возобновлений (не только списаний).
     #   hours — за сколько часов остатка дня списано (pro-rata, возобновление);
     #   amount_num — сумма по конкретному устройству (₽, отрицательная = списание).
-    "ALTER TABLE transaction_items ADD COLUMN IF NOT EXISTS hours INTEGER;",
-    "ALTER TABLE transaction_items ADD COLUMN IF NOT EXISTS amount_num NUMERIC(10, 2);",
     #   devices.is_debug — «ничейный» debug-ключ, созданный из админки для
     #   проверки выдачи /sub по тарифу/приложению/ОС/UA. Провижен как обычное
     #   устройство (живые ссылки), но: НЕ биллится (billing/autodelete его
@@ -1750,6 +1720,8 @@ ALTERS = [
         created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
     """,
+    "ALTER TABLE transaction_items ADD COLUMN IF NOT EXISTS amount_num NUMERIC(10, 2);",
+    "ALTER TABLE transaction_items ADD COLUMN IF NOT EXISTS hours INTEGER;",
     # Поддержка Ф3: страховка на случай таблицы, созданной промежуточной версией.
     "ALTER TABLE support_sessions ADD COLUMN IF NOT EXISTS last_dispatch_at TIMESTAMPTZ;",
     # Поддержка: анти-спам нуджей «вам ответили в поддержке» + «обращение закрыто».
@@ -2169,254 +2141,11 @@ async def _create_schema(conn) -> None:
     log.info("Схема, индексы и mviews созданы")
 
 
-async def _seed_plans(conn) -> None:
-    """Первичный бутстрап тарифа Standard ТОЛЬКО когда тарифов нет вообще + привязка
-    устройств с plan_id=NULL к существующему тарифу. Идемпотентно.
-
-    ВАЖНО: раньше здесь был `INSERT ... ON CONFLICT (name) DO UPDATE RETURNING id`,
-    который выполнялся на КАЖДОМ прогоне миграции. Два побочных эффекта:
-      • PostgreSQL инкрементит SERIAL-последовательность ДО проверки конфликта →
-        `plans_id_seq` рос на +1 за каждый запуск sihamigrate (отсюда id тарифов
-        за 70 при 5 реальных тарифах);
-      • при переименовании сид-тарифа (Standard → «стандарт») следующий прогон не
-        находил 'Standard' и СОЗДАВАЛ пустой тариф заново (фантомный STANDARD).
-    Теперь вставляем ТОЛЬКО если тарифов нет; на проде с ≥1 тарифом — ничего не
-    вставляем (последовательность не трогаем, фантом не создаём)."""
-    target_id = await conn.fetchval(
-        "SELECT id FROM plans ORDER BY is_active DESC, sort_order ASC, id ASC LIMIT 1")
-    if target_id is None:
-        target_id = await conn.fetchval(
-            """INSERT INTO plans (name, price_per_day, description, is_active, sort_order)
-               VALUES ('Standard', $1, 'Стандартный тариф — день одного устройства', TRUE, 0)
-               RETURNING id""",
-            config.PRICE_PER_DEVICE,
-        )
-    result = await conn.execute(
-        """UPDATE devices
-              SET plan_id = $1,
-                  plan_changed_at = COALESCE(plan_changed_at, created_at)
-            WHERE plan_id IS NULL""",
-        target_id,
-    )
-    moved = int(result.split()[-1]) if result and result.startswith("UPDATE") else 0
-    log.info("Тарифы: базовый тариф id=%s, привязано устройств: %s", target_id, moved)
-
-
-async def _seed_servers(conn) -> None:
-    count = await conn.fetchval("SELECT COUNT(*) FROM servers")
-    if count or not config.SERVERS:
-        log.info("Серверы: пропуск (в БД %s, в .env %s)", count, len(config.SERVERS))
-        return
-    log.info("Переношу %s сервер(ов) из .env в БД", len(config.SERVERS))
-    # Sprint 1.B: пароль шифруем перед INSERT'ом — на pass-through (key не задан)
-    # crypto.encrypt() вернёт plain, поведение не изменится.
-    from core import crypto
-
-    for i, s in enumerate(config.SERVERS):
-        await conn.execute(
-            """INSERT INTO servers (name, scheme, host, port, base_path, login, password, is_active, sort_order)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,TRUE,$8)""",
-            s["name"], s["scheme"], s["host"], s["port"],
-            s["base_path"], s["login"], crypto.encrypt(s["password"]), i,
-        )
-
-
-async def _seed_domain_pool(conn) -> None:
-    """Однократная миграция: переносим записи из старой bypass_ips в новую
-    domain_pool, если последняя ещё пустая. Чтобы админ не терял свои домены."""
-    count = await conn.fetchval("SELECT COUNT(*) FROM domain_pool")
-    if count:
-        log.info("domain_pool: пропуск (в БД %s записей)", count)
-        return
-    legacy = await conn.fetch(
-        "SELECT value, label, is_active, sort_order FROM bypass_ips ORDER BY sort_order, id"
-    )
-    if not legacy:
-        log.info("domain_pool: исходных bypass_ips нет, начинаем с пустой таблицы")
-        return
-    log.info("Переношу %s запис(ей) из bypass_ips в domain_pool", len(legacy))
-    for r in legacy:
-        await conn.execute(
-            """INSERT INTO domain_pool (host, port, label, is_active, sort_order)
-               VALUES ($1, NULL, $2, $3, $4)""",
-            r["value"], r["label"] or "", r["is_active"], r["sort_order"],
-        )
-
-
-async def _seed_bot_content(conn) -> None:
-    for key, d in bc.DEFAULT_MESSAGES.items():
-        await conn.execute(
-            """INSERT INTO bot_messages (key, title, text, placeholders) VALUES ($1,$2,$3,$4)
-               ON CONFLICT (key) DO NOTHING""",
-            key, d["title"], d["text"], d["placeholders"],
-        )
-    log.info("Сообщения бота: загружено %s ключ(ей)", len(bc.DEFAULT_MESSAGES))
-
-    # One-shot (дек-2026): «Инструкция» стала ПОШАГОВЫМ мастером (устройство →
-    # приложение → шаг 1/2/3), поэтому первые два экрана получили новые тексты.
-    # Перезаписываем ТОЛЬКО если в БД лежит прежний дефолт (правки владельца
-    # через админку не трогаем). Новые ключи `instruction_step1..3` /
-    # `instruction_no_sub` приедут обычным сеялочным INSERT выше.
-    _OLD_INSTRUCTION = {
-        "instruction": (
-            "📖 <b>Как подключиться</b>\n\n"
-            "1. Установите приложение — выберите его ниже и нажмите «Скачать».\n"
-            "2. В боте: «📱 Подписки» → нужная подписка → «📲 Подключить».\n"
-            "3. Нажмите «➕ Добавить в …» — подписка добавится сама "
-            "(или отсканируйте QR-код).\n"
-            "4. В приложении включите подключение и выберите страну.\n\n"
-            "Что-то не работает? Обновите подписку в приложении и "
-            "подключитесь снова.\n\n"
-            "👇 Выберите приложение, чтобы скачать его и посмотреть шаги:"
-        ),
-        "instruction_app": (
-            "📱 <b>{app}</b>\n\n"
-            "1. Скачайте приложение кнопкой ниже и установите.\n"
-            "2. Вернитесь в бот: «📱 Подписки» → нужная подписка → "
-            "«📲 Подключить» → «➕ Добавить в {app}».\n"
-            "3. В приложении включите подключение и выберите страну.\n\n"
-            "Подписки ещё нет? Оформите её в разделе «📱 Подписки»."
-        ),
-    }
-    # One-shot (дек-2026): кнопку «➕ Добавить» на шаге 2 владелец убрал —
-    # остаётся только копирование ссылки, поэтому прежний текст шага не
-    # соответствует экрану. Перезаписываем, только если он не правился.
-    _OLD_INSTRUCTION["instruction_step2"] = (
-        "🔗 <b>Шаг 2. Добавьте подписку</b>\n\n"
-        "Под сообщением — ваши подписки.\n"
-        "«➕ Добавить» — подписка уедет в <b>{app}</b> сама.\n"
-        "«📋» — ссылка скопируется, в приложении нажмите «Вставить»."
-    )
-    for _key, _old in _OLD_INSTRUCTION.items():
-        _res = await conn.execute(
-            """UPDATE bot_messages
-                  SET text = $1, title = $2, placeholders = $3
-                WHERE key = $4 AND text = $5""",
-            bc.DEFAULT_MESSAGES[_key]["text"],
-            bc.DEFAULT_MESSAGES[_key]["title"],
-            bc.DEFAULT_MESSAGES[_key]["placeholders"],
-            _key, _old,
-        )
-        if _res and _res.startswith("UPDATE 1"):
-            log.info("%s: обновлён на новый дефолт (мастер инструкции)", _key)
-
-    # One-shot апгрейд: обновляем `welcome` только если текст всё ещё
-    # старый дефолтный (не редактировался админом через UI). После
-    # первого миграционного запуска условие перестанет срабатывать.
-    # Это позволяет выкатить новый приветственный стиль без затирания
-    # правок админа.
-    _OLD_WELCOME_TEXT = (
-        "Добро пожаловать в <b>SihaVPN</b>, {full_name}!\n\n"
-        "🚀 Высокая скорость без ограничений\n"
-        "🔓 Полный доступ ко всем сайтам\n\n"
-        "🎁 <b>Получи бонусное пополнение счёта:</b>\n"
-        "▫️ <b>{bonus_subscribe} бонусных рублей</b> — подпишись на наш канал\n"
-        "📣 Канал: <a href='{channel_url}'>SihaVPN_news</a>\n\n"
-        "👇 Выбери действие в меню ниже:"
-    )
-    upd = await conn.execute(
-        """UPDATE bot_messages
-              SET text = $1, placeholders = $2
-            WHERE key = 'welcome' AND text = $3""",
-        bc.DEFAULT_MESSAGES["welcome"]["text"],
-        bc.DEFAULT_MESSAGES["welcome"]["placeholders"],
-        _OLD_WELCOME_TEXT,
-    )
-    if upd and upd.startswith("UPDATE 1"):
-        log.info("welcome: обновлён на новый дефолт (не был отредактирован)")
-
-    # One-shot: если админ отредактировал welcome через UI и в тексте нет
-    # канонического «универсального приветствия» (обязательного по CLAUDE.md),
-    # дописываем его СВЕРХУ, сохраняя кастомный текст админа. Идемпотентно: как
-    # только «Ассаламу» появилось в тексте — условие больше не срабатывает.
-    # Формулировка — «универсальная» (…мир вашему дому и добра!), а не welcome-
-    # специфичная (…добро пожаловать…): тело админа уже содержит своё «Добро
-    # пожаловать», второй раз не дублируем.
-    _WELCOME_UNIVERSAL_GREETING = (
-        "Ассаламу 1алайкум — если это приветствие вам близко. "
-        "И в любом случае — мир вашему дому и добра! 🛡️"
-    )
-    grt = await conn.execute(
-        """UPDATE bot_messages
-              SET text = $1 || E'\n\n' || text
-            WHERE key = 'welcome'
-              AND position('Ассаламу' in text) = 0""",
-        _WELCOME_UNIVERSAL_GREETING,
-    )
-    if grt and grt.startswith("UPDATE 1"):
-        log.info("welcome: дописано универсальное приветствие сверху")
-
-    # One-shot: убираем «sihavpn.site»-вставки из nudge-TG-текстов (в
-    # уведомлениях теперь inline-кнопки, плюс меню-кнопки «Сайт»/«ЛК» — ссылка
-    # в теле бесполезна). Сбрасываем на новый дефолт ТОЛЬКО если в БД ещё старый
-    # текст со ссылкой (админские правки через UI не трогаем). Новый текст —
-    # из bc.DEFAULT_MESSAGES (уже без ссылки).
-    _OLD_NUDGE_TG = {
-        "nudge_has_balance_tg": (
-            "👋 <b>Так и не попробовал SihaVPN?</b>\n\n"
-            "На балансе <b>{balance}₽</b> — этого хватит на {days} дней "
-            "работы самого дешёвого тарифа ({min_price}₽/день).\n\n"
-            "Добавь первое устройство одной кнопкой в боте или в личном "
-            "кабинете — займёт минуту.\n\n"
-            "🛡 <a href=\"{cabinet_url}\">sihavpn.site</a>"
-        ),
-        "nudge_no_balance_tg": (
-            "🎁 <b>Хочешь попробовать SihaVPN бесплатно?</b>\n\n"
-            "Позови друга по своей реферальной ссылке. За его первое "
-            "пополнение тебе начислится бонус <b>{ref_bonus}₽</b>, "
-            "плюс {ref_percent}% с каждого его пополнения — навсегда.\n\n"
-            "Или пополни баланс на любую сумму:\n"
-            "🛡 <a href=\"{cabinet_url}\">sihavpn.site</a>"
-        ),
-        "nudge_stopped_tg": (
-            "💤 <b>Подписка на паузе</b>\n\n"
-            "Твои {n_devices} устройств ждут пополнения — стоимость "
-            "<b>{daily_cost}₽/день</b>.\n\n"
-            "Пополни на <a href=\"{cabinet_url}\">sihavpn.site</a> "
-            "и подключение восстановится автоматически — ключ "
-            "переустанавливать не нужно."
-        ),
-    }
-    for _k, _old in _OLD_NUDGE_TG.items():
-        _new = bc.DEFAULT_MESSAGES[_k]
-        _u = await conn.execute(
-            """UPDATE bot_messages SET text = $1, placeholders = $2
-                WHERE key = $3 AND text = $4""",
-            _new["text"], _new["placeholders"], _k, _old,
-        )
-        if _u and _u.startswith("UPDATE 1"):
-            log.info("bot_messages: %s — убрана ссылка sihavpn.site", _k)
-
-    # Кнопки: добавляем только те (menu, action), которых ещё нет в БД.
-    # Уже существующие (в т.ч. отредактированные через админку) не трогаем.
-    existing = await conn.fetch("SELECT menu, action FROM bot_buttons")
-    existing_set = {(r["menu"], r["action"]) for r in existing}
-    added = 0
-    for menu, action, text, row, pos in bc.DEFAULT_BUTTONS:
-        if (menu, action) in existing_set:
-            continue
-        await conn.execute(
-            """INSERT INTO bot_buttons (menu, action, text, kind, row, position, enabled)
-               VALUES ($1,$2,$3,'action',$4,$5,TRUE)""",
-            menu, action, text, row, pos,
-        )
-        added += 1
-    if added:
-        log.info("Кнопки бота: добавлено новых %s (всего теперь %s)",
-                 added, len(existing_set) + added)
-    else:
-        log.info("Кнопки бота: новых нет (в БД %s)", len(existing_set))
-
-
 async def main() -> None:
     log.info("Подключение к %s@%s/%s", config.DB_USER, config.DB_HOST, config.DB_NAME)
     conn = await db.connect()
     try:
         await _create_schema(conn)
-        await _seed_plans(conn)
-        await _seed_servers(conn)
-        await _seed_domain_pool(conn)
-        await _seed_bot_content(conn)
         log.info("✅ Миграция завершена успешно")
     finally:
         await conn.close()

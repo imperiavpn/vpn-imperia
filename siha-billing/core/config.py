@@ -1132,14 +1132,14 @@ METRICS_ALLOW_IPS = [
 # ──────────── Проверка обязательных переменных ────────────
 # Список (имя, значение, min_len): min_len=0 → проверка только на пустоту.
 # Секреты должны быть ≥ 32 символов случайной строки.
-# ADMIN_PASSWORD/ADMIN_PASSWORD_HASH — проверяются отдельно ниже:
-# нужно одно из двух.
 _REQUIRED = [
-    ("BOT_TOKEN",      BOT_TOKEN,       0),
     ("DB_PASS",        DB_PASS,         0),
     ("ADMIN_SECRET",   ADMIN_SECRET,   32),
     ("SESSION_SECRET", SESSION_SECRET, 32),
 ]
+
+if not os.environ.get("IMPERIA_OWNER_DIR"):
+    _REQUIRED.append(("BOT_TOKEN", BOT_TOKEN, 0))
 
 # Placeholder-маркеры из .env.example, которые точно НЕ должны попасть в прод.
 _PLACEHOLDER_MARKERS = ("change_me", "your_secret_here", "siha-default")
@@ -1161,30 +1161,9 @@ for _name, _val, _min_len in _REQUIRED:
             f"  • {_name}: слишком короткая ({len(_val)} символов, нужно ≥ {_min_len})"
         )
 
-# Sprint 2.C.1: ADMIN_PASSWORD ИЛИ ADMIN_PASSWORD_HASH (одно обязательно).
-_has_hash = bool(ADMIN_PASSWORD_HASH and (
-    ADMIN_PASSWORD_HASH.startswith("$2a$")
-    or ADMIN_PASSWORD_HASH.startswith("$2b$")
-    or ADMIN_PASSWORD_HASH.startswith("$2y$")
-))
-_has_plain = bool(ADMIN_PASSWORD and len(ADMIN_PASSWORD) >= 12)
-if not _has_hash and not _has_plain:
-    if ADMIN_PASSWORD_HASH:
-        _errors.append(
-            "  • ADMIN_PASSWORD_HASH: не похоже на bcrypt-хеш "
-            "(должен начинаться с $2a$/$2b$/$2y$)"
-        )
-    elif ADMIN_PASSWORD:
-        _errors.append(
-            f"  • ADMIN_PASSWORD: слишком короткая "
-            f"({len(ADMIN_PASSWORD)} символов, нужно ≥ 12). "
-            f"ИЛИ задайте ADMIN_PASSWORD_HASH (bcrypt)."
-        )
-    else:
-        _errors.append(
-            "  • ADMIN_PASSWORD или ADMIN_PASSWORD_HASH: ни один не задан. "
-            "Один из двух обязателен — см. .env.example."
-        )
+# Первичная настройка владельца доступна только через локальный SSH-помощник.
+if not os.environ.get("IMPERIA_OWNER_DIR") and not (ADMIN_PASSWORD_HASH or ADMIN_PASSWORD):
+    _errors.append("Не задан каталог доступа владельца IMPERIA_OWNER_DIR")
 
 if _errors:
     _cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
@@ -1940,9 +1919,20 @@ _HOT_KEYS = {
 }
 
 
+_SERVICE_FIELDS = set()
+if os.environ.get("IMPERIA_OWNER_DIR"):
+    from core import owner as _owner, services as _services
+    _owner.initialize()
+    _SERVICE_FIELDS = _services.FIELDS
+    for _field in _SERVICE_FIELDS:
+        globals().pop(_field, None)
+
+
 def __getattr__(name: str):
-    """PEP 562: динамический lookup для бизнес-переменных.
-    Вызывается только если имя не найдено в module dict."""
+    if name in _SERVICE_FIELDS:
+        from core.services import setting
+        return setting(name)
+
     getter = _HOT_KEYS.get(name)
     if getter is None:
         raise AttributeError(f"module 'core.config' has no attribute {name!r}")

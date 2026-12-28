@@ -233,20 +233,9 @@ async def send_node_token_pw_confirm(to_email: str, link: str, kind: str) -> Non
 
 
 async def send_admin_login_code(to_email: str, code: str, ip: str) -> None:
-    """Sprint 1.D.4: код для 2-factor admin login с IP из VAINAHTELECOM подсети.
-    Отдельный шаблон письма чтобы было видно — это попытка входа в админку,
-    а не регистрация. Если письмо приходит когда вы НЕ заходили — кто-то
-    знает ваш пароль и сидит в той же подсети."""
-    subject = "Вход в админ-панель SihaVPN — код подтверждения"
-    body = (
-        f"Попытка входа в админ-панель SihaVPN.\n\n"
-        f"IP-адрес: {ip}\n"
-        f"Код подтверждения: {code}\n\n"
-        f"Код действует 5 минут.\n\n"
-        f"Если это были не вы — кто-то знает ваш ADMIN_PASSWORD\n"
-        f"и подключился из подсети VAINAHTELECOM. Срочно смените пароль.\n\n"
-        f"— SihaVPN admin"
-    )
+    subject = "VPN Imperia • подтверждение входа"
+    body = (f"Код подтверждения — {code}. Срок действия — 5 минут.\n"
+            f"IP входа — {ip}. Если это не вы, смените пароль администратора.")
     _check_configured()
     backend = active_backend()
     if backend == "resend":

@@ -1,0 +1,177 @@
+"""Run with the isolated test profile, test Redis and no external network."""
+import os
+import secrets
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import httpx
+
+
+@unittest.skipUnless(os.environ.get("DB_NAME") == "imperia_owner_test", "isolated owner test only")
+class OwnerTest(unittest.IsolatedAsyncioTestCase):
+    async def test_owner(self):
+        with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, IMPERIA_OWNER_DIR=work):
+            from api.admin_app import app
+            from core import config, owner, mail, services
+            owner.initialize()
+            ip = "109.172.47.69"
+            entry = owner.launch(ip)
+            base = "https://test.klac.website"
+            headers = {"origin": base, "x-real-ip": ip}
+            transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+            url = "/admin/api/system/owner"
+            secret = secrets.token_hex(18)
+            async with httpx.AsyncClient(base_url=base, transport=transport, headers=headers) as c:
+                async def post(path, expected=200, **kw):
+                    r = await c.post(path, json=kw)
+                    self.assertEqual(r.status_code, expected, path)
+                    return r.json()
+
+                self.assertEqual((await c.get(url)).status_code, 401)
+                self.assertEqual((await c.get("/admin/login", headers={"x-real-ip":"192.0.2.10"})).status_code,403)
+                self.assertEqual((await c.post("/admin/login",headers={"origin":"https://example.invalid"},json={})).status_code,403)
+                self.assertEqual((await post("/admin/login",password=entry["password"]))["next"], "setup")
+                await post("/admin/login",403,password=entry["password"])
+                self.assertEqual((await c.get(url)).status_code,401)
+                await post("/admin/setup",400,password="short",confirm="short")
+                await post("/admin/setup",password=secret,confirm=secret)
+                await post("/admin/setup",403,password=secret,confirm=secret)
+                self.assertEqual(owner.launch(ip)["password"],"")
+                self.assertEqual((await c.get(url)).json()["networks"],[ip+"/32"])
+                await post(url,400,action="remove",network=ip)
+                await post(url,400,action="add",network="0.0.0.0/0")
+                for net in ("192.0.2.0/24","2001:db8::/64","2001:db8:1::1"):
+                    await post(url,action="add",network=net)
+                    await post(url,400,action="add",network=net)
+                    await post(url,action="remove",network=net)
+                await post(url,400,action="email-start",email="owner@example.invalid")
+                key = secrets.token_hex(20)
+                service=dict(action="service",kind="resend")
+                await post(url,**service,op="save",values={"SMTP_FROM":"x@example.invalid","RESEND_API_KEY":key})
+                self.assertFalse(config.RESEND_API_KEY)
+                await post(url,**service,op="enable")
+                self.assertTrue(config.RESEND_API_KEY==key)
+                await post(url,**service,op="save",values={"SMTP_FROM":"new@example.invalid","RESEND_API_KEY":""})
+                self.assertTrue(config.RESEND_API_KEY==key)
+                self.assertTrue(key not in (await c.get(url)).text)
+                with owner.db() as db:
+                    self.assertTrue(key.encode() not in db.execute("select data from integrations").fetchone()[0])
+                codes=[]
+                async def fake(to,code,addr):
+                    codes.append(code)
+                with patch.object(mail,"send_admin_login_code",fake):
+                    await post(url,action="email-start",email="owner@example.invalid")
+                    await post(url,action="email-enable",email="owner@example.invalid",code=codes[-1])
+                    await post(url,400,**service,op="disable")
+                    session=c.cookies.get("siha_admin")
+                    await c.get("/admin/logout")
+                    self.assertEqual((await c.get(url,headers={"cookie":"siha_admin="+session})).status_code,401)
+                    self.assertEqual((await post("/admin/login",password=secret))["next"],"verify")
+                    self.assertEqual((await c.get(url)).status_code,401)
+                    await post("/admin/verify-code",code=codes[-1])
+                    await post(url,action="email-disable")
+                await post(url,**service,op="disable")
+                await post(url,**service,op="delete")
+                self.assertFalse(config.RESEND_API_KEY)
+                self.assertEqual((await c.get(url)).json()["services"],[])
+                for kind, (_, fields) in services.CATALOG.items():
+                    values = {k:secrets.token_hex(18) for k in fields}
+                    demo = {"SMTP_FROM":"demo@example.invalid","SMTP_PORT":"587","SMTP_HOST":"smtp.example.invalid",
+                            "BOT_USERNAME":"test_my_vpnbot","SUPPORT_BOT_USERNAME":"test_my_supportbot",
+                            "SUPPORT_FORUM_CHAT_ID":"-10012345"}
+                    for field in fields:
+                        if field in demo:
+                            values[field] = demo[field]
+                        if field.endswith("BOT_TOKEN"):
+                            values[field] = "0:" + secrets.token_hex(18)
+                    service = dict(action="service",kind=kind)
+                    await post(url,**service,op="save",values=values)
+                    await post(url,**service,op="enable")
+                    for field in fields:
+                        self.assertTrue(str(getattr(config,field))==values[field])
+                    await post(url,**service,op="disable")
+                    await post(url,**service,op="delete")
+                await post(url,action="service",kind="custom",op="save",values={
+                    "name":"Test","endpoint":"https://qa.example.invalid","token":key})
+                profile=(await c.get(url)).json()["services"][0]
+                self.assertNotIn("token",profile["values"])
+                self.assertIsNone(services.custom_profile(profile["kind"]))
+                await post(url,action="service",kind=profile["kind"],op="enable")
+                self.assertTrue(services.custom_profile(profile["kind"])["token"]==key)
+                await post(url,action="service",kind=profile["kind"],op="delete")
+
+    async def test_session_binding_and_first_ip_only(self):
+        import sqlite3
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, IMPERIA_OWNER_DIR=work):
+
+            # Upgrade an installation with an active session created before agent binding.
+            with sqlite3.connect(Path(work) / "owner.sqlite3") as old:
+                old.execute("CREATE TABLE tickets(key TEXT PRIMARY KEY,purpose TEXT,ip TEXT,expires INTEGER)")
+                old.execute("INSERT INTO tickets VALUES('legacy','session','192.0.2.1',4102444800)")
+            old.close()
+            from api.admin_app import app
+            from core import owner, ratelimit
+            owner.initialize()
+            with owner.db() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM tickets").fetchone()[0], 0)
+
+            first = "109.172.47.69"
+            origin = "https://test.klac.website"
+            agent = "Test browser A"
+            entry = owner.launch(first)
+            password = secrets.token_hex(18)
+            api = "/admin/api/system/owner"
+            headers = {"origin": origin, "x-real-ip": first, "user-agent": agent}
+            transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+            with (patch.object(ratelimit, "check", AsyncMock(return_value=SimpleNamespace(allowed=True))),
+                  patch.object(ratelimit, "reward", AsyncMock())):
+                async with httpx.AsyncClient(base_url=origin, transport=transport, headers=headers) as client:
+                    async def login(pw):
+                        result = await client.post("/admin/login", json={"password": pw})
+                        self.assertEqual(result.status_code, 200)
+
+                    async def revoked(changes, expected):
+                        cookie = "; ".join(f"{key}={value}" for key, value in client.cookies.items())
+                        result = await client.get(api, headers=changes)
+                        self.assertEqual(result.status_code, expected)
+                        self.assertEqual(result.headers.get("X-Imperia-Reauth"), "1")
+                        self.assertNotIn("siha_admin", client.cookies)
+                        retry = await client.get(api, headers={"cookie": cookie})
+                        self.assertEqual(retry.status_code, 401)
+
+                    await login(entry["password"])
+                    self.assertEqual((await client.post("/admin/setup", json={
+                        "password": password, "confirm": password})).status_code, 200)
+                    self.assertEqual((await client.get(api)).json()["networks"], [first + "/32"])
+                    owner.initialize()
+                    await revoked({"user-agent": "Test browser B"}, 401)
+                    await login(password)
+                    await revoked({"x-real-ip": "192.0.2.3"}, 403)
+                    with self.assertRaises(PermissionError):
+                        owner.launch("109.172.47.70")
+                    await login(password)
+                    self.assertEqual((await client.get(api)).json()["networks"], [first + "/32"])
+                    allowed = "192.0.2.0/24"
+                    self.assertEqual((await client.post(api, json={"action": "add", "network": allowed})).status_code, 200)
+                    await revoked({"x-real-ip": "192.0.2.4"}, 401)
+                    client.headers["x-real-ip"] = "192.0.2.4"
+                    await login(password)
+                    self.assertEqual((await client.get(api)).json()["networks"], [first + "/32", allowed])
+                    await revoked({"x-real-ip": "192.0.2.5"}, 401)
+                    await login(password)
+                    await revoked({"user-agent": ""}, 403)
+                    client.headers["x-real-ip"] = "127.0.0.1"
+                    link = owner.launch(first)
+                    self.assertFalse(link["password"])
+                    r = await client.post("/admin/bridge", headers={"x-owner-link": link["link"]})
+                    self.assertEqual(r.status_code, 200)
+                    await login(password)
+                    self.assertEqual((await client.get(api)).json()["ip"], first)
+                    await revoked({"user-agent": "Test browser B"}, 401)
+                    await login(password)
+                    self.assertEqual((await client.get(api)).json()["networks"], [first + "/32", allowed])

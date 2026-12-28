@@ -5,6 +5,7 @@
 """
 
 import asyncio
+from collections.abc import Callable
 import ipaddress
 import logging
 import socket
@@ -30,10 +31,12 @@ def admin_password_to_hash(plaintext: str) -> bytes:
     return bcrypt.hashpw(plaintext.encode("utf-8"), bcrypt.gensalt(rounds=12))
 
 
-def admin_password_check(plaintext: str, hash_bytes: bytes) -> bool:
+def admin_password_check(plaintext: str, hash_bytes: bytes | Callable[[], bytes | None]) -> bool:
     """Constant-time проверка plaintext против bcrypt-хеша. bcrypt.checkpw
     делает constant-time сравнение внутри + timing атаки гасит сам алгоритм."""
-    if not plaintext or not hash_bytes:
+    if callable(hash_bytes):
+        hash_bytes = hash_bytes()
+    if not isinstance(plaintext, str) or not plaintext or len(plaintext.encode()) > 72 or not hash_bytes:
         return False
     try:
         return bcrypt.checkpw(plaintext.encode("utf-8"), hash_bytes)
@@ -41,7 +44,7 @@ def admin_password_check(plaintext: str, hash_bytes: bytes) -> bool:
         return False
 
 
-async def admin_password_check_async(plaintext: str, hash_bytes: bytes) -> bool:
+async def admin_password_check_async(plaintext: str, hash_bytes: bytes | Callable[[], bytes | None]) -> bool:
     """bcrypt-проверка admin-пароля ВНЕ event loop.
 
     Тот же мотив, что и в `core.auth.verify_password_async`: cost=12 — это
