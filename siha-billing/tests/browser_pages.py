@@ -33,7 +33,8 @@ async def render():
     public_pages.append((web.app, imperia.SITE, "/login?mini"))
     public_pages.extend((web.app, imperia.SITE, path) for path in (
         "/login?settings", "/login?settings&tariff=demo-90&devices=5", "/cabinet?guest",
-        "/cabinet?new", "/cabinet?paid", "/cabinet?tariff=12&devices=5", "/cabinet?expired",
+        "/login?ref=bbbb0000-0000-4000-8000-000000000001", "/cabinet?ref=bbbb0000-0000-4000-8000-000000000001", "/cabinet?locked",
+        "/cabinet?new", "/cabinet?paid", "/cabinet?covered", "/cabinet?tariff=12&devices=5", "/cabinet?expired",
     ))
     public_pages.append((web.app, imperia.SITE, "/pricing?tariff=demo-90&devices=5"))
     for app, origin, path in [*public_pages,

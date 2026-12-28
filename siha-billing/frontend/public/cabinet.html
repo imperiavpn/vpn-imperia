@@ -1,5 +1,6 @@
 <link rel="stylesheet" href="/assets/cabinet.css">
 <script src="/assets/customer.js" defer></script>
+<script src="/assets/account.js" defer></script>
 <script src="/assets/cabinet.js" defer></script>
 <div class="desk wrap">
   <h1 class="desk-title">Личный кабинет</h1>
@@ -45,12 +46,26 @@
           <button class="text-link" id="reload">Обновить список</button>
           <button class="text-link" id="replace">Новая ссылка</button>
         </div>
-        <a id="draw" href="/draw" hidden>
+        <button id="draw">
           <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 5h20v4a3 3 0 0 0 0 6v4H2v-4a3 3 0 0 0 0-6ZM9 5v3m0 2v4m0 2v3"/></svg>
           <span><strong></strong><small></small></span>$chevron
-        </a>
+        </button>
       </section>
     </div>
+    <nav class="services" aria-label="Сервисы">
+      <button id="friends">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="4"/><path d="M2 21v-2a6 6 0 0 1 6-5h2a6 6 0 0 1 6 5v2m3-14v6m-3-3h6"/></svg>
+        <span>Друзья</span><strong id="credit"></strong>
+      </button>
+      <button id="orders">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21ZM9 8h6m-6 5h4"/></svg>
+        <span>Заказы</span>
+      </button>
+      <button id="support">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 0 1 18 0v5a2 2 0 0 1-2 2h-2v-7h4M3 11h4v7H5a2 2 0 0 1-2-2Zm15 7q0 3-5 3h-2"/></svg>
+        <span>Поддержка</span>
+      </button>
+    </nav>
     <nav class="dock" aria-label="Кабинет">
       <a href="#overview">$shield Главная</a>
       <a href="#slots">$devices Устройства</a>

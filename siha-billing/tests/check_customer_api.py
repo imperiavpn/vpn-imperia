@@ -154,6 +154,12 @@ async def verify_draw(conn, admin, viewer, first, other, upgrade_cash):
     reward = 5000 + (upgrade_cash + 5) // 10 + 9000
     assert checked(await other.get("referrals"))["balance_kopecks"] == reward
     assert checked(await first.get("referrals"))["balance_kopecks"] == 0
+    history = checked(await other.get("referrals/history"))
+    assert history["next_offset"] is None
+    assert all(set(r) == {"kind", "amount_kopecks", "confirmed_at"} for r in history["items"])
+    assert sorted(r["kind"] for r in history["items"]) == ["first", "share", "share"]
+    assert sum(r["amount_kopecks"] for r in history["items"]) == reward
+    assert not checked(await first.get("referrals/history?user_id=1"))["items"]
     assert checked(await first.get("draw"))["tickets"] == count
     assert checked(await other.get("draw"))["tickets"] == 1
     tg = 1 + uuid4().int % 2**50

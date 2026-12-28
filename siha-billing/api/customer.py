@@ -45,6 +45,8 @@ CONFLICTS = {
     "Tier not offered by this tariff": "invalid_tier",
     "Tariff unavailable": "tariff_unavailable",
     "Subscription inactive": "subscription_inactive",
+    "Cannot bind referrer": "invite_unavailable",
+    "Self-referral": "invite_unavailable",
     "Invalid phone": "invalid_phone",
 }
 
@@ -347,6 +349,11 @@ async def manage(data: DeviceAction, account: Account, subscription_id: Subscrip
 @router.get("/referrals")
 async def referrals(account: Account):
     return await account.referrals()
+
+
+@router.get("/referrals/history")
+async def referral_history(account: Account, offset: Annotated[int, Query(ge=0, lt=2**31)] = 0):
+    return await account.referral_history(offset)
 
 
 @router.post("/referrals/bind")

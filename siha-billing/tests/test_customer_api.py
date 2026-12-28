@@ -116,6 +116,19 @@ async def test_owner_identity_and_validation_redaction(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("size", [0, 50, 51])
+async def test_referral_history_paging(size):
+    conn = AsyncMock()
+    rows = [{"kind": "share", "amount_kopecks": i} for i in range(size)]
+    conn.fetch.return_value = rows
+    user = cabinet.Cabinet(conn, 17, {}, MagicMock())
+    page = await user.referral_history(50)
+    assert page["items"] == rows[:50]
+    assert page["next_offset"] == (100 if size > 50 else None)
+    assert conn.fetch.await_args.args[1:] == (17, 50)
+
+
+@pytest.mark.asyncio
 async def test_customer_mini_login(monkeypatch):
     monkeypatch.setattr(customer.admin_access, "admin_bot_id", lambda: None)
     async with client() as api:

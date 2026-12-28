@@ -1,6 +1,6 @@
 # VPN Imperia · API v1
 
-Этапы 7.8–8.3, закрытый стенд. [HTTP-маршруты](siha-billing/api/customer.py) и [адаптеры ботов](siha-billing/bot/imperia_api.py) используют [общие операции](siha-billing/stores/cabinet.py) и [контракты запросов](siha-billing/core/cabinet.py). Админка работает отдельным процессом. Домен стенда ещё не проксирует приложения.
+Этапы 7.8–8.4, закрытый стенд. [HTTP-маршруты](siha-billing/api/customer.py) и [адаптеры ботов](siha-billing/bot/imperia_api.py) используют [общие операции](siha-billing/stores/cabinet.py) и [контракты запросов](siha-billing/core/cabinet.py). Админка работает отдельным процессом. Домен стенда ещё не проксирует приложения.
 
 ## Сеанс сайта и Mini App
 
@@ -67,9 +67,14 @@
 | GET `/devices` | Номер, статус и сроки привязки без HWID и ключей |
 | POST `/devices` | `action` из `remove`, `block`, `unblock` и номер `device_num`. Для `reset` номер не передавать |
 | GET `/referrals` | Общие `balance_kopecks`, `earned_kopecks` и `spent_kopecks`, разрешение расходовать баланс, параметры начислений, число приглашённых и UUID приглашения |
-| POST `/referrals/bind` | Привязать `invitation` пригласившего до первого заказа |
+| GET `/referrals/history?offset=0` | Общая история по связанным профилям, до 50 записей `items` с новейших. Поля `kind` (`first`, `share`, `spend`), `amount_kopecks` со знаком и `confirmed_at`. Следующий `next_offset` либо `null`. Без данных плательщика |
+| POST `/referrals/bind` | Привязать UUID `invitation` пригласившего до первого заказа. Самоприглашение, повтор или недоступная ссылка дают 409 `invite_unavailable` |
 | GET `/draw` | Код активной акции, билеты, телефон, `needs_phone` и при активной акции условия и накопленный остаток |
 | POST `/draw/phone` | Ввести или заменить `phone` вручную без SMS |
+
+Кабинет создаёт ссылку `/login?ref=<UUID>` на текущем сайте. После входа `/cabinet` убирает параметр из адресной строки и предлагает принять приглашение. Открытие ссылки само по себе привязку не меняет.
+
+При оформлении кабинет запрашивает `/orders/preview`, применяет промокод и по выбору пользователя повторяет расчёт с `referral_kopecks` до суммы `cash_kopecks` после скидки, если `spending_allowed` разрешает. Для подтверждения передаются те же параметры и UUID. Суммы проверяет сервер.
 
 ## Поддержка
 

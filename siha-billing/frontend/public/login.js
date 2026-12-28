@@ -12,6 +12,12 @@
     el("return").href = "/cabinet?" + new URLSearchParams({tariff,devices});
     el("return").textContent = "Вернуться к выбранному тарифу";
   }
+  const ref = invitationFrom(query);
+  if (ref) {
+    const target = new URL(el("return").href);
+    target.searchParams.set("ref",ref);
+    el("return").href = target.href;
+  }
   const errors = {
     invalid_login:"Проверьте почту и пароль.",
     invalid_address:"Проверьте адрес электронной почты.",

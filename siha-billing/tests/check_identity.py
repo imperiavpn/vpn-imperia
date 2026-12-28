@@ -202,6 +202,9 @@ async def exercise_links(conn, browser, tariff_id, paid, with_redis):
             assert renewed["active"]["name"] == renewed["last_period"]["name"]
             assert renewed["last_period"]["starts_at"] == renewed["active"]["ends_at"]
             assert renewed["active"]["device_limit"] == 5 and renewed["last_period"]["device_limit"] == 2
+            ledger = (await call(site, "referrals/history"))["items"]
+            assert sorted(r["amount_kopecks"] for r in ledger) == [-10000, 5000, 5000]
+            assert (await call(site, "referrals/history?offset=1"))["items"] == ledger[1:]
             assert after["referrals"]["balance_kopecks"] == 0
             assert after["referrals"]["spent_kopecks"] == after["referrals"]["earned_kopecks"] == 10000
             assert (await call(site, "orders"))["paid_kopecks"] == 350000

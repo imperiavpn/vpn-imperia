@@ -16,7 +16,7 @@ router = APIRouter()
 ROOT = Path(__file__).resolve().parents[1] / "frontend/public"
 TEMPLATES = {name: Template((ROOT / f"{name}.html").read_text(encoding="utf-8"))
              for name in ("shell", "hero", "pricing", "login", "cabinet")}
-ASSETS = {"customer.js": "text/javascript", "cabinet.css": "text/css", "cabinet.js": "text/javascript",
+ASSETS = {"account.js": "text/javascript", "customer.js": "text/javascript", "cabinet.css": "text/css", "cabinet.js": "text/javascript",
           "login.css": "text/css", "login.js": "text/javascript",
           "imperial.css": "text/css", "public.css": "text/css", "public.js": "text/javascript",
           "crown.svg": "image/svg+xml", "seal.svg": "image/svg+xml"}

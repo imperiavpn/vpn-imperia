@@ -204,11 +204,11 @@ async function check(browser, { url, html, csp }, assets) {
   }
   if (new URL(url).pathname in views) await checkPublic(page, new URL(url));
   if (cabinet) await cabinet.check(page);
-  if (new URL(url).pathname === "/login" && !method) {
+  if (new URL(url).pathname === "/login" && (!method || method.startsWith("?ref="))) {
     await page.locator("[name=email]").fill(address);
     await page.locator("[name=password]").fill("demo-password");
     await page.locator("#submit").click();
-    await page.waitForURL(origin + "/cabinet");
+    await page.waitForURL(origin + "/cabinet" + method);
   } else if (new URL(url).pathname === "/login") {
     const click = selector => page.locator(selector).click();
     const fill = (name, value) => page.locator("input[name=" + name + "]").fill(value);
@@ -449,7 +449,7 @@ async function checkPublic(page, url) {
 async function main() {
   const {pages,assets} = JSON.parse(execFileSync(process.argv[2] || "python",
     ["-I", "-B", path.join(__dirname, "browser_pages.py")], {encoding: "utf8", maxBuffer: 8 << 20}));
-  assert.equal(pages.length, 25);
+  assert.equal(pages.length, 29);
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_BIN || undefined, headless: true,
     args: ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND",

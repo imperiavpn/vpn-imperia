@@ -209,6 +209,16 @@ class Cabinet:
                 "invited": count, "threshold_kopecks": rules.threshold_kopecks,
                 "bonus_kopecks": rules.bonus_kopecks, "rate_bps": rules.rate_bps}
 
+    async def referral_history(self, offset=0):
+        # The payment belongs to another account. Only expose the ledger entry.
+        rows = await self.conn.fetch(
+            """SELECT e.kind,e.amount_kopecks,o.confirmed_at
+               FROM referral_entries e JOIN subscription_orders o USING(order_id)
+               WHERE e.user_id=ANY(imperia_members($1))
+               ORDER BY o.confirmed_at DESC,e.order_id,e.kind LIMIT 51 OFFSET $2""", self.uid, offset,
+        )
+        return {"items": [dict(row) for row in rows[:50]], "next_offset": offset + 50 if len(rows) > 50 else None}
+
     async def invite(self, invitation: UUID):
         inviter = await self.conn.fetchval(
             """SELECT a.user_id FROM users u JOIN users a ON a.user_id=imperia_account(u.user_id)

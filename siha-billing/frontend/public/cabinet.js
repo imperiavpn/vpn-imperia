@@ -7,6 +7,14 @@
   const query = new URLSearchParams(location.search);
   const actions = {purchase:"Покупка", renew:"Продление", upgrade:"Добавить места", trial:"Пробный доступ"};
   const errors = {
+    invite_unavailable:"Приглашение недоступно или уже есть заказы.",
+    promo_unavailable:"Промокод недействителен или уже использован.",
+    credit_disabled:"На время розыгрыша списание отключено. Обновите кабинет.",
+    insufficient_credit:"Баланс изменился. Обновите кабинет.",
+    file_size:"Выберите непустой файл до 2 МБ.",
+    file_name:"Сократите имя файла и уберите специальные символы.",
+    invalid_phone:"Введите от 7 до 15 цифр. Можно начать с +.",
+    invalid_request:"Проверьте введённые данные.",
     login_required:"Войдите в кабинет заново.",
     access_denied:"Доступ к кабинету ограничен.",
     invalid_launch:"Запустите Mini App заново из Telegram.",
@@ -78,14 +86,16 @@
     el("workspace").hidden = true;
     el("gate").hidden = false;
     el("gate").querySelector("p").textContent = message;
-    el("gate").querySelector("a").hidden = mini;
+    const login = el("gate").querySelector("a");
+    login.hidden = mini;
+    if (invitationFrom(query)) login.href = "/login?ref=" + invitationFrom(query);
     el("retry").hidden = !retry;
   }
   async function run(task) {
     if (busy) return;
     busy = true;
     report("");
-    const controls = document.querySelectorAll(".desk button, #sheet button");
+    const controls = document.querySelectorAll(".desk button, #sheet :is(button,input:not([readonly]),textarea,select):enabled");
     controls.forEach(item => item.disabled = true);
     sheet.oncancel = event => event.preventDefault();
     try {
@@ -174,10 +184,7 @@
     el("replace").hidden = !active;
     el("reload").textContent = current ? "Обновить список" : "Обновить";
     renderSlots(items,active?.device_limit || 0);
-    const {tickets,phone} = profile.draw;
-    el("draw").hidden = !tickets;
-    el("draw").querySelector("strong").textContent = count(tickets,"билет","билета","билетов") + " на розыгрыш";
-    el("draw").querySelector("small").textContent = phone ? "Телефон для связи" : "Добавьте телефон для связи";
+    sections.update(profile);
   }
 
   function renderSlots(items, limit) {
@@ -221,19 +228,22 @@
     input.value = url;
     input.readOnly = true;
     input.setAttribute("aria-label","Ссылка подписки");
-    input.onclick = () => input.select();
     const help = node("a","Как подключиться?","text-link");
     help.href = "/instructions";
-    body.append(node("p","Добавьте ссылку в приложение на каждом устройстве."),input,
-      button("Скопировать ссылку",async () => {
-        try {
-          await navigator.clipboard.writeText(url);
-          report("Ссылка скопирована.");
-        } catch {
-          input.select();
-          report("Скопируйте выделенную ссылку.");
-        }
-      }),help,button("Пересоздать ссылку",replaceLink,"text-link"));
+    body.append(node("p","Добавьте ссылку в приложение на каждом устройстве."),
+      ...copyLink(input),help,button("Пересоздать ссылку",replaceLink,"text-link"));
+  }
+  function copyLink(input) {
+    input.onclick = () => input.select();
+    return [input,button("Скопировать ссылку",async () => {
+      try {
+        await navigator.clipboard.writeText(input.value);
+        report("Ссылка скопирована.");
+      } catch {
+        input.select();
+        report("Скопируйте выделенную ссылку.");
+      }
+    })];
   }
   function replaceLink() {
     show("Пересоздать ссылку?");
@@ -301,10 +311,28 @@
     const text = "С " + date(tail.ends_at,true) + " · " + devices(limit);
     return limit < tail.device_limit ? text + ". Останутся недавно использованные устройства." : text;
   }
-  async function preview(operation, tariff_id, limit) {
+  function deductions(order) {
+    const rows = [];
+    if (order.discount_kopecks || order.referral_kopecks) rows.push(["Стоимость",rub(order.due_kopecks)]);
+    if (order.discount_kopecks) rows.push(["Промокод " + order.promo_code,"−" + rub(order.discount_kopecks)]);
+    if (order.referral_kopecks) rows.push(["С баланса","−" + rub(order.referral_kopecks)]);
+    return rows;
+  }
+  function activated(text) {
+    report(text);
+    if (profile.draw.needs_phone) {
+      el("notice").append(button("Добавить номер телефона",sections.draw,"text-link"));
+    }
+  }
+  async function preview(operation, tariff_id, limit, promo="", spend=false) {
     if (profile.pending_orders.length) throw new Error("pending_order");
     const payload = {operation,tariff_id,devices:limit};
-    const quote = await customerRequest(scoped("orders/preview"),payload);
+    if (promo) payload.promo_code = promo;
+    const calculate = () => customerRequest(scoped("orders/preview"),payload);
+    const [base,ref] = await Promise.all([calculate(),customerRequest("referrals")]);
+    const available = Math.min(ref.balance_kopecks,base.cash_kopecks);
+    if (spend && ref.spending_allowed && available) payload.referral_kopecks = available;
+    const quote = payload.referral_kopecks ? await calculate() : base;
     const order_id = crypto.randomUUID();
     const upgrade = operation === "upgrade";
     show(actions[operation]);
@@ -314,37 +342,75 @@
       if (offer) rows.unshift(["Тариф",offer.name]);
       rows.push(["Срок",days(quote.duration_days)]);
     }
-    if (profile.draw.code && quote.base_tickets) rows.push(["Билеты за срок",quote.base_tickets]);
+    if (quote.draw_code && quote.base_tickets) rows.push(["Билеты за тариф",quote.base_tickets]);
+    rows.push(...deductions(quote));
     rows.push([upgrade ? "Доплата" : "К оплате",rub(quote.cash_kopecks)]);
     const details = summary(rows);
     details.lastElementChild.lastElementChild.className = "price";
     body.append(details);
     const note = effective(operation,limit);
     if (note) body.append(node("p",note));
-    body.append(button(quote.cash_kopecks ? "Создать счёт" : "Активировать", async () => {
+    const submit = button(quote.cash_kopecks ? "Создать счёт" : "Активировать", async () => {
       const order = await customerRequest(scoped("orders"),{...payload,order_id});
       await refresh();
-      if (order.status === "confirmed") report("Подписка активирована.");
+      if (order.status === "confirmed") activated("Подписка активирована.");
       else if (order.status === "pending") {
         const pending = profile.pending_orders.find(p => p.order_id === order.order_id);
         if (pending) invoice(pending);
         else report("Статус заказа изменился. Кабинет обновлён.");
       }
       else report("Срок заказа истёк. Создайте новый.",true);
-    }));
+    });
+    if (quote.due_kopecks) {
+      const revise = (code,use) => preview(operation,tariff_id,limit,code,use);
+      const tools = node("div","","adjust");
+      const used = !!quote.referral_kopecks;
+      if (quote.promo_code) {
+        tools.append(button("Убрать промокод",() => revise("",used),"text-link"));
+      } else {
+        const row = node("div","","inline");
+        const code = node("input");
+        code.maxLength = 48;
+        code.placeholder = "Промокод";
+        code.setAttribute("aria-label","Промокод");
+        code.autocomplete = "off";
+        const apply = button("Применить",() => {
+          if (!code.value.trim()) return code.focus();
+          return revise(code.value.trim(),used);
+        },"text-link");
+        code.onkeydown = e => { if (e.key === "Enter") apply.click(); };
+        code.oninput = () => {
+          submit.hidden = !!code.value.trim();
+          credit.hidden = submit.hidden;
+          report("");
+        };
+        row.append(code,apply);
+        tools.append(row);
+      }
+      const credit = node("div");
+      if (available && ref.spending_allowed) {
+        const toggle = button(used ? "Не списывать с баланса" : "Списать с баланса · " + rub(available),
+          () => revise(quote.promo_code,!used),"text-link");
+        credit.append(toggle);
+      } else if (available) credit.append(node("p","Списание с баланса недоступно во время розыгрыша.","compact"));
+      tools.append(credit);
+      body.append(tools);
+    }
+    body.append(submit);
     if (operation !== "trial") body.append(button("Изменить выбор",() => select(operation),"text-link"));
   }
   function invoice(order) {
     const sid = order.subscription_id;
     show("Ожидает оплаты",sid ? "Подписка № " + sid : actions[order.operation]);
     body.append(summary([["Заказ",actions[order.operation]],["Устройства",order.device_limit],
-                         ["К оплате",rub(order.cash_kopecks)],["Счёт до",date(order.expires_at,true)]]),
+                         ...deductions(order),["К оплате",rub(order.cash_kopecks)],["Счёт до",date(order.expires_at,true)]]),
       node("p","Приём платежей на стенде отключён."),
       button("Проверить статус",async () => {
         const result = await customerRequest("orders/" + order.order_id);
         if (result.status === "pending") return report("Платёж ещё не поступил.");
         await refresh(sid || current?.subscription_id);
-        report({confirmed:"Платёж подтверждён.",cancelled:"Заказ отменён.",expired:"Срок счёта истёк."}[result.status]);
+        if (result.status === "confirmed") return activated("Платёж подтверждён.");
+        report({cancelled:"Заказ отменён.",expired:"Срок счёта истёк."}[result.status]);
       }),
       button("Отменить заказ",async () => {
         await customerRequest("orders/" + order.order_id + "/cancel",{});
@@ -353,6 +419,8 @@
       },"text-link"));
   }
 
+  const sections = accountSections({el,body,sheet,show,report,run,node,button,count,date,rub,summary,copyLink,
+    actions,invoice,deductions});
   el("reload").onclick = el("retry").onclick = () => run(() => refresh());
   el("replace").onclick = () => run(replaceLink);
   el("auto").onclick = () => run(async () => {
@@ -377,6 +445,12 @@
       history.replaceState(null,"","/cabinet");
     }
     await refresh();
+    const invitation = invitationFrom(query);
+    if (invitation) {
+      query.delete("ref");
+      history.replaceState(null,"","/cabinet" + (query.size ? "?" + query : ""));
+      return sections.invite(invitation);
+    }
     if (!current && !profile.pending_orders.length && query.has("tariff")) {
       const t = catalogue.tariffs.find(t => String(t.id) === query.get("tariff"));
       if (t?.tiers.some(item => String(item.device_limit) === query.get("devices"))) select("purchase");

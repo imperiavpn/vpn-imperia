@@ -88,3 +88,59 @@
   .slot { padding: 18px }
   .dock { display: none }
 }
+
+/* Account sections */
+.services { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; margin-top: 20px }
+.services button { display: flex; flex-direction: column; align-items: center; gap: 5px; background: var(--surface);
+  padding: 14px 0; border-radius: var(--radius); border: 1px solid var(--stroke); font-size: clamp(.73rem,3.3vw,.89rem) }
+.services button:hover { border-color: var(--copper) }
+.services svg { width: 23px; height: 23px; fill: none; stroke: var(--gold); stroke-width: 1.55; stroke-linecap: round; stroke-linejoin: round }
+.services strong { font-weight: 500; color: var(--gold); font-variant-numeric: tabular-nums }
+#notice button { display: flex }
+#sheet .inline,.entry-line,.ticket { display: flex; align-items: center; justify-content: space-between; gap: 10px }
+#sheet .inline input { min-width: 0; margin: 0 }
+#sheet .inline .text-link { width: auto; margin: 0; flex-shrink: 0 }
+#sheet .adjust { margin: 0 0 15px }
+#sheet .adjust .text-link,.composer .text-link { margin: 0; font-size: .9rem }
+#sheet .adjust p { margin: 12px 0 0 }
+#sheet .button + dl { margin-top: 20px }
+#sheet h3 { margin: 16px 0 10px; font-size: 1rem }
+.entry-line { padding: 12px 0; font-size: .92rem; border-top: 1px solid var(--stroke) }
+.entry-line strong { flex-shrink: 0; font-weight: 600 }
+.entry-line small,.bubble small,.chat > small { display: block; color: var(--muted); font-size: .8rem; margin-top: 3px }
+.entry-line .gain { color: var(--success) }
+.receipt summary { display: block; cursor: pointer }
+.receipt strong::after { content: " ›"; color: var(--gold) }
+.receipt[open] strong::after { content: " ⌄" }
+#sheet .receipt dl { font-size: .87rem; margin: 0 }
+.ticket { padding: 14px; border: 1px solid #66502f; border-radius: 12px; color: var(--gold); background: #29251f; margin-bottom: 15px }
+.ticket span { border-left: 1px dashed var(--copper); padding-left: 13px; font-size: .8rem }
+.field { display: block; color: var(--muted); font-size: .9rem }
+#sheet .field input { margin-top: 6px; font-size: 1rem }
+#sheet .composer select,#sheet textarea { font: inherit; color: var(--paper); padding: 11px 12px; width: 100%; background: var(--graphite);
+  border: 1px solid var(--stroke); border-radius: 12px; margin-top: 9px; display: block }
+#sheet textarea { resize: vertical; min-height: 78px }
+#sheet .composer .text-link { margin: 0 0 4px; overflow-wrap: anywhere }
+#sheet-title:has(+ #body .chat) { margin-bottom: 0 }
+.chat { max-height: 30svh; overflow-y: auto; overscroll-behavior: contain; padding-right: 4px }
+.chat > small { text-align: center; margin-bottom: 6px }
+.bubble { padding: 9px 13px; background: #292e34; border-radius: 14px 14px 14px 3px; width: fit-content; max-width: 92%; margin-bottom: 8px; font-size: .94rem }
+.bubble.mine { margin-left: auto; border-radius: 14px 14px 3px; background: #383024 }
+.bubble.mine small { color: #decfb7 }
+.bubble small { margin: 0 0 4px; font-size: .73rem }
+.bubble div { white-space: pre-wrap }
+.bubble a { display: block; color: var(--gold); padding-block: 6px }
+@media (min-width: 900px) {
+  .services { gap: 18px; margin-top: 34px }
+  .services button { flex-direction: row; padding: 20px; gap: 14px; font-size: 1rem }
+  .services strong { margin-left: auto }
+}
+#sheet:has(.adjust) dl div,#sheet:has(.entry-line) dl div { padding: 8px 0 }
+#sheet:has(.adjust) p { font-size: .88rem; margin-bottom: 10px }
+#sheet:has(.adjust) dl { margin-bottom: 8px }
+#sheet input[readonly] { text-overflow: ellipsis }
+#sheet input[readonly]:focus { text-overflow: clip }
+#sheet .inline .text-link:last-child { margin-left: auto }
+#sheet .entry-line { padding-block: 10px }
+#sheet .chat + .composer { margin-top: 6px }
+#sheet .chat .bubble { overflow-wrap: anywhere }
