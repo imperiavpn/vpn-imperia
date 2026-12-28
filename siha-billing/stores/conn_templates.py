@@ -599,7 +599,7 @@ async def save_template(conn, data: dict) -> int:
         """INSERT INTO connection_templates
               (name, enabled, inbound_json, fp_rules_json, sort_order, client_stream_json)
            VALUES ($1,$2,$3,$4,$5,$6) RETURNING id""",
-        name, enabled, inbound_json, fp_rules_json, sort_order))
+        name, enabled, inbound_json, fp_rules_json, sort_order, client_stream_json))
 
 
 async def set_enabled(conn, template_id: int, enabled: bool) -> None:
