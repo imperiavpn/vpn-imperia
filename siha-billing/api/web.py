@@ -2166,13 +2166,15 @@ async def _serve_cached_entry(entry: dict, request: Request, device_id: str) -> 
     fail-soft: сбой пересчёта → отдаём квоту из записи. Легаси-запись без is_bypass → как есть."""
     total_b = entry.get("total_bytes", 0)
     used_b = entry.get("used_bytes", 0)
-    if entry.get("is_bypass") and entry.get("user_id"):
+    if (entry.get("is_bypass") or total_b) and entry.get("user_id"):
         try:
             async with app.state.db.acquire() as conn:
                 _q = await device_service.bypass_quota_bytes(
                     conn, int(entry["user_id"]), device_id)
             if _q:
                 used_b, total_b = _q
+            else:
+                used_b, total_b = 0, 0
         except Exception as e:                       # noqa: BLE001 — квота не критична
             log.warning("sub quota refresh (cache) dev=%s: %s", device_id, e)
     if entry.get("fmt") == "json":
@@ -2641,7 +2643,7 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
                    d.client_uuid,
                    COALESCE(d.is_paused, FALSE) AS is_paused,
                    COALESCE(p.sub_format, 'plain') AS sub_format,
-                   p.announce AS plan_announce,
+                   p.announce AS plan_announce, p.billing_period,
                    COALESCE(p.is_bypass, FALSE) AS is_bypass,
                    COALESCE(p.built_in_reserve, FALSE) AS built_in_reserve,
                    COALESCE(p.cdn_standalone, FALSE) AS cdn_standalone,
@@ -2785,7 +2787,7 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
     sub_announce = (device["plan_announce"] or "").strip() or None
     sub_total_bytes = 0
     sub_used_bytes = 0
-    if device["is_bypass"]:
+    if device["is_bypass"] or device["billing_period"] == "term":
         try:
             async with app.state.db.acquire() as conn:
                 _qb = await device_service.bypass_quota_bytes(conn, user_id, device_id)
@@ -4714,7 +4716,7 @@ async def api_device_add_quote(request: Request, token: str = "",
         if not user_id:
             return {"status": "error", "msg": "Сессия истекла. Обновите страницу."}
         async with app.state.db.acquire() as conn:
-            plan = await users_store.get_plan(conn, plan_id)
+            plan = await users_store.selectable_plan(conn, plan_id, user_id)
         if not plan or not plan.get("is_active"):
             return {"status": "error", "msg": "Тариф недоступен."}
         grid = bypass.effective_tier_prices(
@@ -12762,7 +12764,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                 // показывал остаток, т.к. блок был привязан к isMonthly/isBypass —
                 // у бонус-устройства is_bypass может быть не выставлен, поэтому
                 // учитываем и is_bonus.
-                if (isBypass || device.is_bonus) {{
+                if (isBypass || device.is_bonus || device.billing_period === 'term') {{
                     loadQuota(device.id);
                 }} else {{
                     document.getElementById('quota-wrap').classList.add('hidden');
@@ -13670,7 +13672,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
             // Квота обход-устройств для строк на карточках: один запрос на всё,
             // потом перерисовка (fail-soft — без строки, если не удалось).
             async function loadQuotaMap() {{
-                if (!devices.some(d => d.is_bypass || d.is_bonus || d.billing_period === 'month')) return;
+                if (!devices.some(d => d.is_bypass || d.is_bonus || ['month','term'].includes(d.billing_period))) return;
                 try {{
                     const r = await fetch('/api/devices/quota', {{
                         method: 'POST',

@@ -365,7 +365,7 @@ async function loadUserAllowedPlans(uid){
       <button onclick="uapRevoke(${uid},${g.plan_id})" class="text-red-400 hover:text-red-300 text-xs"><i class="fa-solid fa-xmark"></i> Отозвать</button>
     </div>`).join('') || '<div class="text-gray-500 text-xs">Нет выданных приватных тарифов.</div>';
   const opts = ungranted.length
-    ? ungranted.map(p=>`<option value="${p.id}">${esc(p.name)} — ${p.price_per_day}₽/день</option>`).join('')
+    ? ungranted.map(p=>`<option value="${p.id}">${esc(p.name)} — ${p.duration_days ? p.duration_days+' дн.' : p.price_per_day+'₽/день'}</option>`).join('')
     : '';
   const grantBar = ungranted.length ? `
     <div class="flex gap-2 mt-2">
@@ -409,14 +409,13 @@ function pcSetMode(m){
 }
 async function loadPromoGiftPlans(){
   const sel=document.getElementById('pc-grant-plan');
-  if(!sel || sel.dataset.loaded) return;
+  if(!sel) return;
   try{
     const j=await(await fetch('/admin/api/plans')).json();
     const plans=j.items||[];
-    sel.innerHTML=plans.map(p=>`<option value="${p.id}">${esc(p.name)} (#${p.id})${p.bonus_role?' 🎁':''}</option>`).join('');
+    sel.innerHTML=plans.map(p=>`<option value="${p.id}">${esc(p.name)} (#${p.id})${p.is_private?' · Приватный':''}${p.bonus_role?' 🎁':''}</option>`).join('');
     const promoPlan=plans.find(p=>p.bonus_role==='promo');
     if(promoPlan) sel.value=String(promoPlan.id);
-    sel.dataset.loaded='1';
   }catch(e){ sel.innerHTML='<option value="">— ошибка загрузки —</option>'; }
 }
 async function loadPromoCodes(){
@@ -2561,208 +2560,6 @@ function openImpersonateModal(j, uid){
 }
 
 /* ---- ДОМЕНЫ (пул) ---- */
-// ─── ТАРИФЫ ───
-let plansItems=[];
-// Цена тарифа для списка: подневный → «X.XX₽/день»; месячный (обход) → «от N₽/мес»
-// (минимальный тир из сетки; пусто → «цена не задана»).
-function _planPriceLabel(p){
-  if(p.billing_period==='month'){
-    const vals=Object.values(p.price_tiers||{}).map(Number).filter(v=>!isNaN(v));
-    const m=vals.length?Math.min.apply(null,vals):null;
-    return (m!=null)
-      ? `от ${m.toFixed(0)}<span class="text-base text-gray-400">₽/мес</span>`
-      : `<span class="text-base text-amber-400">цена не задана</span>`;
-  }
-  return `${p.price_per_day.toFixed(2)}<span class="text-base text-gray-400">₽/день</span>`;
-}
-async function loadPlans(){
-  const j=await(await fetch('/admin/api/plans')).json();
-  plansItems=j.items||[];
-  const box=document.getElementById('plans-list');
-  if(!plansItems.length){box.innerHTML='<div class="text-gray-500 text-center py-8">Тарифов нет — добавьте первый</div>';return;}
-  box.innerHTML=plansItems.map(p=>`
-    <div class="bg-gray-800 rounded-2xl p-4 border border-gray-700 ${p.is_active?'':'opacity-60'}">
-      <div class="flex items-center justify-between gap-3 flex-wrap">
-        <div class="min-w-0">
-          <div class="font-bold text-base flex items-center gap-2 flex-wrap"><span class="text-xs text-gray-500 font-mono" title="ID тарифа">#${p.id}</span><span>${esc(p.name)}</span>
-            <span class="text-xs px-2 py-0.5 rounded-full ${p.is_active?'bg-green-500/20 text-green-400':'bg-gray-700 text-gray-400'}">${p.is_active?'активен':'отключён'}</span>
-            ${p.is_private ? '<span class="text-xs px-2 py-0.5 rounded-full bg-yellow-500/20 text-yellow-400" title="Приватный: виден только юзерам с явным grant"><i class="fa-solid fa-lock mr-1"></i>приватный</span>' : ''}
-            ${p.billing_period==='month' ? '<span class="text-xs px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400" title="Помесячный (обход) тариф — цена по сетке за число пользователей"><i class="fa-solid fa-flag mr-1"></i>помесячно</span>' : ''}
-            ${p.bonus_role ? '<span class="text-xs px-2 py-0.5 rounded-full bg-fuchsia-500/20 text-fuchsia-300" title="Бонусный тариф">🎁 '+(p.bonus_role==='welcome'?'приветственный':'промо')+(p.bonus_days?' · '+p.bonus_days+'д':'')+'</span>' : ''}
-          </div>
-          <div class="text-2xl font-bold text-green-400 mt-1">${_planPriceLabel(p)}</div>
-          ${p.description?`<div class="text-xs text-gray-400 mt-1">${esc(p.description)}</div>`:''}
-        </div>
-        <div class="flex flex-col gap-1">
-          <button onclick="openPlanModal(${p.id})" class="bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 px-3 py-1.5 rounded-lg text-xs"><i class="fa-solid fa-pen-to-square mr-1"></i> Изменить</button>
-          <button onclick="togglePlan(${p.id})" class="bg-gray-700 hover:bg-gray-600 px-3 py-1.5 rounded-lg text-xs"><i class="fa-solid fa-power-off mr-1"></i> ${p.is_active?'Откл.':'Вкл.'}</button>
-          <button onclick="deletePlan(${p.id})" class="bg-red-600/20 text-red-400 hover:bg-red-600/30 px-3 py-1.5 rounded-lg text-xs"><i class="fa-solid fa-trash-can mr-1"></i> Удалить</button>
-        </div>
-      </div>
-    </div>`).join('');
-}
-// ── Сетка цен помесячно {N: ₽/мес} — редактор строк в карточке тарифа ──
-function _priceTierRowHtml(n,price,gb,inUse){
-  // inUse=true → тир используют действующие подписки: номер тира readonly и БЕЗ
-  // кнопки удаления (вместо неё замок с подсказкой). Серверная защита — в
-  // api_plans_save (tiers_missing_for_devices); это UI-подсказка/предотвращение.
-  const nLock = inUse ? ' readonly title="Используют действующие подписки — номер тира менять нельзя" style="max-width:80px;opacity:.7;cursor:not-allowed"' : ' style="max-width:80px"';
-  const act = inUse
-    ? `<span class="text-amber-400 px-1" title="Тир используют действующие подписки — удалить нельзя. Сначала переведите эти подписки."><i class="fa-solid fa-lock"></i></span>`
-    : `<button type="button" onclick="this.closest('.price-tier-row').remove()" class="text-red-400 hover:text-red-300 px-1"><i class="fa-solid fa-xmark"></i></button>`;
-  return `<div class="flex items-center gap-2 price-tier-row" data-inuse="${inUse?1:0}">
-    <input type="number" min="1" step="1" value="${n}" class="inp pt-n"${nLock} placeholder="польз.">
-    <span class="text-gray-500 text-xs">→</span>
-    <input type="number" min="0" step="1" value="${price}" class="inp pt-price" style="max-width:100px" placeholder="₽/мес">
-    <input type="number" min="0" step="0.5" value="${(gb==null||gb==='')?'':gb}" class="inp pt-gb" style="max-width:110px" placeholder="ГБ (опц.)">
-    ${act}
-  </div>`;
-}
-function renderPriceTiers(tiers,quotaTiers,usedTiers){
-  const box=document.getElementById('plan-price-tiers');
-  if(!box)return;
-  box.innerHTML='';
-  const q=(quotaTiers&&typeof quotaTiers==='object')?quotaTiers:{};
-  const used=new Set((usedTiers||[]).map(Number));
-  const entries=(tiers&&typeof tiers==='object')?Object.entries(tiers):[];
-  entries.sort((a,b)=>parseInt(a[0])-parseInt(b[0]));
-  for(const [n,price] of entries) box.insertAdjacentHTML('beforeend',_priceTierRowHtml(n,price,q[n],used.has(Number(n))));
-}
-function addPriceTierRow(){
-  const box=document.getElementById('plan-price-tiers');
-  if(box) box.insertAdjacentHTML('beforeend',_priceTierRowHtml('','','',false));
-}
-function collectPriceTiers(){
-  const out={};
-  document.querySelectorAll('#plan-price-tiers .price-tier-row').forEach(row=>{
-    const n=parseInt(row.querySelector('.pt-n').value);
-    const price=parseFloat(row.querySelector('.pt-price').value);
-    if(Number.isInteger(n)&&n>=1&&!isNaN(price)&&price>=0) out[String(n)]=price;
-  });
-  return out;
-}
-function collectQuotaTiers(){
-  // Пер-тир override квоты трафика (ГБ). Пусто/0 = использовать общую квоту тарифа.
-  const out={};
-  document.querySelectorAll('#plan-price-tiers .price-tier-row').forEach(row=>{
-    const n=parseInt(row.querySelector('.pt-n').value);
-    const gbEl=row.querySelector('.pt-gb');
-    const gb=gbEl?parseFloat(gbEl.value):NaN;
-    if(Number.isInteger(n)&&n>=1&&Number.isFinite(gb)&&gb>0) out[String(n)]=gb;
-  });
-  return out;
-}
-async function openPlanModal(id){
-  const p=id?plansItems.find(x=>x.id===id):null;
-  document.getElementById('plan-modal-title').innerText=p?'Изменить тариф':'Новый тариф';
-  document.getElementById('plan-id').value=p?p.id:'';
-  document.getElementById('plan-name').value=p?p.name:'';
-  document.getElementById('plan-price').value=p?p.price_per_day.toFixed(2):'';
-  document.getElementById('plan-desc').value=p?(p.description||''):'';
-  document.getElementById('plan-announce').value=p?(p.announce||''):'';
-  document.getElementById('plan-sort').value=p?p.sort_order:0;
-  document.getElementById('plan-active').checked=p?p.is_active:true;
-  document.getElementById('plan-private').checked=p?!!p.is_private:false;
-  document.getElementById('plan-sub-format').value=p?(p.sub_format||'plain'):'plain';
-  // 🎁 Бонусный тариф: роль + дни + селект приёмника (список тарифов, кроме самого себя).
-  document.getElementById('plan-bonus-role').value=p?(p.bonus_role||''):'';
-  document.getElementById('plan-bonus-days').value=(p&&p.bonus_days!=null)?p.bonus_days:'';
-  const cvtSel=document.getElementById('plan-bonus-convert');
-  // Приёмник — любой тариф. Подневный: после бонуса — подневной биллинг. Месячный: после
-  // бонуса sihabypass спишет за месяц (или пауза, если нет денег / снят автопродление).
-  cvtSel.innerHTML='<option value="">— не переходит —</option>'+plansItems.filter(x=>!p||x.id!==p.id).map(x=>`<option value="${x.id}">${esc(x.name)} (#${x.id})${x.billing_period==='month'?' · мес':''}</option>`).join('');
-  cvtSel.value=(p&&p.bonus_convert_to_plan_id!=null)?String(p.bonus_convert_to_plan_id):'';
-  // Phase 5: БС/обход-поля.
-  document.getElementById('plan-billing-period').value=p?(p.billing_period||'day'):'day';
-  document.getElementById('plan-quota-gb').value=(p&&p.data_quota_gb!=null)?p.data_quota_gb:'';
-  document.getElementById('plan-device-slots').value=(p&&p.device_slots!=null)?p.device_slots:'';
-  document.getElementById('plan-is-bypass').checked=p?!!p.is_bypass:false;
-  document.getElementById('plan-cdn-standalone').checked=p?!!p.cdn_standalone:false;
-  document.getElementById('plan-built-in-reserve').checked=p?!!p.built_in_reserve:false;
-  document.getElementById('plan-cdn-testing').checked=p?!!p.cdn_testing:false;
-  // Smart Routing: подгружаем список серверов/пулов и текущие bindings (+used_tiers).
-  const [srvList, poolList] = await Promise.all([
-    fetch('/admin/api/servers').then(r=>r.json()),
-    fetch('/admin/api/pools').then(r=>r.json()),
-  ]);
-  const bindings = p ? await (await fetch('/admin/api/plan/'+p.id+'/bindings')).json() : {server_ids:[], pool_ids:[], used_tiers:[]};
-  // Сетку цен рисуем ПОСЛЕ bindings — чтобы залочить используемые тиры (used_tiers).
-  renderPriceTiers(p?p.price_tiers:null, p?p.quota_tiers:null, bindings.used_tiers||[]);
-  const selSrv = new Set(bindings.server_ids || []);
-  const selPool = new Set(bindings.pool_ids || []);
-  const sBox = document.getElementById('plan-servers-cbx');
-  const pBox = document.getElementById('plan-pools-cbx');
-  // Fix: /admin/api/servers отдаёт {status, servers:[...]}; /admin/api/pools
-  // отдаёт {status, items:[...]}. Раньше делали srvList.items || srvList,
-  // и когда items не было, .filter крутили на весь объект — TypeError.
-  // Теперь строго проверяем Array.isArray с фолбэком в оба поля + [].
-  const _arr = (v) => Array.isArray(v) ? v : [];
-  const srvsRaw = _arr(srvList?.servers).length ? _arr(srvList?.servers) : _arr(srvList?.items);
-  const srvs = _arr(srvsRaw).filter(s => s && s.is_active);
-  if(!srvs.length) sBox.innerHTML='<span class="text-gray-500 text-xs">Нет активных серверов</span>';
-  else sBox.innerHTML = srvs.map(s=>`
-    <label class="flex items-center gap-2 hover:bg-gray-800/60 rounded px-1 py-0.5 cursor-pointer">
-      <input type="checkbox" data-srv="${s.id}" ${selSrv.has(s.id)?'checked':''} class="rounded">
-      <span class="text-gray-200">${esc(s.name)}</span>
-      <span class="text-[10px] text-gray-500 ml-auto">${esc(s.host||'')}</span>
-    </label>`).join('');
-  const pls = _arr(poolList?.items);
-  if(!pls.length) pBox.innerHTML='<span class="text-gray-500 text-xs">Пулов ещё нет. Создай на вкладке «Пулы серверов».</span>';
-  else pBox.innerHTML = pls.map(p2=>`
-    <label class="flex items-center gap-2 hover:bg-gray-800/60 rounded px-1 py-0.5 cursor-pointer">
-      <input type="checkbox" data-pool="${p2.id}" ${selPool.has(p2.id)?'checked':''} class="rounded">
-      <span class="text-gray-200">${esc(p2.name)}</span>
-      <span class="text-[10px] text-gray-500 ml-auto">${p2.server_count} серверов</span>
-    </label>`).join('');
-  showModal('plan-modal');
-}
-async function savePlan(){
-  const srvIds = Array.from(document.querySelectorAll('#plan-servers-cbx input[data-srv]:checked')).map(el=>parseInt(el.getAttribute('data-srv'),10));
-  const poolIds = Array.from(document.querySelectorAll('#plan-pools-cbx input[data-pool]:checked')).map(el=>parseInt(el.getAttribute('data-pool'),10));
-  const billingPeriod=document.getElementById('plan-billing-period').value;
-  const bonusRole=document.getElementById('plan-bonus-role').value||'';
-  const priceTiers=collectPriceTiers();
-  // Месячный (обход) тариф ИЛИ бонусный (во время бонуса — бесплатно): «Цена в день»
-  // не обязательна → пустое поле = 0.
-  let priceDay=parseFloat(document.getElementById('plan-price').value);
-  if((billingPeriod==='month'||bonusRole)&&isNaN(priceDay)) priceDay=0;
-  const body={
-    id:document.getElementById('plan-id').value||null,
-    name:document.getElementById('plan-name').value.trim(),
-    price_per_day:priceDay,
-    description:document.getElementById('plan-desc').value.trim(),
-    announce:document.getElementById('plan-announce').value.trim(),
-    sort_order:parseInt(document.getElementById('plan-sort').value)||0,
-    is_active:document.getElementById('plan-active').checked,
-    is_private:document.getElementById('plan-private').checked,
-    sub_format:document.getElementById('plan-sub-format').value,
-    billing_period:billingPeriod,
-    is_bypass:document.getElementById('plan-is-bypass').checked,
-    cdn_standalone:document.getElementById('plan-cdn-standalone').checked,
-    built_in_reserve:document.getElementById('plan-built-in-reserve').checked,
-    cdn_testing:document.getElementById('plan-cdn-testing').checked,
-    data_quota_gb:parseFloat(document.getElementById('plan-quota-gb').value)||0,
-    device_slots:parseInt(document.getElementById('plan-device-slots').value)||0,
-    price_tiers:priceTiers,
-    quota_tiers:collectQuotaTiers(),
-    bonus_role:bonusRole,
-    bonus_days:parseInt(document.getElementById('plan-bonus-days').value)||0,
-    bonus_convert_to_plan_id:parseInt(document.getElementById('plan-bonus-convert').value)||0,
-    server_ids:srvIds,
-    pool_ids:poolIds,
-  };
-  if(!body.name){alert('Укажите название');return;}
-  if(isNaN(body.price_per_day)){alert('Укажите цену за день (или переключите период на «Помесячно»)');return;}
-  if(billingPeriod==='month'&&Object.keys(priceTiers).length===0){alert('Укажите сетку цен за месяц (хотя бы один тир)');return;}
-  const j=await(await fetch('/admin/api/plans/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
-  if(j.status==='ok'){closeModal();loadPlans();}else alert(j.msg||'Ошибка');}
-async function deletePlan(id){if(!await uiConfirm('Удалить тариф?'))return;
-  const j=await(await fetch('/admin/api/plans/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})})).json();
-  if(j.status==='ok')loadPlans();else alert(j.msg||'Ошибка');}
-async function togglePlan(id){
-  const j=await(await fetch('/admin/api/plans/toggle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})})).json();
-  if(j.status==='ok')loadPlans();else alert(j.msg||'Ошибка');}
-
 // ─── ПЛАТЕЖИ ───
 async function loadChargebackReviews(){
   const box = document.getElementById('chargeback-reviews-list');

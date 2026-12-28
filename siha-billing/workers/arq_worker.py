@@ -251,6 +251,9 @@ async def collect_traffic(ctx) -> dict:
         except Exception as e:
             log.exception("collect_traffic %s: %s", srv.get("name"), e)
 
+    from stores import term_quota
+    await term_quota.reconcile(pool)
+
     # REFRESH MV user_traffic_total перенесён в workers/cleanup.py (04:05 МСК,
     # раз в сутки). На 50k юзеров без retention это full-scan миллиардов
     # строк за полсекунды каждые 30 мин → минуты блокировки. Админской

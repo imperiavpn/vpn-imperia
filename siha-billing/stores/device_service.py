@@ -293,19 +293,19 @@ async def _set_bonus_expiry_reactivate(conn, device_id: str, new_exp) -> tuple[i
     Общий хвост для extend_device_free_days (относит.) и extend_device_to (абсолют.).
     Возврат (user_id, device_short) — для лога действия в истории у вызывающего."""
     row = await conn.fetchrow(
-        "SELECT user_id, device_short, COALESCE(is_paused, FALSE) AS is_paused "
+        "SELECT user_id, device_short, term_blocked, COALESCE(is_paused, FALSE) AS is_paused "
         "FROM devices WHERE id = $1", device_id)
     if not row:
         raise DeviceError("Устройство не найдено")
     user_id = int(row["user_id"])
     await conn.execute(
-        "UPDATE devices SET expires_at = $1, is_paused = FALSE, paused_at = NULL "
+        "UPDATE devices SET expires_at = $1, is_paused = term_blocked, paused_at = NULL "
         "WHERE id = $2", new_exp, device_id)
     await conn.execute(
         "UPDATE users SET subscription_stopped = FALSE, subscription_stopped_at = NULL "
         "WHERE user_id = $1 AND COALESCE(subscription_stopped, FALSE) = TRUE", user_id)
     await users_store.recalc_expires_at(conn, user_id)
-    if row["is_paused"]:
+    if row["is_paused"] and not row["term_blocked"]:
         try:
             user_short = await conn.fetchval(
                 "SELECT user_short FROM users WHERE user_id = $1", user_id)
@@ -533,7 +533,11 @@ async def add_device(conn, user_id: int, name: str, os: str,
             raise DeviceError("Пользователь не найден")
 
         if plan_id is not None:
-            plan = await users_store.get_plan(conn, plan_id)
+            # Подарок разрешён без выдачи постоянного доступа к приватному каталогу.
+            if is_bonus and (free_days > 0 or bonus_until is not None):
+                plan = await users_store.get_plan(conn, plan_id)
+            else:
+                plan = await users_store.selectable_plan(conn, plan_id, user_id)
             if not plan or not plan["is_active"]:
                 raise DeviceError("Выбранный тариф недоступен")
         else:
@@ -551,6 +555,11 @@ async def add_device(conn, user_id: int, name: str, os: str,
         prorate_now = datetime.now()
         prorate_hours = 0
         monthly_user_count = max(1, int(user_count or 1))
+        if plan.get("billing_period") == "term":
+            counts = sorted(int(k) for k in plan["price_tiers"])
+            monthly_user_count = int(user_count) if user_count is not None else counts[0]
+            if monthly_user_count not in counts:
+                raise DeviceError("Вариант тарифа недоступен")
         if is_monthly:
             grid = bypass.effective_tier_prices(
                 plan.get("price_tiers"), bypass_settings.tier_prices())
@@ -664,6 +673,8 @@ async def add_device(conn, user_id: int, name: str, os: str,
             name, os, links_text,
             list(servers_filter), activated_val,
         )
+        if plan.get("billing_period") == "term":
+            await conn.execute("UPDATE devices SET user_count=$1 WHERE id=$2", monthly_user_count, device_id)
         # 8.3.3: synced := assigned = target_ids на INSERT — клиент физически
         # получит подписку при первом же /sub (и мы только что вызвали
         # add_client_to_all_servers → он реально на них), значит фактическое
@@ -1009,7 +1020,7 @@ async def resume_device_on_sub(conn, device_id: str) -> dict:
     from stores import billing as _billing
     async with conn.transaction():
         dev = await conn.fetchrow(
-            """SELECT d.id, d.user_id, d.activated_at, d.expires_at,
+            """SELECT d.id, d.user_id, d.activated_at, d.expires_at, d.term_blocked,
                       COALESCE(d.is_bonus, FALSE) AS is_bonus,
                       COALESCE(d.is_paused, FALSE) AS is_paused,
                       COALESCE(d.auto_renew, TRUE) AS auto_renew,
@@ -1022,6 +1033,8 @@ async def resume_device_on_sub(conn, device_id: str) -> dict:
         )
         if dev is None:
             return {"ok": False, "reason": "not_found"}
+        if dev["term_blocked"]:
+            return {"ok": False, "reason": "traffic_quota"}
         if dev["activated_at"] is None:
             return {"ok": False, "reason": "pending"}   # не наш путь → activate_device
         # БОНУС/пробные ведёт только sihabonus (конверсия/отключение) — НЕ /sub-резюм.
@@ -1498,7 +1511,9 @@ async def change_device_plan(conn, user_id: int, device_id: str, new_plan_id: in
     if not device or device["user_id"] != user_id:
         raise DeviceError("Устройство не найдено")
 
-    new_plan = await users_store.get_plan(conn, new_plan_id)
+    if device.get("term_blocked"):
+        raise DeviceError("Лимит трафика исчерпан")
+    new_plan = await users_store.selectable_plan(conn, new_plan_id, user_id)
     if not new_plan or not new_plan["is_active"]:
         raise DeviceError("Тариф недоступен")
     if new_plan["id"] == device["plan_id"]:
@@ -1996,6 +2011,8 @@ async def set_auto_renew(conn, user_id: int, device_id: str,
     device = await users_store.get_device_with_plan(conn, device_id)
     if not device or device["user_id"] != user_id:
         raise DeviceError("Устройство не найдено")
+    if enabled and device.get("term_blocked"):
+        raise DeviceError("Лимит трафика исчерпан")
     result = {"auto_renew": bool(enabled), "reactivated": False, "charged": 0.0}
 
     if not enabled:
@@ -2044,6 +2061,8 @@ async def resume_device(conn, user_id: int, device_id: str) -> dict:
         raise DeviceError("Устройство не найдено")
     if not bool(device.get("is_paused")):
         raise DeviceError("Устройство уже активно")
+    if device.get("term_blocked"):
+        raise DeviceError("Лимит трафика исчерпан")
     # Месячные (обход/СВОБОДА) возобновляем как месячное продление (цена по сетке
     # + expires_at + сброс квоты), НЕ подневной pro-rata.
     if str(device.get("billing_period") or "day") == "month":
@@ -3087,7 +3106,9 @@ async def add_bonus_quota_from_plan(conn, user_id: int, device_id: str,
     # Донор (grant) и текущий тариф устройства (dev) + тир устройства — один запрос.
     row = await conn.fetchrow(
         """SELECT COALESCE(gp.is_bypass, FALSE) AS grant_bypass,
-                  gp.data_quota_gb, gp.quota_tiers,
+                  gp.data_quota_gb, gp.quota_tiers, gp.billing_period AS donor_period,
+                  dp.billing_period AS target_period, dp.data_quota_gb AS target_base,
+                  dp.quota_tiers AS target_tiers,
                   COALESCE(dp.is_bypass, FALSE) AS dev_bypass,
                   COALESCE(d.user_count, 1) AS user_count
              FROM devices d
@@ -3096,6 +3117,16 @@ async def add_bonus_quota_from_plan(conn, user_id: int, device_id: str,
             WHERE d.id = $2 AND d.user_id = $3""",
         int(grant_plan_id), device_id, int(user_id),
     )
+    if row and row["donor_period"] == row["target_period"] == "term":
+        target = bypass.tier_quota_gb(row["user_count"], users_store._parse_price_tiers(row["target_tiers"]),
+                                      row["target_base"])
+        add = bypass.tier_quota_gb(row["user_count"], users_store._parse_price_tiers(row["quota_tiers"]),
+                                   row["data_quota_gb"])
+        if not target or not add:
+            return 0.0
+        await conn.execute("UPDATE devices SET data_quota_gb_bonus=data_quota_gb_bonus+$1 WHERE id=$2",
+                           float(add), device_id)
+        return float(add)
     if not row or not row["grant_bypass"] or not row["dev_bypass"]:
         return 0.0  # донор/устройство не обход-тариф — суммировать нечего
     add = bypass.tier_quota_gb(
@@ -3205,12 +3236,16 @@ async def bypass_quota_usage(conn, user_id: int, device_id: str) -> dict | None:
                   COALESCE(d.is_bonus, FALSE) AS is_bonus,
                   COALESCE(d.user_count, 1) AS user_count,
                   COALESCE(d.data_quota_gb_bonus, 0) AS bonus,
-                  p.data_quota_gb, p.quota_tiers, u.user_short, d.device_short
+                  p.data_quota_gb, p.quota_tiers, u.user_short, d.device_short,
+                  p.billing_period, d.term_used_bytes
              FROM devices d JOIN plans p ON p.id = d.plan_id
              JOIN users u ON u.user_id = d.user_id
             WHERE d.id = $1 AND d.user_id = $2""",
         device_id, user_id,
     )
+    if row and row["billing_period"] == "term":
+        from stores import term_quota
+        return term_quota.progress(row)
     # Бонус-устройство пробного обход-тарифа (is_bonus) тоже имеет квоту на
     # origin — показываем шкалу и для него, не только для «чистых» is_bypass.
     if not row or not (row["is_bypass"] or row["is_bonus"]):
@@ -3238,14 +3273,21 @@ async def bypass_quota_usage_map(conn, user_id: int) -> dict[str, dict]:
     rows = await conn.fetch(
         """SELECT d.id AS device_id, COALESCE(d.user_count, 1) AS user_count,
                   COALESCE(d.data_quota_gb_bonus, 0) AS bonus,
-                  p.data_quota_gb, p.quota_tiers, u.user_short, d.device_short
+                  p.data_quota_gb, p.quota_tiers, u.user_short, d.device_short,
+                  p.billing_period, d.term_used_bytes
              FROM devices d JOIN plans p ON p.id = d.plan_id
              JOIN users u ON u.user_id = d.user_id
             WHERE d.user_id = $1
-              AND (COALESCE(p.is_bypass, FALSE) OR COALESCE(d.is_bonus, FALSE))""",
+              AND (p.billing_period='term' OR COALESCE(p.is_bypass, FALSE) OR COALESCE(d.is_bonus, FALSE))""",
         user_id,
     )
     if not rows:
         return {}
-    used_map = await _origin_used_map_cached()
-    return {r["device_id"]: _quota_from_row(r, used_map) for r in rows}
+    from stores import term_quota
+    legacy = [r for r in rows if r["billing_period"] != "term"]
+    used_map = await _origin_used_map_cached() if legacy else {}
+    result = {r["device_id"]: _quota_from_row(r, used_map) for r in legacy}
+    for row in rows:
+        if row["billing_period"] == "term" and (q := term_quota.progress(row)):
+            result[row["device_id"]] = q
+    return result

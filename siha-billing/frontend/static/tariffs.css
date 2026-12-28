@@ -1,0 +1,105 @@
+/* Локальные стили раздела «Клиенты → Тарифы». */
+#tariffs {
+  --tf-line:#334258;
+  --tf-soft:#adbed1;
+  --tf-mint:#79e6c6;
+  color:#eef5fc;
+  font:14px/1.45 system-ui,sans-serif;
+  overflow-wrap:anywhere;
+  min-width:0;
+}
+#tariffs * {box-sizing:border-box}
+#tariffs :is(button,input,textarea) {font-family:inherit}
+#tariffs [hidden],#tariffs :is([role=alert],#tf-notice):empty {display:none}
+#tariffs h2,#tariffs h3,#tariffs p,#tariffs fieldset {margin:0}
+#tariffs h2 {font-size:24px;letter-spacing:-.03em;font-weight:720}
+#tariffs #tf-count {font-size:14px;font-weight:600;background:#27384b;padding:3px 9px;border-radius:20px;vertical-align:middle;color:#b8cde0}
+#tariffs h3 {font-size:17px;font-weight:670;letter-spacing:-.01em}
+#tariffs p,#tariffs small {color:var(--tf-soft)}
+#tariffs p {font-size:13px}
+#tariffs .tf-bar,#tariffs .tf-intro,#tariffs .tf-title,#tariffs .tf-actions,#tariffs .tf-facts {display:flex;align-items:center;gap:12px}
+#tariffs .tf-bar {justify-content:space-between;flex-wrap:wrap}
+#tariffs .tf-title,#tariffs .tf-intro {min-width:0;flex:1 1 200px}
+#tariffs .tf-intro svg {color:var(--tf-mint);flex:none}
+#tariffs .tf-intro p {margin-top:3px}
+#tariffs .tf-actions {gap:8px;justify-content:flex-end;flex-wrap:wrap}
+#tariffs button {
+  min-height:38px;display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  font-size:13px;font-weight:600;line-height:1.25;color:#e0eaf4;cursor:pointer;
+  background:#28394d;border:1px solid transparent;border-radius:10px;padding:8px 13px;
+}
+#tariffs button:hover {filter:brightness(1.16)}
+#tariffs button:disabled {opacity:.45;cursor:not-allowed}
+#tariffs .tf-primary {background:var(--tf-mint);color:#082c28}
+#tariffs .tf-primary span {font-size:18px}
+#tariffs .tf-danger {background:#402634;color:#ffb1b8}
+#tariffs .tf-close {font:22px/1 system-ui;width:38px;padding:0}
+#tariffs [role=switch] {padding-inline:6px;background:transparent;color:var(--tf-soft)}
+#tariffs [role=switch]::before {content:"";width:32px;height:18px;border-radius:18px;background:radial-gradient(circle at 9px,#fff 5px,transparent 6px),#52657c}
+#tariffs [role=switch][aria-checked=true] {color:var(--tf-mint)}
+#tariffs [role=switch][aria-checked=true]::before {background:radial-gradient(circle at 23px,#fff 5px,transparent 6px),#129171}
+#tariffs :focus-visible {outline:2px solid var(--tf-mint);outline-offset:3px}
+#tariffs article,#tariffs .tf-empty,#tariffs dialog {
+  background:#192536;color:inherit;border:1px solid var(--tf-line);border-radius:17px;padding:20px;
+}
+#tariffs #tf-trial {background:#142c34;border-color:#255058;margin:17px 0}
+#tariffs #tf-trial-form {border-top:1px solid #2e4952;padding-top:16px;margin-top:16px}
+#tariffs #tf-trial-form .tf-actions {margin-top:15px}
+#tariffs #plans-list {display:grid;gap:14px}
+#tariffs .tf-card {min-width:0}
+#tariffs .tf-title {flex-wrap:wrap;gap:8px}
+#tariffs .tf-private {color:#d7c6ff;background:#382d55;border:1px solid #554373;border-radius:20px;padding:2px 9px;font-size:12px;font-weight:600}
+#tariffs .tf-empty {background:transparent;text-align:center;padding:44px 25px;border-style:dashed}
+#tariffs .tf-empty p {margin-top:6px}
+#tariffs .tf-facts {gap:8px 16px;flex-wrap:wrap;color:var(--tf-soft);margin-top:12px;font-size:13px}
+#tariffs .tf-facts strong {color:var(--tf-mint)}
+#tariffs .tf-desc {white-space:pre-wrap;margin:8px 0 0}
+#tariffs .tf-prices {display:flex;gap:8px;flex-wrap:wrap;margin:15px 0}
+#tariffs .tf-prices div {display:grid;gap:2px;min-width:132px;background:#0f1a2a;border:1px solid #263749;padding:10px 15px;border-radius:10px}
+#tariffs .tf-prices span {font-size:12px;color:var(--tf-soft)}
+#tariffs .tf-prices strong {font-size:17px;font-variant-numeric:tabular-nums}
+#tariffs dialog {padding:0;width:min(640px,94vw);max-height:92dvh;margin:auto;box-shadow:0 24px 80px #020510a6}
+#tariffs dialog::backdrop {background:#020811b8;backdrop-filter:blur(4px)}
+#tariffs #tf-confirm {width:min(420px,94vw);padding:22px}
+#tariffs #tf-confirm-text {margin:10px 0 20px}
+#tariffs #tf-form {display:flex;flex-direction:column;max-height:90dvh}
+#tariffs #tf-form header,#tariffs #tf-form footer {padding:14px 22px}
+#tariffs #tf-form header {border-bottom:1px solid var(--tf-line)}
+#tariffs #tf-form footer {border-top:1px solid var(--tf-line)}
+#tariffs .tf-fields {overflow:auto;padding:17px 22px;overscroll-behavior:contain}
+#tariffs .tf-fields>.tf-bar {align-items:end;gap:10px 18px;margin-bottom:12px}
+#tariffs label {display:block;min-width:0;color:#c5d5e6;font-size:13px}
+#tariffs .tf-name {flex:1 1 210px}
+#tariffs .tf-active,#tariffs .tf-pool-list label {display:flex;align-items:center;gap:8px;min-height:40px;cursor:pointer}
+#tariffs .tf-pool-list label {background:#101d2e;border-radius:9px;padding:6px 12px}
+#tariffs input[type=checkbox] {width:17px;height:17px;accent-color:var(--tf-mint);flex:none}
+#tariffs input:not([type=checkbox]),#tariffs textarea {
+  display:block;width:100%;margin-top:5px;border:1px solid #40526b;border-radius:9px;
+  background:#0c1624;color:#fff;padding:9px 11px;font-size:14px;line-height:1.4
+}
+#tariffs textarea {resize:vertical;min-height:56px}
+#tariffs .tf-grid,#tariffs .tf-tier {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+#tariffs .tf-fields .tf-grid {margin-top:12px;grid-template-columns:repeat(2,minmax(0,1fr))}
+#tariffs fieldset {min-width:0;margin-top:16px;padding:0;border:none}
+#tariffs legend {padding:0;margin-bottom:5px;font-weight:650;font-size:15px}
+#tariffs .tf-tier {grid-template-columns:1fr 1.2fr 1fr auto;align-items:end;margin-top:10px}
+#tariffs #tf-add-tier {margin-top:10px;color:var(--tf-mint);background:#193840}
+#tariffs .tf-pool-list {display:flex;gap:8px;flex-wrap:wrap;max-height:170px;overflow:auto;padding:3px}
+#tariffs .tf-hint {color:#ebc892;flex-basis:100%}
+#tariffs #tf-notice {display:flex;align-items:center;gap:12px;margin:12px 0;color:var(--tf-mint)}
+#tariffs [role=alert],#tariffs #tf-notice.tf-error {color:#ffb6b0;background:#412431;padding:11px 14px;border-radius:10px;margin-top:12px}
+@media(max-width:600px){
+  #tariffs article,#tariffs .tf-fields,#tariffs #tf-form header,#tariffs #tf-form footer {padding:14px}
+  #tariffs .tf-actions {justify-content:flex-start;gap:6px}
+  #tariffs button {padding:8px 10px;min-height:40px}
+  #tariffs .tf-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #tariffs #tf-trial .tf-grid label:last-child {grid-column:1/-1}
+  #tariffs .tf-tier {gap:8px;grid-template-columns:1fr 1fr auto}
+  #tariffs .tf-tier label:nth-child(3) {grid-column:1/3}
+  #tariffs .tf-tier button {grid-column:3;grid-row:1/3;align-self:center}
+  #tariffs .tf-name {flex-basis:100%}
+  #tariffs .tf-prices div {flex:1 1 120px;min-width:0}
+  #tariffs input:not([type=checkbox]),#tariffs textarea {font-size:16px}
+  #tariffs #tf-form footer {justify-content:flex-end}
+  #tariffs .tf-title,#tariffs .tf-intro {flex-basis:100%}
+}

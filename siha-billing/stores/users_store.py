@@ -885,7 +885,7 @@ async def allocate_email_user_id(conn) -> int:
 # ────────── Тарифы (эпик C) ──────────
 async def get_plans(conn, *, active_only: bool = True) -> list[dict]:
     from stores import bypass
-    where = "WHERE is_active = TRUE " if active_only else ""
+    where = "WHERE is_active AND NOT COALESCE(is_private, FALSE) " if active_only else ""
     rows = await conn.fetch(
         f"SELECT id, name, price_per_day::float8 AS price_per_day, description, "
         f"       is_active, sort_order, COALESCE(is_private, FALSE) AS is_private, "
@@ -897,7 +897,7 @@ async def get_plans(conn, *, active_only: bool = True) -> list[dict]:
         f"       COALESCE(cdn_testing, FALSE) AS cdn_testing, "
         f"       data_quota_gb, price_tiers, quota_tiers, "
         f"       bonus_role, bonus_days, bonus_convert_to_plan_id, announce, "
-        f"       device_slots "
+        f"       device_slots, duration_days, base_tickets "
         f"FROM plans {where}ORDER BY sort_order, id"
     )
     out = []
@@ -929,7 +929,7 @@ async def get_plan(conn, plan_id) -> dict | None:
         "       COALESCE(built_in_reserve, FALSE) AS built_in_reserve, "
         "       COALESCE(cdn_standalone, FALSE) AS cdn_standalone, "
         "       data_quota_gb, price_tiers, quota_tiers, "
-        "       bonus_role, bonus_days, bonus_convert_to_plan_id, device_slots "
+        "       bonus_role, bonus_days, bonus_convert_to_plan_id, device_slots, duration_days, base_tickets "
         "FROM plans WHERE id = $1",
         int(plan_id),
     )
@@ -939,6 +939,20 @@ async def get_plan(conn, plan_id) -> dict | None:
     d["price_tiers"] = _parse_price_tiers(d.get("price_tiers"))
     d["quota_tiers"] = _parse_price_tiers(d.get("quota_tiers"))
     return d
+
+
+async def selectable_plan(conn, plan_id, user_id):
+    """Ручной выбор, включая старые кнопки бота и прямой запрос по ID."""
+    plan = await get_plan(conn, plan_id)
+    if not plan or not plan["is_active"]:
+        return None
+    if plan["is_private"]:
+        if user_id is None:
+            return None
+        allowed = await get_plans_for_user(conn, user_id)
+        if not any(p["id"] == plan["id"] for p in allowed):
+            return None
+    return plan
 
 
 async def get_bonus_plan(conn, role: str) -> dict | None:
@@ -1036,7 +1050,7 @@ async def get_plans_for_user(conn, user_id: int,
             f"       COALESCE(is_private, FALSE) AS is_private, "
             f"       COALESCE(billing_period, 'day') AS billing_period, "
             f"       COALESCE(is_bypass, FALSE) AS is_bypass, "
-            f"       data_quota_gb, price_tiers, quota_tiers "
+            f"       data_quota_gb, price_tiers, quota_tiers, duration_days "
             f"FROM plans {where} ORDER BY sort_order, id",
             ids,
         )
@@ -1055,7 +1069,7 @@ async def get_plans_for_user(conn, user_id: int,
                   COALESCE(p.is_private, FALSE) AS is_private,
                   COALESCE(p.billing_period, 'day') AS billing_period,
                   COALESCE(p.is_bypass, FALSE) AS is_bypass,
-                  p.data_quota_gb, p.price_tiers, p.quota_tiers
+                  p.data_quota_gb, p.price_tiers, p.quota_tiers, p.duration_days
            FROM plans p
            WHERE p.id NOT IN (
                SELECT plan_id FROM tariff_access
@@ -1214,12 +1228,11 @@ async def get_user_traffic_period(conn, user_id: int, since, until) -> dict:
 async def get_default_plan(conn) -> dict | None:
     """Первый активный тариф по sort_order — используется когда юзер не выбрал
     тариф явно (старые клиенты, добавление через бот без выбора)."""
-    r = await conn.fetchrow(
-        "SELECT id, name, price_per_day::float8 AS price_per_day, description, "
-        "       is_active, sort_order FROM plans "
-        "WHERE is_active = TRUE ORDER BY sort_order, id LIMIT 1"
+    plan_id = await conn.fetchval(
+        "SELECT id FROM plans WHERE is_active AND NOT COALESCE(is_private, FALSE) "
+        "ORDER BY sort_order, id LIMIT 1"
     )
-    return dict(r) if r else None
+    return await selectable_plan(conn, plan_id, None) if plan_id else None
 
 
 async def calculate_daily_cost(conn, user_id: int, *,
@@ -1298,7 +1311,7 @@ async def subscription_overview(conn, user_id: int, balance: float) -> dict:
 async def get_device_with_plan(conn, device_id: str) -> dict | None:
     """Устройство + текущий тариф + plan_changed_at — для смены тарифа."""
     r = await conn.fetchrow(
-        """SELECT d.id, d.user_id, d.plan_id, d.plan_changed_at,
+        """SELECT d.id, d.user_id, d.plan_id, d.plan_changed_at, d.term_blocked,
                   d.device_short, d.short_id,
                   COALESCE(d.is_paused, FALSE) AS is_paused,
                   p.name AS plan_name, p.price_per_day::float8 AS plan_price,
@@ -1754,6 +1767,7 @@ async def maybe_resume_subscription(conn, user_id: int) -> bool:
            FROM devices d
            LEFT JOIN plans p ON p.id = d.plan_id
            WHERE d.user_id = $1
+             AND NOT d.term_blocked
              -- auto_renew=FALSE устройства НЕ авто-возобновляем пополнением
              -- (юзер выключил их сам; включает только тумблер set_auto_renew).
              AND COALESCE(d.auto_renew, TRUE) = TRUE

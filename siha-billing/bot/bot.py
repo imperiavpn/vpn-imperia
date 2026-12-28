@@ -4491,9 +4491,10 @@ async def cb_plan_desc(callback: types.CallbackQuery, state: FSMContext):
     """«Читать описание» тарифа — показываем описание всплывающим окном, не сбивая
     выбор (state и клавиатура тарифов остаются)."""
     plan_id = int(callback.data.split(":", 1)[1])
+    viewer_id = await _resolve_user_id(callback.from_user.id)
     pool = await db.get_pool()
     async with pool.acquire() as conn:
-        plan = await users_store.get_plan(conn, plan_id)
+        plan = await users_store.selectable_plan(conn, plan_id, viewer_id)
     desc = ((plan or {}).get("description") or "").strip() or "Описание не задано."
     # show_alert popup ограничен ~200 симв. — обрезаем длинное.
     if len(desc) > 195:
@@ -4521,8 +4522,11 @@ async def cb_add_plan(callback: types.CallbackQuery, state: FSMContext):
     # сразу создаём (user_count=None → 1).
     pool = await db.get_pool()
     async with pool.acquire() as conn:
-        plan = await users_store.get_plan(conn, plan_id)
-    tiers = _plan_tiers(plan) if plan else []
+        plan = await users_store.selectable_plan(conn, plan_id, user_id)
+    if not plan:
+        await callback.answer("Тариф недоступен.", show_alert=True)
+        return
+    tiers = _plan_tiers(plan)
     if plan and plan.get("billing_period") == "month" and len(tiers) > 1:
         await state.update_data(plan_id=plan_id)
         await state.set_state(AddDevice.waiting_users)
@@ -4737,9 +4741,10 @@ async def _confirm_deferred_add(callback, state, app_id):
     await state.update_data(app_id=app_id)
     plan_id = int(data["plan_id"])
     user_count = data.get("user_count")
+    viewer_id = await _resolve_user_id(callback.from_user.id)
     pool = await db.get_pool()
     async with pool.acquire() as conn:
-        plan = await users_store.get_plan(conn, plan_id)
+        plan = await users_store.selectable_plan(conn, plan_id, viewer_id)
     if not plan:
         await callback.answer("Тариф недоступен.", show_alert=True)
         return
@@ -5843,9 +5848,10 @@ async def cb_plandesc_popup(callback: types.CallbackQuery):
     except (ValueError, IndexError):
         await callback.answer()
         return
+    viewer_id = await _resolve_user_id(callback.from_user.id)
     pool = await db.get_pool()
     async with pool.acquire() as conn:
-        plan = await users_store.get_plan(conn, plan_id)
+        plan = await users_store.selectable_plan(conn, plan_id, viewer_id)
     if not plan:
         await callback.answer("Тариф не найден.", show_alert=True)
         return

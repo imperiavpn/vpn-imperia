@@ -275,12 +275,80 @@
 
   <!-- ТАРИФЫ -->
   <div id="view-plans" class="hidden">
-    <div class="flex justify-between items-center mb-3">
-      <h2 class="text-lg font-bold">Тарифы</h2>
-      <button onclick="openPlanModal()" class="text-sm bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 px-3 py-1.5 rounded-lg font-semibold"><i class="fa-solid fa-plus mr-1"></i> Добавить</button>
-    </div>
-    <p class="text-xs text-gray-500 mb-4">Цена биллинга = сумма <code>price_per_day</code> по тарифам всех устройств юзера. Юзер выбирает тариф при добавлении устройства; сменить тариф — не чаще раза в 24 ч.</p>
-    <div id="plans-list" class="space-y-3"><div class="text-gray-500 text-center py-8">Загрузка...</div></div>
+    <section id="tariffs" aria-labelledby="tariff-heading">
+      <header class="tf-bar">
+        <h2 id="tariff-heading">Тарифы <span id="tf-count"></span></h2>
+        <button id="tf-add" class="tf-primary" type="button" disabled><span aria-hidden="true">＋</span> Добавить тариф</button>
+      </header>
+      <div id="tf-notice" role="status" aria-live="polite"></div>
+      <article id="tf-trial" hidden>
+        <div class="tf-bar">
+          <div class="tf-intro">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="6" width="18" height="15" rx="3"/><path d="M7 3v6m10-6v6M3 11h18m-13 5 2 2 5-5"/></svg>
+            <div><h3>Пробный доступ</h3><p id="tf-trial-summary"></p></div>
+          </div>
+          <div class="tf-actions">
+            <button type="button" id="tf-trial-switch" role="switch" aria-label="Пробный доступ" aria-checked="false"></button>
+            <button type="button" aria-controls="tf-trial-form" aria-expanded="false" id="tf-trial-edit">Настроить</button>
+          </div>
+        </div>
+        <form id="tf-trial-form" hidden>
+          <div class="tf-grid">
+            <label>Срок, дней<input name="duration_days" type="number" min="1" max="2147483647" required></label>
+            <label>Цена, руб.<input name="price" type="text" inputmode="decimal" placeholder="0" required></label>
+            <label>Лимит устройств<input name="device_limit" type="number" min="1" max="2147483647" required></label>
+          </div>
+          <fieldset><legend>Пулы серверов</legend><div class="tf-pool-list"></div></fieldset>
+          <p role="alert"></p>
+          <div class="tf-actions"><button type="button" data-cancel>Отмена</button><button type="submit" class="tf-primary">Сохранить пробный доступ</button></div>
+        </form>
+      </article>
+      <div id="plans-list" aria-live="polite"></div>
+
+      <dialog id="tf-editor" aria-labelledby="tf-title">
+        <form id="tf-form">
+          <header class="tf-bar">
+            <h3 id="tf-title">Новый тариф</h3>
+            <button type="button" class="tf-close" data-cancel aria-label="Закрыть">×</button>
+          </header>
+          <div class="tf-fields">
+            <div class="tf-bar">
+              <label class="tf-name">Название<input name="name" maxlength="100" placeholder="Название тарифа" required autofocus></label>
+              <label class="tf-active"><input type="checkbox" name="is_active" checked> Активен</label>
+              <label class="tf-active" title="Только по промокоду или по решению администратора"><input type="checkbox" name="is_private"> Приватный</label>
+            </div>
+            <label>Описание<textarea name="description" rows="2" maxlength="10000" placeholder="Необязательно"></textarea></label>
+            <div class="tf-grid">
+              <label>Срок, дней<input name="duration_days" type="number" min="1" max="2147483647" placeholder="30" required></label>
+              <label>Трафик за срок, ГБ<input name="data_quota_gb" inputmode="decimal" placeholder="Безлимит"></label>
+              <label>Билеты розыгрыша<input name="base_tickets" type="number" min="0" max="2147483647" value="0" required></label>
+              <label>Порядок сортировки<input name="sort_order" type="number" min="-2147483648" max="2147483647" value="0" required></label>
+            </div>
+            <fieldset>
+              <legend>Устройства, цены и трафик</legend>
+              <p>Цена за весь срок. Если оставить ГБ пустыми, действует общий лимит тарифа. Пустое поле общего лимита или 0 означает безлимит.</p>
+              <div id="tf-tiers"></div>
+              <button id="tf-add-tier" type="button">＋ Добавить вариант</button>
+            </fieldset>
+            <fieldset><legend>Пулы серверов</legend><div class="tf-pool-list"></div></fieldset>
+            <p role="alert"></p>
+          </div>
+          <footer class="tf-actions">
+            <button type="button" data-cancel>Отмена</button>
+            <button class="tf-primary" type="submit">Сохранить тариф</button>
+          </footer>
+        </form>
+      </dialog>
+      <dialog id="tf-confirm" aria-labelledby="tf-confirm-title">
+        <h3 id="tf-confirm-title">Удалить тариф?</h3>
+        <p id="tf-confirm-text"></p>
+        <p role="alert"></p>
+        <div class="tf-actions">
+          <button type="button" data-cancel autofocus>Отмена</button>
+          <button type="button" class="tf-danger" id="tf-delete">Удалить</button>
+        </div>
+      </dialog>
+    </section>
   </div>
 
   <!-- СОБЫТИЯ -->
@@ -1376,111 +1444,6 @@
   </div>
 </div>
 
-<!-- МОДАЛКА: тариф -->
-<div id="plan-modal" class="hidden fixed inset-0 z-50 p-4 items-center justify-center overflow-y-auto">
-  <div class="bg-gray-800 w-full max-w-lg rounded-3xl p-6 border border-gray-700 shadow-2xl my-auto">
-    <div class="flex justify-between items-center mb-4"><h3 id="plan-modal-title" class="text-xl font-bold">Тариф</h3>
-      <button onclick="closeModal()" class="text-gray-400 hover:text-white"><i class="fa-solid fa-xmark text-xl"></i></button></div>
-    <input type="hidden" id="plan-id">
-    <div class="grid grid-cols-2 gap-3 mb-3">
-      <div>
-        <label class="text-xs text-gray-400">Название</label>
-        <input id="plan-name" class="inp" placeholder="напр. Standard">
-      </div>
-      <div>
-        <label class="text-xs text-gray-400">Цена в день, ₽</label>
-        <input id="plan-price" type="number" step="0.01" min="0" class="inp" placeholder="3.33">
-      </div>
-    </div>
-    <label class="text-xs text-gray-400">Описание (необязательно) — переносы строк и пустые строки сохраняются (абзацы)</label>
-    <textarea id="plan-desc" class="inp mb-3" rows="6" placeholder="напр.&#10;Тариф «Свобода»&#10;Максимальная стабильность сети.&#10;&#10;Стоимость и квоты&#10;..."></textarea>
-    <label class="text-xs text-gray-400">Объявление в подписке (необязательно) — показывается клиенту этого тарифа, приоритет выше общего</label>
-    <textarea id="plan-announce" class="inp mb-3" rows="2" placeholder="напр. Плановые работы 20.09 с 02:00 до 04:00"></textarea>
-    <label class="text-xs text-gray-400">Порядок отображения (меньше = выше)</label>
-    <input id="plan-sort" type="number" class="inp mb-3" placeholder="0" value="0">
-    <div class="grid grid-cols-2 gap-3 mb-3">
-      <label class="flex items-center gap-2 text-sm"><input id="plan-active" type="checkbox" checked class="rounded"> <span>Активен</span></label>
-      <label class="flex items-center gap-2 text-sm"><input id="plan-private" type="checkbox" class="rounded"> <span title="Тариф не будет виден никому, кроме юзеров которым админ выдал доступ вручную">🔒 Приватный</span></label>
-    </div>
-    <label class="text-xs text-gray-400">Формат подписки</label>
-    <select id="plan-sub-format" class="inp mb-4">
-      <option value="plain">Обычная (base64 vless-ссылки)</option>
-      <option value="json">JSON (observatory / балансировщик)</option>
-    </select>
-
-    <!-- 🎁 Бонусный тариф: роль + срок + приёмник — настраивается прямо в карточке -->
-    <div class="border-t border-gray-700/60 pt-3 mb-3">
-      <div class="text-xs text-gray-400 uppercase tracking-wider mb-2">🎁 Бонусный тариф</div>
-      <div class="grid grid-cols-2 gap-3 mb-2">
-        <div>
-          <label class="text-xs text-gray-400">Роль бонуса</label>
-          <select id="plan-bonus-role" class="inp">
-            <option value="">— не бонусный —</option>
-            <option value="welcome">Приветственный (пробный доступ)</option>
-            <option value="promo">Промо (промокод)</option>
-          </select>
-        </div>
-        <div>
-          <label class="text-xs text-gray-400">Дней бонуса</label>
-          <input id="plan-bonus-days" type="number" min="0" step="1" class="inp" placeholder="напр. 1">
-        </div>
-      </div>
-      <label class="text-xs text-gray-400">Переходит на тариф после окончания бонуса</label>
-      <select id="plan-bonus-convert" class="inp"><option value="">— не переходит —</option></select>
-      <p class="text-[10px] text-gray-500 mt-1">Пометь тариф ролью — по ней выдаётся бонус-устройство (бадж «🎁 Бонус»). Роль уникальна: один «Приветственный» и один «Промо» (при сохранении снимется с других). После срока устройство переходит на выбранный тариф-приёмник: подневный — спишется за день, месячный — за месяц (нет денег / снят автопродление → пауза).</p>
-    </div>
-
-    <!-- Phase 5: БС/обход через CDN -->
-    <div class="border-t border-gray-700/60 pt-3 mb-3">
-      <div class="text-xs text-gray-400 uppercase tracking-wider mb-2">🏳️ Обход блокировок (БС / CDN)</div>
-      <div class="grid grid-cols-2 gap-3 mb-2">
-        <div>
-          <label class="text-xs text-gray-400">Период биллинга</label>
-          <select id="plan-billing-period" class="inp">
-            <option value="day">Подневно</option>
-            <option value="month">Помесячно (БС)</option>
-          </select>
-        </div>
-        <div>
-          <label class="text-xs text-gray-400">Квота трафика, ГБ (0 = без лимита)</label>
-          <input id="plan-quota-gb" type="number" min="0" step="0.5" class="inp" placeholder="20">
-        </div>
-        <div>
-          <label class="text-xs text-gray-400">Устройств на подписку (0 = как было)</label>
-          <input id="plan-device-slots" type="number" min="0" max="12" step="1" class="inp" placeholder="0"
-                 title="Минимум HWID-слотов («устройств»), который подписка этого тарифа получает БЕЗ оплаты тира. 2 = «подписка на двоих». Купленные места (тир месячной сетки) больше этого минимума не урезаются. 0/пусто — минимума нет (у подневных тарифов тогда действует общий ключ DAILY_DEVICE_SLOTS).">
-          <div class="text-[11px] text-gray-500 mt-1">Напр. 2 — ПРОМО/бонус/подневный «на двоих». Действует и на уже выданные подписки.</div>
-        </div>
-      </div>
-      <div class="grid grid-cols-1 gap-2">
-        <label class="flex items-center gap-2 text-sm"><input id="plan-is-bypass" type="checkbox" class="rounded"> <span title="Тариф с обходом: провижн с квотой (totalGB, hard-stop) + запись СВОБОДА/АВТО в подписке. Требует SUB_CDN_ENABLED.">🏳️ Тариф с обходом (bypass)</span></label>
-        <label class="flex items-center gap-2 text-sm"><input id="plan-cdn-standalone" type="checkbox" class="rounded"> <span title="Отдельная запись СВОБОДА (чистый CDN-xHTTP) внизу подписки">СВОБОДА (standalone CDN-запись)</span></label>
-        <label class="flex items-center gap-2 text-sm"><input id="plan-built-in-reserve" type="checkbox" class="rounded"> <span title="Дублирует каждый обычный контейнер вариантом (АВТО) с CDN-резервом (fallbackTag)">АВТО-резерв (дубли с CDN-fallback)</span></label>
-        <label class="flex items-center gap-2 text-sm"><input id="plan-cdn-testing" type="checkbox" class="rounded"> <span title="Отдавать тестируемые CDN-фронты (отмеченные «в тесте») отдельными контейнерами «Тестирование». В АВТО/СВОБОДУ тестовые фронты НЕ попадают.">Тестируемый CDN (контейнеры «Тестирование»)</span></label>
-      </div>
-      <!-- Сетка цен за месяц (кол-во пользователей → ₽/мес). Только для помесячного тарифа. -->
-      <div class="mt-3">
-        <label class="text-xs text-gray-400">Сетка цен за месяц: кол-во пользователей → ₽/мес → ГБ (опц.)</label>
-        <div id="plan-price-tiers" class="space-y-1 mt-1"></div>
-        <button type="button" onclick="addPriceTierRow()" class="text-xs text-blue-400 hover:text-blue-300 mt-1"><i class="fa-solid fa-plus mr-1"></i>Добавить тир</button>
-        <p class="text-[10px] text-gray-500 mt-1">Пусто → дефолтная сетка из business_settings. Списывается разово при покупке помесячного тарифа по числу пользователей. Поле «ГБ» — переопределение квоты трафика для этого числа пользователей (пусто/0 = общая квота тарифа выше, напр. общая 20 ГБ, а для 2 чел. можно указать 25).</p>
-      </div>
-      <p class="text-[10px] text-gray-500 mt-2">Работает только при <code>SUB_CDN_ENABLED</code>. Для обхода формат подписки — JSON, а origin-ноду (is_origin) добавь в пул/прямые серверы — она отдаётся клиенту как контейнер с именем = «Отображаемое имя» сервера. CDN-домены — во вкладке «CDN-фронты».</p>
-    </div>
-
-    <!-- Smart Routing bindings -->
-    <div class="border-t border-gray-700/60 pt-3 mb-3">
-      <div class="text-xs text-gray-400 uppercase tracking-wider mb-2"><i class="fa-solid fa-server mr-1"></i> Прямые серверы (все выбранные попадают в подписку)</div>
-      <div id="plan-servers-cbx" class="max-h-32 overflow-y-auto bg-gray-900/60 border border-gray-700/60 rounded-lg p-2 mb-3 space-y-1 text-sm"><span class="text-gray-500 text-xs">Загрузка серверов...</span></div>
-      <div class="text-xs text-gray-400 uppercase tracking-wider mb-2"><i class="fa-solid fa-layer-group mr-1"></i> Пулы (из каждого выбранного — 1 наименее нагруженный)</div>
-      <div id="plan-pools-cbx" class="max-h-28 overflow-y-auto bg-gray-900/60 border border-gray-700/60 rounded-lg p-2 space-y-1 text-sm"><span class="text-gray-500 text-xs">Загрузка пулов...</span></div>
-      <p class="text-[10px] text-amber-500/80 mt-2">Выберите хотя бы один сервер или пул. Без привязок тариф не выдаёт серверов — добавление устройства завершится ошибкой.</p>
-    </div>
-
-    <button onclick="savePlan()" class="w-full bg-green-600 hover:bg-green-500 font-bold py-3 rounded-xl"><i class="fa-solid fa-check mr-1"></i> Сохранить</button>
-  </div>
-</div>
-
 <!-- МОДАЛКА: Пул серверов -->
 <div id="pool-modal" class="hidden fixed inset-0 z-50 p-4 items-center justify-center overflow-y-auto">
   <div class="bg-gray-800 w-full max-w-md rounded-3xl p-6 border border-gray-700 shadow-2xl my-auto">
@@ -1729,6 +1692,8 @@
   </div>
 </div>
 
+<link rel="stylesheet" href="/admin/static/tariffs.css?v=2">
+<script src="/admin/static/tariffs.js?v=2" defer></script>
 <link rel="stylesheet" href="/admin/static/owner.css">
 <script src="/admin/static/owner.js" defer></script>
 <script src="/admin/static/admin_dashboard.js" defer></script>

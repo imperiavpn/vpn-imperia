@@ -319,6 +319,8 @@ async def main() -> None:
                      name, added, orphans)
             total_added += added
             total_orphans += orphans
+        from stores import term_quota
+        await term_quota.reconcile(pool)
         log.info("Итого: %s снимков, %s неизвестных email",
                  total_added, total_orphans)
         # REFRESH MV user_traffic_total перенесён в workers/cleanup.py

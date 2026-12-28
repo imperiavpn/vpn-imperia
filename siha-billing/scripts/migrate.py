@@ -2129,10 +2129,41 @@ MVIEWS = [
 ]
 
 
+# Тариф на произвольное число дней. Цена варианта хранится в plans.price_tiers
+# за весь срок. NULL duration_days сохраняет ранее созданные записи без конверсии.
+TARIFF_SCHEMA = [
+    """ALTER TABLE devices
+           ADD COLUMN IF NOT EXISTS term_period_start TIMESTAMP,
+           ADD COLUMN IF NOT EXISTS term_snapshot_id BIGINT NOT NULL DEFAULT 0,
+           ADD COLUMN IF NOT EXISTS term_used_bytes BIGINT NOT NULL DEFAULT 0,
+           ADD COLUMN IF NOT EXISTS term_blocked BOOLEAN NOT NULL DEFAULT FALSE""",
+    "ALTER TABLE plans ADD COLUMN IF NOT EXISTS duration_days INTEGER CHECK (duration_days > 0)",
+    "ALTER TABLE plans ADD COLUMN IF NOT EXISTS base_tickets INTEGER NOT NULL DEFAULT 0 CHECK (base_tickets >= 0)",
+    """
+    CREATE TABLE IF NOT EXISTS trial_settings (
+        id SMALLINT PRIMARY KEY CHECK (id = 1),
+        enabled BOOLEAN NOT NULL,
+        duration_days INTEGER NOT NULL CHECK (duration_days > 0),
+        price NUMERIC(12,2) NOT NULL CHECK (price >= 0),
+        device_limit INTEGER NOT NULL CHECK (device_limit > 0)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS trial_pools (
+        trial_id SMALLINT NOT NULL REFERENCES trial_settings(id) ON DELETE CASCADE,
+        pool_id INTEGER NOT NULL REFERENCES server_pools(id) ON DELETE CASCADE,
+        PRIMARY KEY (trial_id, pool_id)
+    )
+    """,
+]
+
+
 async def _create_schema(conn) -> None:
     for stmt in SCHEMA:
         await conn.execute(stmt)
     for stmt in ALTERS:
+        await conn.execute(stmt)
+    for stmt in TARIFF_SCHEMA:
         await conn.execute(stmt)
     for stmt in INDEXES:
         await conn.execute(stmt)
