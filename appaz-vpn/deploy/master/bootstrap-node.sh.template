@@ -133,8 +133,33 @@ if [ -n "${_api_host:-}" ] && [ -n "${_relay_token:-}" ]; then
     unset NODE_TOKEN_PASSWORD _ta_pw _ta_res _ta_r2 NODE_TOKEN_TICKET
 fi
 
+# Only a verified grant may open a session on failure. Never use the public URL
+# as authorization. The successful path still passes the unused grant to init.
+bootstrap_failure() {
+    local rc=$1 line=$2 api="${NOTIFY_RELAY_URL%/api/node-notify}/api/node/install"
+    trap - EXIT
+    set +e
+    if (( rc )) && jq -e '.grant | type=="string" and length==43' "$TA_BODY" >/dev/null 2>&1; then
+        local uid
+        uid=$(tr -d '-' </proc/sys/kernel/random/uuid)
+        printf '%s\n' "$NOTIFY_RELAY_TOKEN" |
+            jq -Rn --slurpfile a "$TA_BODY" '{token:input,grant:$a[0].grant}' |
+            curl -q -4 --noproxy '*' -fs --max-time 6 -H 'Content-Type: application/json' --data-binary @- "$api/start" |
+            jq -e --arg phase "$boot_phase" --arg uid "$uid" --argjson rc "$rc" --argjson line "$line" \
+                --rawfile token <(printf '%s' "$NOTIFY_RELAY_TOKEN") \
+                'select(.session) | {session,token:$token,event:"diagnostic",uid:$uid,level:"error",
+                    phase:$phase,reason:"aborted",rc:$rc,line:$line}' |
+            curl -q -4 --noproxy '*' -fs --max-time 6 -H 'Content-Type: application/json' --data-binary @- "$api/event" >/dev/null
+    fi
+    if [[ -n "${TMP:-}" ]]; then rm -rf "$TMP"; fi
+    rm -f "$TA_BODY"
+    exit "$rc"
+}
+boot_phase=bootstrap
+TMP=""
+trap 'bootstrap_failure "$?" "$LINENO"' EXIT
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"; rm -f "$TA_BODY"' EXIT
+boot_phase=download
 
 # ── Backend forced-command ключ (авто-SSH мастера к ноде) ───────────────────
 # Если BACKEND_NODE_PUBKEY не задан (ГОЛЫЙ one-liner — в отличие от node-cmd.sh,
@@ -155,6 +180,7 @@ log "Качаю appaz-vpn.tar.gz с мастера"
 curl -q -fsS "$BASE_URL/appaz-vpn.tar.gz"        -o "$TMP/appaz-vpn.tar.gz"
 curl -q -fsS "$BASE_URL/appaz-vpn.tar.gz.sha256" -o "$TMP/appaz-vpn.tar.gz.sha256"
 
+boot_phase=checksum
 log "Проверяю SHA256 тарбола"
 EXP="$(tr -d '[:space:]' < "$TMP/appaz-vpn.tar.gz.sha256")"
 ACT="$(sha256sum "$TMP/appaz-vpn.tar.gz" | awk '{print $1}')"
@@ -164,6 +190,7 @@ if [[ "$EXP" != "$ACT" || "$ACT" != "@ARCHIVE_HASH@" ]]; then
 fi
 log "✓ Тарбол целый: ${ACT:0:16}..."
 
+boot_phase=unpack
 log "Распаковываю в $WORKDIR"
 rm -rf "$WORKDIR"
 mkdir -p "$(dirname "$WORKDIR")"
@@ -172,6 +199,7 @@ tar xzf "$TMP/appaz-vpn.tar.gz" -C "$(dirname "$WORKDIR")"   # внутри ар
 cd "$WORKDIR"
 
 # Второй слой контроля целостности: self-check deploy.sh (как и в git-пути)
+boot_phase=checksum
 log "Проверяю SHA256 deploy.sh"
 EXP2="$(tr -d '[:space:]' < deploy/deploy.sh.sha256)"
 ACT2="$(sha256sum deploy/deploy.sh | awk '{print $1}')"

@@ -211,9 +211,17 @@ async def dispatch(conn, op, body, ip):
         return {**p, "ip":ip, "flags":await flags(conn)}
     if op == "finish":
         async with conn.transaction():
-            await conn.execute("UPDATE node_install SET finished=true WHERE id=$1", key)
+            if not await conn.fetchval("""UPDATE node_install SET finished=true WHERE id=$1
+                    AND NOT finished AND expires>now() RETURNING id""", key):
+                raise PermissionError
             await conn.execute("UPDATE node_dns SET state='finished' WHERE install_id=$1 AND record_id IS NOT NULL",key)
         return {"ok":True}
+    if op == "event" and body.get("event") == "diagnostic":
+        from stores.install_diagnostics import record
+        role = body.get("role")
+        if role not in ("exit","bridge","bek",None,""):
+            raise PermissionError
+        return await record(conn, key, role, body)
     current = await presets.get(conn)
     if op in ("zones","dns") and p["cloudflare"] and current["cloudflare"]:
         p["zones"] = [z for z in p["zones"] if z in current["zones"]]

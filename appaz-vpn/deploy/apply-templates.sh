@@ -44,6 +44,15 @@ NODE_DOMAIN="${NODE_DOMAIN:-${DOMAIN:-}}"
 APPLY_NGINX_SITE="${APPLY_NGINX_SITE:-/etc/nginx/sites-available/appaz}"
 APPLY_NGINX_BIN="${APPLY_NGINX_BIN:-nginx}"
 
+# Side channel for the parent installer. Do not copy template names or panel responses.
+template_notice() {
+    [[ ${INSTALL_STATE:-} =~ ^/run/imperia-install\.[[:alnum:]]{8}$ && -f "$INSTALL_STATE/auth" ]] || return 0
+    local id=${2:-0} http=${3:-0}
+    [[ "$id" =~ ^[1-9][0-9]{0,8}$ ]] || id=0
+    [[ "$http" =~ ^[1-5][0-9]{2}$ ]] || http=0
+    printf '%s %s %s\n' "$1" "$id" "$http" >>"$INSTALL_STATE/tpl-events" || :
+}
+
 log(){ printf '%s\n' "$*" >&2; }
 die(){ log "ОШИБКА: $*"; exit 1; }
 
@@ -121,7 +130,7 @@ sync_socket_nginx() {
     if [ "$DRY_RUN" = "1" ]; then
         local p; for p in $pairs; do log "  [dry] nginx: порт ${p%%=*} → сокет ${p#*=}"; done; return 0
     fi
-    [ -f "$APPLY_NGINX_SITE" ] || { log "  nginx-сайт $APPLY_NGINX_SITE не найден — сокет-локации пропиши вручную"; return 0; }
+    [ -f "$APPLY_NGINX_SITE" ] || { template_notice nginx_check; log "  nginx-сайт $APPLY_NGINX_SITE не найден — сокет-локации пропиши вручную"; return 0; }
     local bak changed=0 pair port sock
     bak="$APPLY_NGINX_SITE.sihabak.$(date +%s)"; cp -a "$APPLY_NGINX_SITE" "$bak" 2>/dev/null || true
     for pair in $pairs; do
@@ -132,7 +141,7 @@ sync_socket_nginx() {
             sed -i -E "s#(grpc://|http://)127\.0\.0\.1:${port}([^0-9]|\$)#\1unix:${sock}:\2#g" "$APPLY_NGINX_SITE"
             changed=1; log "  nginx: порт $port → сокет $sock"
         else
-            log "  ⚠ nginx: для порта $port нет локации (127.0.0.1:$port) — новый канал, пропиши локацию вручную"
+            template_notice nginx_check; log "  ⚠ nginx: для порта $port нет локации (127.0.0.1:$port) — новый канал, пропиши локацию вручную"
         fi
     done
     [ "$changed" = 1 ] || { rm -f "$bak"; return 0; }
@@ -141,7 +150,7 @@ sync_socket_nginx() {
         log "  nginx: upstream переведён на сокеты (nginx -t ок, reload)"; rm -f "$bak"
     else
         cp -a "$bak" "$APPLY_NGINX_SITE"; rm -f "$bak"
-        log "  ✗ nginx -t провал — ОТКАТ конфига; сокет-локации пропиши вручную"
+        template_notice nginx_check; log "  ✗ nginx -t провал — ОТКАТ конфига; сокет-локации пропиши вручную"
     fi
     return 0
 }
@@ -213,7 +222,7 @@ tpl_json="$($CURL -fsSL "${TEMPLATES_URL}?token=${TEMPLATES_TOKEN}" 2>/dev/null)
 printf '%s' "$tpl_json" | jq -e '.templates' >/dev/null 2>&1 \
   || die "Ответ мастера не содержит списка шаблонов"
 n_tpl="$(printf '%s' "$tpl_json" | jq -r '.templates | length')"
-[ "${n_tpl:-0}" -gt 0 ] 2>/dev/null || { log "Нет включённых шаблонов — выходим."; exit 0; }
+[ "${n_tpl:-0}" -gt 0 ] 2>/dev/null || { template_notice empty; log "Нет включённых шаблонов — выходим."; exit 0; }
 
 # Choose from the exact snapshot used below, before socket, nginx or panel changes.
 if [[ ${CHOOSE_TEMPLATES:-0} == 1 ]]; then
@@ -245,7 +254,7 @@ ensure_xray_runtime_dir
 # -k: панель слушает 127.0.0.1 с ДОМЕННЫМ сертом → verify по IP не проходит (это
 # локальный self-доступ, как у биллинга verify=False). Без -k curl падал молча → пусто.
 list_json="$($CURL -fksSL "${panel_headers[@]}" -H "Authorization: Bearer ${PANEL_TOKEN}" -H "Accept: application/json" \
-  "${PANEL_BASE}/panel/api/inbounds/list" 2>/dev/null)" || list_json='{"obj":[]}'
+  "${PANEL_BASE}/panel/api/inbounds/list" 2>/dev/null)" || { template_notice tpl_list; list_json='{"obj":[]}'; }
 used_ports=" $(printf '%s' "$list_json" | jq -r '(.obj // [])[].port' 2>/dev/null | tr '\n' ' ') "
 used_tpls=" $(printf '%s' "$list_json" | jq -r '(.obj // [])[].remark // ""' 2>/dev/null \
   | grep -oE '@tpl[0-9]+' | grep -oE '[0-9]+' | tr '\n' ' ') "
@@ -272,7 +281,7 @@ for i in $(seq 0 $((n_tpl-1))); do
   tid="$(printf '%s' "$item" | jq -r '.id')"
   name="$(printf '%s' "$item" | jq -r '.name // ""')"
   blob="$(printf '%s' "$item" | jq -r '.inbound_json // ""')"
-  printf '%s' "$blob" | jq -e . >/dev/null 2>&1 || { log "  шаблон #$tid: блоб не JSON — пропуск"; failed=$((failed+1)); continue; }
+  printf '%s' "$blob" | jq -e . >/dev/null 2>&1 || { template_notice tpl_invalid "$tid"; log "  шаблон #$tid: блоб не JSON — пропуск"; failed=$((failed+1)); continue; }
   # host/SNI → домен ЭТОЙ ноды (шаблон несёт домен исходной; reality-камуфляж не трогаем) +
   # externalProxy.remark → ЧИСТОЕ имя подключения (NL xHTTP), чтобы не висел remark шаблона.
   blob="$(substitute_node_host_blob "$blob" "$(conn_display_name_sh "$name")")"
@@ -286,8 +295,8 @@ for i in $(seq 0 $((n_tpl-1))); do
   _sock="${_lsn%%,*}"   # отрезаем ,0666 (3x-ui пишет права сокета суффиксом) — nginx нужен чистый путь
   case "$_sock" in /run/xray/*.sock) sock_ports="$sock_ports $port=$_sock" ;; esac
   # Уже применён (маркер) или занят порт → пропуск (идемпотентность).
-  case "$used_tpls" in *" $tid "*) log "  #$tid «$name» :$port — уже применён (@tpl$tid), пропуск"; skipped=$((skipped+1)); continue;; esac
-  case "$used_ports" in *" $port "*) log "  #$tid «$name» — порт $port занят, пропуск"; skipped=$((skipped+1)); continue;; esac
+  case "$used_tpls" in *" $tid "*) template_notice tpl_exists "$tid"; log "  #$tid «$name» :$port — уже применён (@tpl$tid), пропуск"; skipped=$((skipped+1)); continue;; esac
+  case "$used_ports" in *" $port "*) template_notice tpl_port "$tid"; log "  #$tid «$name» — порт $port занят, пропуск"; skipped=$((skipped+1)); continue;; esac
   # Payload: settings/streamSettings/sniffing/allocate — СТРОКАМИ (3x-ui так хранит); clients=[];
   # vless без decryption → "none". PASS-THROUGH доп-полей блоба (сброс трафика и пр.) — НЕ
   # дропаем; убираем лишь панель-генерируемые (id/clientStats/userId/tag). up/down=0 (свежий).
@@ -321,7 +330,7 @@ for i in $(seq 0 $((n_tpl-1))); do
     used_ports="${used_ports}${port} "; used_tpls="${used_tpls}${tid} "
   else
     _msg="$(printf '%s' "$resp" | jq -r '.msg // .message // empty' 2>/dev/null | head -c 160)"
-    log "  ✗ #$tid «$name» :$port — HTTP ${_code:-?} ${_msg:-(пустой ответ панели — токен/путь/порт?)}"
+    template_notice tpl_api "$tid" "${_code:-}"; log "  ✗ #$tid «$name» :$port — HTTP ${_code:-?} ${_msg:-(пустой ответ панели — токен/путь/порт?)}"
     failed=$((failed+1))
   fi
 done
@@ -330,7 +339,7 @@ done
 # (xray в ошибке). Рестартим x-ui ОДИН раз, чтобы он забиндил сокет в свежем каталоге.
 if [ "$RUNTIME_DIR_FRESH" = "1" ] && [ "$DRY_RUN" != "1" ]; then
     log "Каталог $XRAY_RUN_DIR создан впервые — рестарт x-ui (подхватить сокет-инбаунды)."
-    "$SYSTEMCTL" restart x-ui >/dev/null 2>&1 || log "  ⚠ рестарт x-ui не удался — перезапусти вручную."
+    "$SYSTEMCTL" restart x-ui >/dev/null 2>&1 || { template_notice tpl_restart; log "  ⚠ рестарт x-ui не удался — перезапусти вручную."; }
 fi
 
 # Сокет-инбаунды шаблонов → перевести nginx-upstream каналов на эти сокеты (иначе канал мёртв:

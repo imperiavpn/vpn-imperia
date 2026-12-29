@@ -13,6 +13,81 @@ from stores import node_presets as np
 
 @unittest.skipUnless(os.getenv("DB_NAME") == "imperia_presets_test", "isolated PG only")
 class JournalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_authenticated_diagnostics_and_terminal_state(self):
+        import secrets
+        import tempfile
+        from pathlib import Path
+        from core import owner
+        from stores import node_tokens
+
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, APPAZ_DEPLOY_DIR=root), \
+                patch.object(node_tokens,"get_password_hash", AsyncMock(return_value=None)):
+            token = secrets.token_hex(16)
+            (Path(root)/token).mkdir()
+            (Path(root)/token/"bootstrap.sh").touch()
+            async with node_install.lifespan(node_install.app), node_install.app.state.db.acquire() as c:
+                await c.execute(np.SCHEMA.replace("CREATE TABLE", "CREATE TEMP TABLE"))
+                ip = "8.8.8.8"
+                async def start():
+                    sid = secrets.token_urlsafe(32)
+                    await c.execute("""INSERT INTO node_install(token_hash,session_hash,ip,expires,settings)
+                        VALUES($1,$2,$3,now()+interval '1 hour',$4::jsonb)""",
+                        owner.digest(token), owner.digest(sid), ip, json.dumps(np.DEFAULT))
+                    return sid
+
+                async def call(op="event", **fields):
+                    return await node_install.dispatch(c, op, dict(token=token,session=session,**fields), ip)
+
+                async def latest():
+                    return (await np.journal(c))["installs"][0]
+
+                session = await start()
+                await call(event="start",role="bek")
+                self.assertEqual((await latest())["status"],"running")
+                await call("finish")
+                self.assertEqual((await latest())["status"],"done")
+                session = await start()
+                await call(event="start",role="bek")
+                sensitive = "Authorization: Bearer token-SECRET password=SECRET XUI_PASSWORD=SECRET " \
+                            "3proxy://user:SECRET@host -----BEGIN PRIVATE KEY----- SECRET"
+                event = dict(event="diagnostic",uid=secrets.token_hex(16),level="warning",role="bek",
+                             phase="egress",reason="egress_exit",rc=1,setup=True,details=sensitive,stderr=sensitive)
+                for key in ("role","reason","phase","uid","rc","level","template","http","line"):
+                    with self.assertRaises((PermissionError,ValueError)):
+                        await call(**{**event,key:sensitive})
+                await call(**event)
+                await call(**event)  # Retries are idempotent.
+                await call("finish")
+                result = await latest()
+                self.assertEqual((result["status"],result["role"],result["warnings"],result["errors"]),
+                                 ("warning","bek",1,0))
+                step=result["stages"][1]
+                self.assertEqual(step["level"],"warning")
+                self.assertTrue(step["time"])
+                for fragment in ("EXIT","setup-egress.sh","rc=1","systemctl status imperia-master-routes"):
+                    self.assertIn(fragment,step["details"])
+                self.assertNotIn("SECRET",json.dumps(result))
+                self.assertNotIn("SECRET",str(await c.fetch("SELECT * FROM node_install_stage")))
+                session = await start()
+                for tid in (7,9):
+                    await call(**{**event,"uid":secrets.token_hex(16),"role":"exit","phase":"templates",
+                                  "reason":"tpl_api","template":tid,"http":409})
+                self.assertEqual((await latest())["warnings"],2)
+                with self.assertRaises(ValueError):
+                    await np.clear_journal(c,dict(confirm=True,scope="one",id=(await latest())["id"]))
+                await call(**{**event,"uid":secrets.token_hex(16),"role":"exit","phase":"ssl","reason":"acme",
+                              "level":"error","rc":7})
+                failed=await latest()
+                self.assertEqual((failed["status"],failed["errors"],failed["finished"]),("error",1,False))
+                self.assertIn("rc=7",failed["stages"][-1]["details"])
+                with self.assertRaises(PermissionError):
+                    await call("finish")
+                await np.clear_journal(c,dict(confirm=True,scope="one",id=failed["id"]))
+                self.assertEqual((await latest())["status"],"warning")
+                session = await start()
+                await c.execute("UPDATE node_install SET expires=now() WHERE NOT finished")
+                self.assertEqual((await latest())["status"],"expired")
+
     async def test_pagination_and_cleanup(self):
         async with node_install.lifespan(node_install.app), node_install.app.state.db.acquire() as c:
             self.assertEqual(await c.fetchval("SELECT current_database()"), "imperia_presets_test")

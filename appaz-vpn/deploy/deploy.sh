@@ -16,7 +16,13 @@ set -o pipefail
 # ── Цвета и хелперы ─────────────────────────────────────────────────────────
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
 log()  { echo -e "${GREEN}[+]${NC} $*"; }
-warn() { echo -e "${YELLOW}[!]${NC} $*"; }
+warn() {
+    local status=$? reason=$1
+    shift
+    echo -e "${YELLOW}[!]${NC} $*"
+    [[ "$status" != 0 ]] || status=""
+    journal_report warning "${JOURNAL_PHASE:-deploy}" "$reason" "$status" "${BASH_LINENO[0]}"
+}
 err()  { echo -e "${RED}[✗]${NC} $*" >&2; }
 step() { echo -e "\n${BLUE}═══ $* ═══${NC}\n"; }
 
@@ -51,7 +57,8 @@ ask_secret() {
 SCRIPT_DIR_BOOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR_BOOT/lib/presets.sh"
 source "$SCRIPT_DIR_BOOT/lib/xui-tls.sh"
-trap install_cleanup EXIT
+JOURNAL_PHASE=deploy
+journal_guard
 [ -f "$SCRIPT_DIR_BOOT/lib/notify.sh" ] && source "$SCRIPT_DIR_BOOT/lib/notify.sh"
 [ -f "$SCRIPT_DIR_BOOT/lib/report.sh" ] && source "$SCRIPT_DIR_BOOT/lib/report.sh"
 [ -f "$SCRIPT_DIR_BOOT/lib/enroll.sh" ] && source "$SCRIPT_DIR_BOOT/lib/enroll.sh"
@@ -64,7 +71,10 @@ on_error() {
     local exit_code=$?
     local line_no=$1
     if [ "$exit_code" -ne 0 ]; then
-        install_event error
+        JOURNAL_LINE=$line_no
+        # The trap sees the command, but only a fixed executable name can leave this shell.
+        local executable=${BASH_COMMAND%% *}
+        JOURNAL_COMMAND=${executable##*/}
         tg_notify_error "deploy.sh failed (exit $exit_code) at line $line_no" "Host: $(hostname)"
     fi
 }
@@ -159,6 +169,7 @@ case "$ROLE" in
     *) err "ROLE должно быть 'exit' или 'bridge' (получено: '$ROLE')"; exit 1 ;;
 esac
 install_notifications "$ROLE"
+journal_report info deploy role
 select_country
 ZONE=""
 DOMAIN=${DOMAIN:-}
@@ -167,6 +178,7 @@ if managed; then
     SSH_PORT=$(enroll_sshd_port)
     [[ "$SSH_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || exit 1
     EMAIL=$(jq -r .email "$INSTALL_STATE/preset")
+    JOURNAL_PHASE=dns
     select_zone
 fi
 # ── Backend forced-command SSH-ключ (M4) ────────────────────────────────────
@@ -192,18 +204,20 @@ ask_yn "[7/7] fail2ban + наши nginx-фильтры"                    Y && 
 
 # ── Параметры ufw (SSH-порт) ─────────────────────────────────────────────────
 if [ "$INSTALL_UFW" = "1" ]; then
+    JOURNAL_PHASE=ufw
     step "Параметры ufw"
     # `|| true` обязателен: при дефолтном sshd_config (строка `Port` закомментирована)
     # grep ничего не находит и возвращает 1, что под `set -e`+`pipefail` уронило бы скрипт.
     SSHD_CURRENT_PORT=$(grep -Po '^\s*Port\s+\K[0-9]+' /etc/ssh/sshd_config 2>/dev/null | tail -1 || true)
     ask_str "SSH порт (на котором реально слушает sshd)" SSH_PORT "${SSHD_CURRENT_PORT:-22}"
     if [ -n "$SSHD_CURRENT_PORT" ] && [ "$SSHD_CURRENT_PORT" != "$SSH_PORT" ]; then
-        warn "sshd сейчас слушает на $SSHD_CURRENT_PORT, а не на $SSH_PORT — проверь, не отрежет ли ufw доступ!"
+        warn ssh_port "sshd сейчас слушает на $SSHD_CURRENT_PORT, а не на $SSH_PORT — проверь, не отрежет ли ufw доступ!"
     fi
 fi
 
 # ── Параметры (если nginx или 3proxy будут ставиться) ───────────────────────
 if [ "$INSTALL_NGINX" = "1" ]; then
+    JOURNAL_PHASE=nginx
     step "Параметры nginx + SSL"
     if [[ -z "$ZONE" ]]; then
         ask_str "Основной домен (без www)" DOMAIN ""
@@ -211,12 +225,13 @@ if [ "$INSTALL_NGINX" = "1" ]; then
         DOMAIN="$FLAG_CODE · $ZONE (автоматически)"
     fi
     ask_str "Email для Let's Encrypt" EMAIL ""
-    [[ "$EMAIL" =~ ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,63}$ ]] || { err "Проверьте email"; exit 1; }
+    [[ "$EMAIL" =~ ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,63}$ ]] || { JOURNAL_FAILURE=email; err "Проверьте email"; exit 1; }
     SSL_METHOD=http-01
 fi
 
 # ── Параметры CDN-моста (bridge) ────────────────────────────────────────────
 if [ "$ROLE" = "bridge" ]; then
+    JOURNAL_PHASE=xray
     step "Параметры CDN-моста (bridge)"
     # Standalone-xray туннель моста — опасен КОНФЛИКТОМ двух xray (standalone + тот,
     # что внутри 3x-ui) → по умолчанию НЕ поднимаем. При 3x-ui инбаунд/аутбаунд моста
@@ -250,7 +265,7 @@ if [ "$ROLE" = "bridge" ]; then
             1|reality)         EXIT_NET=reality ;;
             2|tcp|tcptls|tls)  EXIT_NET=tcptls ;;
             3|ws)              EXIT_NET=ws ;;
-            *) warn "Неизвестный выбор '$EXIT_TRANSPORT' — беру Reality"; EXIT_NET=reality ;;
+            *) warn transport "Неизвестный выбор '$EXIT_TRANSPORT' — беру Reality"; EXIT_NET=reality ;;
         esac
         ask_str "SNI / serverName exit'а"               EXIT_SNI  "$EXIT_HOST"
         ask_str "Порт инбаунда exit'а"                  EXIT_PORT "$([ "$EXIT_NET" = ws ] && echo 443 || echo 8443)"
@@ -272,20 +287,21 @@ if [ "$ROLE" = "bridge" ]; then
 fi
 
 if [ "$INSTALL_3PROXY" = "1" ]; then
+    JOURNAL_PHASE=proxy
     step "Параметры 3proxy"
     [[ "$INSTALL_NGINX" == 1 || ( -n "$DOMAIN" && -s /etc/ssl/private/cert.crt && -s /etc/ssl/private/private.key ) ]] ||
-        { err "Для HTTPS-прокси выберите установку nginx с сертификатом или укажите домен уже установленного сертификата"; exit 1; }
+        { JOURNAL_FAILURE=cert; err "Для HTTPS-прокси выберите установку nginx с сертификатом или укажите домен уже установленного сертификата"; exit 1; }
     if managed; then
         command -v systemd-creds >/dev/null && systemd-creds --help | grep -q 'encrypt' ||
-            { err "Для 3proxy нужен systemd-creds с поддержкой encrypt"; exit 1; }
-        preset .proxy >/dev/null || { err "Подключите 3proxy в пресете мастера"; exit 1; }
+            { JOURNAL_FAILURE=proxy_presets; err "Для 3proxy нужен systemd-creds с поддержкой encrypt"; exit 1; }
+        preset .proxy >/dev/null || { JOURNAL_FAILURE=proxy_presets; err "Подключите 3proxy в пресете мастера"; exit 1; }
         PROXY_USER=$(preset .login)
         PROXY_ALLOWED_IP=$(preset '([.master]+.extra)|unique|join(",")')
     else
         ask_str "Логин для прокси" PROXY_USER ""
         ask_secret "Пароль для прокси (12–120 знаков)" PROXY_PASS
         ask_str "Whitelist IPv4 (через запятую)" PROXY_ALLOWED_IP ""
-        [[ "$PROXY_PASS" =~ ^[a-zA-Z0-9_!@%+=.,~-]{12,120}$ ]] || { err "Недопустимый пароль"; exit 1; }
+        [[ "$PROXY_PASS" =~ ^[a-zA-Z0-9_!@%+=.,~-]{12,120}$ ]] || { JOURNAL_FAILURE=proxy_creds; err "Недопустимый пароль"; exit 1; }
     fi
     [[ "$PROXY_USER" =~ ^[a-zA-Z0-9_.-]{1,48}$ ]] || exit 1
     [[ "$PROXY_ALLOWED_IP" =~ ^[0-9.,]+$ ]] || exit 1
@@ -296,6 +312,7 @@ if [ "$INSTALL_3PROXY" = "1" ]; then
 fi
 
 # ── Резюме ──────────────────────────────────────────────────────────────────
+JOURNAL_PHASE=deploy
 step "Резюме"
 if [ "$ROLE" = "bridge" ] && [ "${BRIDGE_STANDALONE:-0}" = "1" ]; then
     echo "  Роль ноды:         bridge (CDN-мост → exit ${EXIT_HOST:-?}, standalone-xray)"
@@ -311,10 +328,11 @@ if [ "$INSTALL_NGINX" = "1" ]; then echo "  nginx + LE:        ДА (домен=
 echo "  3x-ui:             $([ "$INSTALL_XUI" = "1" ] && echo ДА || echo нет)"
 if [ "$INSTALL_3PROXY" = "1" ]; then echo "  3proxy:            HTTPS, 8888 (whitelist=$PROXY_ALLOWED_IP)"; else echo "  3proxy:            нет"; fi
 echo "  fail2ban:          $([ "$INSTALL_FAIL2BAN" = "1" ] && echo ДА || echo нет)"
-ask_yn "Продолжить установку?" Y || { warn "Отмена пользователем"; exit 0; }
+ask_yn "Продолжить установку?" Y || { JOURNAL_FAILURE=cancel; echo "[!] Отмена пользователем"; journal_report error deploy cancel 0; exit 0; }
 if [[ "$INSTALL_NGINX" == 1 ]]; then
+    JOURNAL_PHASE=dns
     if [[ -n "$ZONE" ]]; then install_dns; fi
-    [[ "$DOMAIN" =~ ^([A-Za-z0-9][A-Za-z0-9-]{0,62}\.)+[A-Za-z]{2,63}$ ]] || { err "Недопустимый домен"; exit 1; }
+    [[ "$DOMAIN" =~ ^([A-Za-z0-9][A-Za-z0-9-]{0,62}\.)+[A-Za-z]{2,63}$ ]] || { JOURNAL_FAILURE=dns_domain; err "Недопустимый домен"; exit 1; }
 fi
 # ── Настройка TG-уведомлений (после wizard'а, до начала установки) ──────────
 setup_tg_notifications
@@ -330,6 +348,7 @@ Time: $(date '+%Y-%m-%d %H:%M:%S %Z')"
 # ШАГ 1: Базовые пакеты
 # ═════════════════════════════════════════════════════════════════════════════
 if [ "$INSTALL_BASE" = "1" ]; then
+    JOURNAL_PHASE=packages
     step "Установка базовых пакетов"
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
@@ -345,6 +364,7 @@ fi
 # ШАГ 2: sysctl-hardening
 # ═════════════════════════════════════════════════════════════════════════════
 if [ "$INSTALL_SYSCTL" = "1" ]; then
+    JOURNAL_PHASE=sysctl
     step "Применение sysctl-hardening"
     cp -v "$REPO_ROOT/security/99-appaz-hardening.conf" /etc/sysctl.d/99-appaz-hardening.conf
     sysctl -p /etc/sysctl.d/99-appaz-hardening.conf >/dev/null
@@ -355,10 +375,11 @@ fi
 # ШАГ 3: ufw + правила
 # ═════════════════════════════════════════════════════════════════════════════
 if [ "$INSTALL_UFW" = "1" ]; then
+    JOURNAL_PHASE=ufw
     step "Настройка ufw"
     if managed; then
         ss -H -ltn "sport = :$SSH_PORT" | grep . >/dev/null ||
-            { err "SSH-порт не слушается. UFW оставлен без изменений."; exit 1; }
+            { JOURNAL_FAILURE=ufw_ssh; err "SSH-порт не слушается. UFW оставлен без изменений."; exit 1; }
     fi
     if managed; then install_rules; else
     ufw --force reset >/dev/null
@@ -395,6 +416,7 @@ fi
 # ШАГ 4: nginx + acme.sh + Let's Encrypt
 # ═════════════════════════════════════════════════════════════════════════════
 if [ "$INSTALL_NGINX" = "1" ]; then
+    JOURNAL_PHASE=nginx
     step "Установка nginx 1.30 из официального репозитория"
     curl -sS https://nginx.org/keys/nginx_signing.key | gpg --dearmor \
         | tee /usr/share/keyrings/nginx-archive-keyring.gpg >/dev/null
@@ -409,6 +431,7 @@ PIN
     apt-get install -y -qq nginx
     log "nginx $(nginx -v 2>&1 | awk -F/ '{print $2}')"
 
+    JOURNAL_PHASE=dns
     step "Проверка DNS и выпуск сертификата для $DOMAIN"
     if managed; then
         expected=$(preset .ip)
@@ -417,7 +440,7 @@ PIN
             [[ "$actual" == "$expected" ]] && break
             sleep 5
         done
-        [[ "$actual" == "$expected" ]] || { err "DNS не указывает на $expected. Проверьте мастер."; exit 1; }
+        [[ "$actual" == "$expected" ]] || { JOURNAL_FAILURE=dns_mismatch; err "DNS не указывает на $expected. Проверьте мастер."; exit 1; }
     fi
     mkdir -p /var/www/acme/.well-known/acme-challenge /etc/nginx/conf.d
     cat >/etc/nginx/conf.d/imperia-acme.conf <<ACME
@@ -429,7 +452,9 @@ server {
 ACME
     nginx -t
     systemctl reload-or-restart nginx
-    systemctl is-active --quiet nginx || { err "nginx не запустился, выпуск сертификата отменён"; exit 1; }
+    JOURNAL_PHASE=nginx
+    systemctl is-active --quiet nginx || { JOURNAL_FAILURE=nginx_down; err "nginx не запустился, выпуск сертификата отменён"; exit 1; }
+    JOURNAL_PHASE=ssl
     if [ ! -d "/root/.acme.sh" ]; then
         curl -fsSL https://get.acme.sh | sh -s email="$EMAIL" >/dev/null
     fi
@@ -438,7 +463,7 @@ ACME
 
     rc=0
     /root/.acme.sh/acme.sh --issue -d "$DOMAIN" --webroot /var/www/acme || rc=$?
-    [[ $rc == 0 || $rc == 2 ]] || { err "Не удалось выпустить сертификат"; exit 1; }
+    [[ $rc == 0 || $rc == 2 ]] || { JOURNAL_FAILURE=acme; JOURNAL_RC=$rc; err "Не удалось выпустить сертификат"; exit 1; }
     rm -f /etc/nginx/conf.d/imperia-acme.conf
 
     mkdir -p /etc/ssl/private
@@ -453,10 +478,11 @@ ACME
         --fullchain-file /etc/ssl/private/cert.crt \
         --reloadcmd      "systemctl reload nginx 2>/dev/null || true; systemctl try-restart x-ui 2>/dev/null || true; systemctl reload imperia-proxy-tls.service 2>/dev/null || true"
     chmod 600 /etc/ssl/private/private.key
-    openssl verify -verify_hostname "$DOMAIN" -untrusted /etc/ssl/private/cert.crt /etc/ssl/private/cert.crt || { err "Сертификат не соответствует домену"; exit 1; }
+    openssl verify -verify_hostname "$DOMAIN" -untrusted /etc/ssl/private/cert.crt /etc/ssl/private/cert.crt || { JOURNAL_FAILURE=cert; err "Сертификат не соответствует домену"; exit 1; }
     install_event ssl
     log "Сертификат установлен в /etc/ssl/private/ (reloadcmd: nginx reload + x-ui restart)"
 
+    JOURNAL_PHASE=nginx
     step "Установка конфига nginx + сайта"
     # nginx из репозитория nginx.org не создаёт sites-available/sites-enabled
     # (это дебиановская конвенция) — создаём сами до копирования конфига.
@@ -537,6 +563,7 @@ fi
 # padding) → VLESS+WS+TLS на СУЩЕСТВУЮЩИЙ WS-канал exit'а (bridge-UUID) → инет.
 # ═════════════════════════════════════════════════════════════════════════════
 if [ "$ROLE" = "bridge" ] && [ "${BRIDGE_STANDALONE:-0}" = "1" ]; then
+    JOURNAL_PHASE=xray
     step "BRIDGE: xray-core (standalone) — xHTTP→WS-exit"
     if ! [ -x /usr/local/bin/xray ]; then
         bash -c "$(curl -sSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install >/dev/null 2>&1 \
@@ -653,9 +680,10 @@ apply_xui_sub_settings() {
 # ШАГ 5: 3x-ui панель
 # ═════════════════════════════════════════════════════════════════════════════
 if [ "$INSTALL_XUI" = "1" ]; then
+    JOURNAL_PHASE=panel
     step "Установка 3x-ui (официальный установщик)"
     if [ -d "/usr/local/x-ui" ]; then
-        warn "3x-ui уже установлен в /usr/local/x-ui, пропускаем"
+        log "3x-ui уже установлен в /usr/local/x-ui, пропускаем"
     else
         # Запускаем ОФИЦИАЛЬНЫЙ установщик ИНТЕРАКТИВНО — чтобы его родной вопрос
         # выбора БД (SQLite / PostgreSQL) видел ты и отвечал сам.
@@ -664,10 +692,10 @@ if [ "$INSTALL_XUI" = "1" ]; then
         # чтения настроек ещё ДО создания DSN → "Database initialization failed".
         # В интерактиве БД ставится в правильном порядке, проблемы нет.
         echo
-        warn "Сейчас запустится интерактивный установщик 3x-ui. Ответь на его вопросы:"
-        warn "  • Database Selection: для большого числа клиентов (тысячи) выбирай 2) PostgreSQL,"
-        warn "    для небольшого — 1) SQLite. PostgreSQL: далее выбери 1) Install locally."
-        warn "  • Panel Port: можно оставить случайный (Enter) или задать свой."
+        log "Сейчас запустится интерактивный установщик 3x-ui. Ответь на его вопросы:"
+        log "  • Database Selection: для большого числа клиентов (тысячи) выбирай 2) PostgreSQL,"
+        log "    для небольшого — 1) SQLite. PostgreSQL: далее выбери 1) Install locally."
+        log "  • Panel Port: можно оставить случайный (Enter) или задать свой."
         installer_dir=$(mktemp -d)
         installer="$installer_dir/install.sh"
         curl -qfsSL https://raw.githubusercontent.com/mhsanaei/3x-ui/master/install.sh -o "$installer"
@@ -676,7 +704,7 @@ if [ "$INSTALL_XUI" = "1" ]; then
                 installer="$installer_dir/auto-ssl.sh"
                 log "Сертификат и домен $DOMAIN будут подставлены автоматически."
             else
-                warn "Версия установщика изменилась. Выберите 4) Skip SSL — сертификат применится после установки."
+                warn panel_version "Версия установщика изменилась. Выберите 4) Skip SSL — сертификат применится после установки."
             fi
         fi
         if [ -e /dev/tty ]; then
@@ -688,14 +716,14 @@ if [ "$INSTALL_XUI" = "1" ]; then
         rmdir "$installer_dir"
         install_event panel
         log "3x-ui установлен. Доступ: x-ui (CLI) или https://SERVER:RANDOM_PORT/PATH"
-        warn "ВНИМАНИЕ: запиши логин/пароль/порт/путь из вывода установщика выше!"
+        log "ВНИМАНИЕ: запиши логин/пароль/порт/путь из вывода установщика выше!"
     fi
     systemctl enable x-ui 2>/dev/null || true
     systemctl status x-ui --no-pager | head -5 || true
 
-    apply_xui_sub_settings || { err "Не удалось применить настройки подписки 3x-ui."; exit 1; }
+    apply_xui_sub_settings || { JOURNAL_FAILURE=panel_sub; err "Не удалось применить настройки подписки 3x-ui."; exit 1; }
     if [[ "$INSTALL_NGINX" == 1 ]]; then
-        xui_apply_tls || { err "Не удалось настроить HTTPS панели. Проверьте 3x-ui и сертификат."; exit 1; }
+        xui_apply_tls || { JOURNAL_FAILURE=panel_tls; err "Не удалось настроить HTTPS панели. Проверьте 3x-ui и сертификат."; exit 1; }
         log "3x-ui · HTTPS панели проверен на $DOMAIN"
     fi
 fi
@@ -704,9 +732,10 @@ fi
 # ШАГ 6: 3proxy (сборка из исходников + конфиг + systemd)
 # ═════════════════════════════════════════════════════════════════════════════
 if [ "$INSTALL_3PROXY" = "1" ]; then
+    JOURNAL_PHASE=proxy
     step "Сборка 3proxy из исходников"
     if [ -x "/usr/local/bin/3proxy" ]; then
-        warn "3proxy уже собран в /usr/local/bin/3proxy"
+        log "3proxy уже собран в /usr/local/bin/3proxy"
     else
         TMP_DIR=$(mktemp -d)
         cd "$TMP_DIR"
@@ -714,7 +743,7 @@ if [ "$INSTALL_3PROXY" = "1" ]; then
         cd 3proxy
         ln -sf Makefile.Linux Makefile
         make -j$(nproc) >/dev/null 2>&1
-        if [ ! -f bin/3proxy ]; then err "Сборка 3proxy упала"; exit 1; fi
+        if [ ! -f bin/3proxy ]; then JOURNAL_FAILURE=proxy_build; err "Сборка 3proxy упала"; exit 1; fi
         cp bin/3proxy /usr/local/bin/3proxy
         chmod +x /usr/local/bin/3proxy
         cd /
@@ -722,10 +751,11 @@ if [ "$INSTALL_3PROXY" = "1" ]; then
         log "3proxy скомпилирован → /usr/local/bin/3proxy"
     fi
 
+    JOURNAL_PHASE=proxy
     step "Конфиг 3proxy"
     [[ -s /etc/ssl/private/cert.crt && -s /etc/ssl/private/private.key ]] &&
         openssl x509 -in /etc/ssl/private/cert.crt -noout -checkhost "$DOMAIN" | grep -q 'does match' ||
-        { err "Для HTTPS-прокси нужен сертификат домена ноды"; exit 1; }
+        { JOURNAL_FAILURE=cert; err "Для HTTPS-прокси нужен сертификат домена ноды"; exit 1; }
     python3 -IB -c 'import ipaddress,sys; assert all(ipaddress.IPv4Network(s).prefixlen for s in sys.argv[1].split(","))' "$PROXY_ALLOWED_IP" || exit 1
     id proxy >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin -d /var/lib/3proxy proxy
     mkdir -p /etc/3proxy /var/log/3proxy /var/lib/3proxy
@@ -743,6 +773,7 @@ if [ "$INSTALL_3PROXY" = "1" ]; then
     chown root:proxy /etc/3proxy/3proxy.cfg
     log "Конфиг 3proxy создан"
 
+    JOURNAL_PHASE=proxy
     step "systemd-unit для 3proxy"
     cp -v "$REPO_ROOT/proxy/3proxy.service" /etc/systemd/system/3proxy.service
     install -m 0600 "$REPO_ROOT/proxy/tls.py" /etc/3proxy/tls.py
@@ -758,6 +789,7 @@ if [ "$INSTALL_3PROXY" = "1" ]; then
         install_event proxy
         log "3proxy запущен через TLS на 8888/tcp"
     else
+        journal_report warning proxy proxy_down "$?"
         err "3proxy не запустился. journalctl -u 3proxy"
         err "Проверьте службу 3proxy локально."
     fi
@@ -767,6 +799,7 @@ fi
 # ШАГ 7: fail2ban + наши nginx-фильтры
 # ═════════════════════════════════════════════════════════════════════════════
 if [ "$INSTALL_FAIL2BAN" = "1" ]; then
+    JOURNAL_PHASE=fail2ban
     step "Установка fail2ban + nginx-фильтров"
     apt-get install -y -qq fail2ban
 
@@ -779,7 +812,7 @@ if [ "$INSTALL_FAIL2BAN" = "1" ]; then
     systemctl enable fail2ban
     systemctl restart fail2ban
     sleep 2
-    fail2ban-client status 2>/dev/null || warn "fail2ban-client недоступен, проверь руками"
+    fail2ban-client status 2>/dev/null || warn fail2ban_status "fail2ban-client недоступен, проверь руками"
     log "fail2ban активен с 4 jail'ами"
 fi
 
@@ -793,7 +826,7 @@ fi
 # Поддержаны обе БД панели (PostgreSQL/SQLite) — тип определяется автоматически.
 isolate_panel_behind_nginx() {
     local NGINX_SITE=/etc/nginx/sites-available/appaz
-    [ -f "$NGINX_SITE" ] || { warn "Конфиг nginx $NGINX_SITE не найден — пропускаю"; return 1; }
+    [ -f "$NGINX_SITE" ] || { warn nginx_check "Конфиг nginx $NGINX_SITE не найден — пропускаю"; return 1; }
 
     local path port backup tmp
     path=$(xui_settings_db "SELECT value FROM settings WHERE key='webBasePath';") || return 1
@@ -824,20 +857,20 @@ isolate_panel_behind_nginx() {
     # by nginx matches webDomain even if the master connects by IP.
     xui_set webListen 127.0.0.1 webDomain "$DOMAIN" || exit 1
     systemctl restart x-ui && xui_wait_tls "$port" && xui_check_api "$path" ||
-        { err "Ошибка проверки 3x-ui после изоляции. Регистрация остановлена."; exit 1; }
+        { JOURNAL_FAILURE=panel_tls; err "Ошибка проверки 3x-ui после изоляции. Регистрация остановлена."; exit 1; }
     log "3x-ui доступна через HTTPS на 443, API проверен."
 }
 
 # NAT + UFW для Hysteria2 Port Hopping (udp 20000-30000 → 443).
 setup_port_hopping() {
     local BR=/etc/ufw/before.rules
-    [ -f "$BR" ] || { warn "$BR не найден — пропускаю port hopping"; return 1; }
+    [ -f "$BR" ] || { warn hopping "$BR не найден — пропускаю port hopping"; return 1; }
 
     ufw allow 20000:30000/udp comment 'Hysteria2 port hopping' >/dev/null 2>&1 || true
     log "ufw: открыт диапазон 20000:30000/udp"
 
     if grep -q "dport 20000:30000" "$BR"; then
-        warn "NAT-правило port hopping уже есть в $BR — пропускаю вставку"
+        log "NAT-правило port hopping уже есть в $BR — пропускаю вставку"
     else
         cp -a "$BR" "${BR}.bak.$(date +%s)"
         awk '/^\*filter/ && !ins {
@@ -854,7 +887,7 @@ setup_port_hopping() {
     if ufw reload >/dev/null 2>&1; then
         log "Port hopping активен: udp 20000-30000 → Hysteria2 (443)"
     else
-        warn "ufw reload не прошёл — проверь /etc/ufw/before.rules вручную"
+        warn hopping "ufw reload не прошёл — проверь /etc/ufw/before.rules вручную"
         return 1
     fi
     return 0
@@ -862,6 +895,7 @@ setup_port_hopping() {
 
 # ── Интерактивные вопросы (пропускаются в --auto и без терминала) ────────────
 if [ "$AUTO" != "1" ]; then
+    JOURNAL_PHASE=panel
     step "Оптимизация безопасности и маршрутизации (опционально)"
 
     # 8.1 Изоляция панели — только если ставились и nginx, и 3x-ui.
@@ -870,7 +904,7 @@ if [ "$AUTO" != "1" ]; then
         if [[ "${ANS_ISO:-N}" =~ ^[Yy] ]]; then
             # PANEL_ISOLATED=1 → enroll ниже пошлёт в карточку порт 443 (панель теперь
             # доступна ТОЛЬКО через nginx:443 + base_path; raw webPort слушает 127.0.0.1).
-            if isolate_panel_behind_nginx; then PANEL_ISOLATED=1; else warn "Изоляция панели не завершилась — проверь вручную"; fi
+            if isolate_panel_behind_nginx; then PANEL_ISOLATED=1; else warn panel_tls "Изоляция панели не завершилась — проверь вручную"; fi
         else
             log "Изоляция панели пропущена (панель осталась как есть)"
         fi
@@ -886,7 +920,7 @@ if [ "$AUTO" != "1" ]; then
         read -p "Настроить UFW + Port Hopping (20000-30000/udp → Hysteria2 443)? [y/N] " ANS_HOP || ANS_HOP=""
         fi
         if [[ "${ANS_HOP:-N}" =~ ^[Yy] ]]; then
-            setup_port_hopping || warn "Настройка port hopping не завершилась — проверь вручную"
+            setup_port_hopping || warn hopping "Настройка port hopping не завершилась — проверь вручную"
         else
             log "Port hopping пропущен"
         fi
@@ -901,12 +935,13 @@ fi
 # $REPO_ROOT релокатабелен → AGENT_PATH указывает на node-agent.sh текущей раскладки
 # (/opt/appaz-vpn мастер-путь или git-путь). Личный SSH-ключ мастера сюда не попадает.
 if [ -n "$BACKEND_NODE_PUBKEY" ]; then
+    JOURNAL_PHASE=agent
     step "Backend SSH-доступ (forced-command node-agent.sh)"
     if AGENT_PATH="$REPO_ROOT/deploy/node-agent.sh" \
          bash "$REPO_ROOT/deploy/install-backend-key.sh" "$BACKEND_NODE_PUBKEY"; then
         log "backend-ключ установлен — бэкенд сможет подключиться к ноде по SSH"
     else
-        warn "install-backend-key.sh не отработал — поставь ключ вручную (docs/11)"
+        warn agent_key "install-backend-key.sh не отработал — поставь ключ вручную (docs/11)"
     fi
 fi
 
@@ -1018,11 +1053,21 @@ if [ "$INSTALL_XUI" = "1" ] && [ "$ROLE" != "bridge" ] \
    && [ -f "$SCRIPT_DIR/apply-templates.sh" ]; then
     if [[ "$AUTO" != 1 ]]; then
         rc=0
+        JOURNAL_PHASE=templates
         CHOOSE_TEMPLATES=1 NODE_DOMAIN="$DOMAIN" bash "$SCRIPT_DIR/apply-templates.sh" || rc=$?
+        if managed && [[ -s "$INSTALL_STATE/tpl-events" ]]; then
+            while read -r reason tid http; do
+                case "$reason" in
+                    empty) journal_report info templates empty ;;
+                    tpl_invalid|tpl_exists|tpl_port|tpl_api|tpl_restart|tpl_list|nginx_check)
+                        journal_report warning templates "$reason" "" "" "$tid" "$http" ;;
+                esac
+            done <"$INSTALL_STATE/tpl-events"
+        fi
         case "$rc" in
-            0) install_event templates ;;
-            20) log "Подключения можно создать позже из админки." ;;
-            *) INSTALL_WARNINGS=1; warn "Не удалось применить шаблоны" ;;
+            0) [[ -s "${INSTALL_STATE:-}/tpl-events" ]] || install_event templates ;;
+            20) journal_report warning templates tpl_skip 20; log "Подключения можно создать позже из админки." ;;
+            *) journal_report warning templates tpl_failed "$rc"; echo "[!] Не удалось применить шаблоны" ;;
         esac
     fi
 fi
@@ -1033,11 +1078,12 @@ fi
 # Гейт на мастере — NODE_ENROLL_ENABLED (деф. off → 404; тогда просто предупредим).
 if [ "$INSTALL_XUI" = "1" ] && [ "$ROLE" != "bridge" ] \
    && command -v enroll_available >/dev/null 2>&1 && enroll_available; then
+    JOURNAL_PHASE=enroll
     if ask_yn "Добавить/обновить карточку этой ноды на мастере?" N; then
         _mode=new; _cid=""
         if ask_yn "Изменить СУЩЕСТВУЮЩУЮ карточку (а не создавать новую)?" N; then
             _mode=edit
-            _cid=$(enroll_choose_card) || { err "Не удалось выбрать карточку. Регистрация остановлена."; exit 1; }
+            _cid=$(enroll_choose_card) || { JOURNAL_FAILURE=selection; err "Не удалось выбрать карточку. Регистрация остановлена."; exit 1; }
         fi
         if managed && [[ -n "${FLAG_ID:-}" ]]; then
             # Re-resolve the menu position after a possible reorder on the master.
@@ -1053,7 +1099,7 @@ if [ "$INSTALL_XUI" = "1" ] && [ "$ROLE" != "bridge" ] \
         _eptok=$(xui_result_get XUI_API_TOKEN 2>/dev/null)
         _eplogin=$(xui_result_get XUI_USERNAME 2>/dev/null)
         if [[ -z "$_eplogin" || -z "$_eppass" ]]; then
-            warn "Доступ к веб-панели не найден в install-result.env. Регистрирую только API."
+            warn panel_login "Доступ к веб-панели не найден в install-result.env. Регистрирую только API."
             _eppass=""
         fi
         # Панель за nginx (изолирована) → raw webPort слушает 127.0.0.1, снаружи мёртв;
@@ -1073,23 +1119,23 @@ if [ "$INSTALL_XUI" = "1" ] && [ "$ROLE" != "bridge" ] \
         unset _epl
         if enroll_ok "$_eresp"; then
             install_event enroll
+            if jq -e '.egress != null' >/dev/null 2>&1 <<<"$_eresp"; then
+                journal_egress "$(jq -r '.egress | if .skipped then "skipped:" elif .dry_run then "dry" elif .ok then "live"
+                    elif .gw.ok == false then "fail:бек: " + (.gw.msg // "")
+                    elif .via.ok == false then "fail:exit: " + (.via.msg // "")
+                    else "fail:" + (.error // "") end' <<<"$_eresp")"
+            fi
             log "✓ Карточка на мастере обновлена ($_mode): $_eresp"
             log "  Дозаполни в Админке пулы/тариф и включи ноду (новая создаётся выключенной)."
         else
-            INSTALL_WARNINGS=1
-            warn "Не удалось зарегистрировать ноду автоматически: ${_eresp:-нет ответа}."
-            warn "  disabled → включи NODE_ENROLL_ENABLED (+рестарт sihaweb); token_locked →"
-            warn "  у токена пароль, подними ноду через bootstrap со вводом пароля; card_not_found →"
-            warn "  нет карточки с таким id. Либо заведи карточку вручную в Админке."
+            warn enroll_failed "Не удалось зарегистрировать ноду автоматически: ${_eresp:-нет ответа}."
+            log "  disabled → включи NODE_ENROLL_ENABLED (+рестарт sihaweb); token_locked →"
+            log "  у токена пароль, подними ноду через bootstrap со вводом пароля; card_not_found →"
+            log "  нет карточки с таким id. Либо заведи карточку вручную в Админке."
         fi
     fi
 fi
 
-if [[ "${INSTALL_WARNINGS:-0}" == 0 ]]; then
-    install_finish
-else
-    install_event error
-    warn "Установка завершена с ошибками. Проверьте шаблоны и регистрацию."
-fi
+install_finish
 tg_notify "Установка завершена"
 log "Готово за ${ELAPSED_MIN}m ${ELAPSED_SEC}s. Удачи."

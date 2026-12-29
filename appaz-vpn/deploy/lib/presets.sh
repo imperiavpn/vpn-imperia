@@ -4,16 +4,110 @@ managed() { [[ -n "${INSTALL_STATE:-}" && -s "$INSTALL_STATE/preset" ]]; }
 preset() { jq -er "$1" "$INSTALL_STATE/preset"; }
 install_call() {
     local action=$1 url reply
+    local -a retry=()
+    # The master may return 429 during a burst of template failures (24 requests/min).
+    if [[ "$action" == event || "$action" == finish ]]; then
+        retry=(--fail --retry 2 --retry-delay 3 --retry-max-time 12)
+    fi
     url="${NOTIFY_RELAY_URL%/api/node-notify}/api/node/install/$action"
     [[ "$url" == https://* ]] || return 1
     reply=$(jq -sc '.[0]+.[1]' "$INSTALL_STATE/auth" - |
-        curl -q -4 --noproxy '*' -sS --max-time 100 -H 'Content-Type: application/json' \
+        curl -q -4 --noproxy '*' -sS --max-time "${INSTALL_TIMEOUT:-100}" "${retry[@]}" -H 'Content-Type: application/json' \
         --data-binary @- "$url") || return 1
     if ! jq -e 'type=="object" and (has("error")|not)' >/dev/null <<<"$reply"; then
         jq -r '.error // "Ошибка API мастера"' <<<"$reply" >&2 2>/dev/null || true
         return 1
     fi
     printf '%s' "$reply"
+}
+# Diagnostics are separate from Telegram. Never serialize $*, BASH_COMMAND, stderr,
+# command arguments or API replies. The master renders only known codes and numbers.
+journal_send() {
+    local payload=$1 INSTALL_TIMEOUT=6
+    install_call event <<<"$payload" >/dev/null 2>&1
+}
+journal_report() {
+    [[ -s "${INSTALL_STATE:-}/auth" && -n "${INSTALL_STATE:-}" ]] || return 0
+    local level=$1 phase=$2 reason=$3 rc=${4:-null} line=${5:-null} template=${6:-null} http=${7:-null}
+    local setup=${8:-false} uid payload role=${INSTALL_ROLE:-${JOURNAL_ROLE:-}}
+    [[ "$rc" =~ ^(0|[1-9][0-9]{0,2})$ && "$rc" -le 255 ]] || rc=null
+    [[ "$line" =~ ^[1-9][0-9]{0,4}$ ]] || line=null
+    [[ "$template" =~ ^[1-9][0-9]{0,8}$ ]] || template=null
+    [[ "$http" =~ ^[1-5][0-9]{2}$ ]] || http=null
+    [[ "$role" == exit || "$role" == bridge || "$role" == bek ]] || role=""
+    local command=""
+    if [[ "$level" == error ]]; then
+        case "${JOURNAL_COMMAND:-}" in
+            curl|jq|openssl|sshd|nginx|systemctl|ufw|apt-get|git|make|install|cp|sed|python3|acme.sh|bash|ip|sysctl|tar)
+                command=$JOURNAL_COMMAND ;;
+        esac
+    fi
+    uid=$(tr -d '-' </proc/sys/kernel/random/uuid) || return 0
+    printf -v payload '{"event":"diagnostic","journal_only":true,"uid":"%s","level":"%s","phase":"%s","reason":"%s","role":"%s","rc":%s,"line":%s,"template":%s,"http":%s,"setup":%s,"command":"%s"}' \
+        "$uid" "$level" "$phase" "$reason" "$role" "$rc" "$line" "$template" "$http" "$setup" "$command"
+    if ! journal_send "$payload"; then
+        printf '%s\n' "$payload" >>"$INSTALL_STATE/retry" || :
+        echo "Не удалось записать диагностику на мастере." >&2
+    fi
+    return 0
+}
+journal_flush() {
+    [[ -s "${INSTALL_STATE:-}/retry" && -n "${INSTALL_STATE:-}" ]] || return 0
+    local payload
+    while IFS= read -r payload; do
+        journal_send "$payload" || return 1
+    done <"$INSTALL_STATE/retry"
+    : >"$INSTALL_STATE/retry"
+}
+journal_exit() {
+    local status=$1 line=$2
+    trap - ERR EXIT HUP INT TERM
+    if [[ -n "${INSTALL_STATE:-}" && "$status" != 0 && ! -e "$INSTALL_STATE/closed" ]]; then
+        journal_flush || :
+        journal_report error "${JOURNAL_PHASE:-init}" "${JOURNAL_FAILURE:-aborted}" "${JOURNAL_RC:-$status}" "${JOURNAL_LINE:-$line}"
+        journal_flush || :
+    fi
+    install_cleanup
+    exit "$status"
+}
+journal_guard() {
+    trap 'journal_exit "$?" "$LINENO"' EXIT
+    trap 'JOURNAL_FAILURE=signal; exit 129' HUP
+    trap 'JOURNAL_FAILURE=signal; exit 130' INT
+    trap 'JOURNAL_FAILURE=signal; exit 143' TERM
+}
+journal_egress() {
+    # Input is the parsed status, never forwarded to the master.
+    local reason=egress_unknown status=$1 rc="" setup=false
+    case "$status" in
+        live) journal_report info egress live; return 0 ;;
+        dry) reason=dry ;;
+        skipped:*) reason=skipped ;;
+        fail:exit:*) reason=egress_exit ;;
+        fail:бек:*) reason=egress_back ;;
+    esac
+    if [[ "$status" =~ setup-egress\.sh[[:space:]]+rc=([0-9]{1,3})([^0-9]|$) ]]; then
+        rc=${BASH_REMATCH[1]}; setup=true
+    elif [[ "$status" =~ (^|[[:space:]])rc=([0-9]{1,3})([^0-9]|$) ]]; then
+        rc=${BASH_REMATCH[2]}
+    fi
+    journal_report warning egress "$reason" "$rc" "" "" "" "$setup"
+}
+journal_network() {
+    local text problem
+    while IFS= read -r text; do
+        printf '%s\n' "$text"
+        case "$text" in
+            *"не определились"*|*"re-pin не удался"*) problem=gateway ;;
+            *"nginx -t не прошёл"*|*"nginx: не нашёл"*|*"nginx: не смог"*) problem=nginx_check ;;
+            *"не удалось включить logrotate"*) problem=logrotate ;;
+            *"snapd"*"не удалось"*|*"snapd"*"не смог"*) problem=snap ;;
+            *"[!]"*) problem=stabilize ;;
+            *) continue ;;
+        esac
+        journal_report warning network "$problem"
+    done
+    return 0
 }
 install_event() {
     managed || return 0
@@ -25,7 +119,8 @@ install_event() {
         journal=true
     fi
     reply=$(printf '{"event":"%s","role":"%s","journal_only":%s}' "$1" "${INSTALL_ROLE:-}" "$journal" |
-        install_call event) || { echo "Не удалось записать этап на мастере. Установка продолжается." >&2; reply='{}'; }
+        install_call event) || { journal_report warning "${JOURNAL_PHASE:-init}" delivery
+        echo "Не удалось записать этап на мастере. Установка продолжается." >&2; reply='{}'; }
     if [[ "${DIRECT_READY:-0}" == 1 ]]; then
         direct_event "$1" || echo "Нода не смогла отправить уведомление. Установка продолжается." >&2
         return 0
@@ -86,6 +181,7 @@ install_start() {
     fi
     INSTALL_STATE=$(mktemp -d /run/imperia-install.XXXXXXXX) || exit 1
     export INSTALL_STATE
+    JOURNAL_PHASE=preset
     trap install_cleanup EXIT
     printf '%s\n%s\n%s\n' "$NOTIFY_RELAY_TOKEN" "${code:-}" "$grant" | jq -Rn '{token:input,code:input,grant:input}' >"$INSTALL_STATE/auth"
     unset grant
@@ -93,6 +189,7 @@ install_start() {
     session=$(install_call start <<<'{}' | jq -er '.session|select(length>30)') || exit 1
     printf '%s\n%s\n' "$NOTIFY_RELAY_TOKEN" "$session" | jq -Rn '{token:input,session:input}' >"$INSTALL_STATE/auth"
     unset session
+    journal_guard
     install_call preset <<<'{}' >"$INSTALL_STATE/preset" || exit 1
     preset .ssh >/dev/null || exit 1
     log "Сессия установки открыта, пресет получен."
@@ -100,15 +197,26 @@ install_start() {
 }
 install_cleanup() {
     if [[ ${INSTALL_STATE:-} =~ ^/run/imperia-install\.[a-zA-Z0-9]{8}$ ]]; then
-        rm -f "$INSTALL_STATE"/{preset,auth,key,wrapped,pending,tg-key}
+        rm -f "$INSTALL_STATE"/{preset,auth,key,wrapped,pending,tg-key,retry,tpl-events,closed}
         rmdir "$INSTALL_STATE" || true
     fi
 }
 install_finish() {
     managed || return 0
+    if ! journal_flush; then
+        echo "Часть диагностики не доставлена. Завершение не подтверждено." >&2
+        journal_report error "${JOURNAL_PHASE:-deploy}" finish
+        return 0
+    fi
     install_event done
+    journal_flush || { journal_report error "${JOURNAL_PHASE:-deploy}" finish; return 0; }
     unset DIRECT_BOT DIRECT_CHAT
-    install_call finish <<<'{}' >/dev/null || warn "Не удалось закрыть сессию на мастере"
+    if install_call finish <<<'{}' >/dev/null; then
+        : >"$INSTALL_STATE/closed"
+    else
+        journal_report error "${JOURNAL_PHASE:-deploy}" finish
+        echo "Не удалось закрыть сессию на мастере" >&2
+    fi
 }
 select_country() {
     _flag=""; export FLAG_CODE="" FLAG_EMOJI=""
@@ -132,7 +240,7 @@ select_zone() {
     managed && [[ "$FLAG_CODE" =~ ^[A-Z]{2}$ ]] && preset .cloudflare >/dev/null || return 0
     local list choice
     ask_yn "Создать домен через Cloudflare (нет — ввести вручную)?" Y || return 0
-    list=$(install_call zones <<<'{}' | jq -er '.zones[]') || { err "Нет доступных зон Cloudflare"; exit 1; }
+    list=$(install_call zones <<<'{}' | jq -er '.zones[]') || { JOURNAL_FAILURE=dns_zone; err "Нет доступных зон Cloudflare"; exit 1; }
     printf '%s\n' "$list" | nl -w2 -s') '
     read -r -p "Номер зоны Cloudflare (Enter — домен вручную): " choice
     [[ -n "$choice" ]] || return 0
@@ -144,9 +252,10 @@ install_dns() {
     local ip result
     ip=$(preset .ip)
     ip -o -4 addr show scope global | awk '{split($4,a,"/");print a[1]}' | grep -Fx "$ip" >/dev/null ||
-        { err "Исходящий IP не совпадает с адресом интерфейса. Проверьте NAT и домен вручную."; exit 1; }
+        { JOURNAL_FAILURE=dns_mismatch; err "Исходящий IP не совпадает с адресом интерфейса. Проверьте NAT и домен вручную."; exit 1; }
     until result=$(jq -nc --arg ip "$ip" --arg zone "$ZONE" --arg country "$FLAG_CODE" --argjson flag "$FLAG_ID" \
         '{ip:$ip,zone:$zone,country:$country,flag:$flag}' | install_call dns); do
+        journal_report warning dns dns_retry
         ask_yn "Повторить запрос того же имени на мастере?" Y || exit 1
     done
     DOMAIN=$(jq -er .domain <<<"$result")

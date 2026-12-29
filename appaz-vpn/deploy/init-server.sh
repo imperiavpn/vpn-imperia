@@ -25,7 +25,13 @@ DEPLOY="$SCRIPT_DIR/deploy.sh"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
 log()  { echo -e "${GREEN}[+]${NC} $*"; }
-warn() { echo -e "${YELLOW}[!]${NC} $*"; }
+warn() {
+    local status=$? reason=$1
+    shift
+    echo -e "${YELLOW}[!]${NC} $*"
+    [[ "$status" != 0 ]] || status=""
+    journal_report warning "${JOURNAL_PHASE:-init}" "$reason" "$status" "${BASH_LINENO[0]}"
+}
 err()  { echo -e "${RED}[✗]${NC} $*" >&2; }
 step() { echo -e "\n${BLUE}═══ $* ═══${NC}\n"; }
 
@@ -55,12 +61,12 @@ hand_off() {
 # по IPIP proto4) добавит setup-egress.sh ROLE=gw, когда exit настроит бек («Привязать бек»).
 bek_firewall_lockdown() {
     command -v ufw >/dev/null 2>&1 || apt-get install -y ufw >/dev/null 2>&1 || true
-    command -v ufw >/dev/null 2>&1 || { warn "ufw недоступен — лишние порты не закрыл (сделай вручную)."; return 0; }
+    command -v ufw >/dev/null 2>&1 || { warn partial "ufw недоступен — лишние порты не закрыл (сделай вручную)."; return 0; }
     local p="${PORT:-${SSH_PORT:-22}}"
-    ufw allow "${p}/tcp" >/dev/null 2>&1 || true          # SSH ПЕРВЫМ (анти-локаут)
-    ufw default deny incoming >/dev/null 2>&1 || true
-    ufw default allow outgoing >/dev/null 2>&1 || true
-    yes | ufw enable >/dev/null 2>&1 || ufw --force enable >/dev/null 2>&1 || true
+    ufw allow "${p}/tcp" >/dev/null 2>&1 || journal_report warning ufw partial "$?"          # SSH ПЕРВЫМ (анти-локаут)
+    ufw default deny incoming >/dev/null 2>&1 || journal_report warning ufw partial "$?"
+    ufw default allow outgoing >/dev/null 2>&1 || journal_report warning ufw partial "$?"
+    yes | ufw enable >/dev/null 2>&1 || ufw --force enable >/dev/null 2>&1 || journal_report warning ufw partial "$?"
     log "✓ ufw: вход закрыт (allow только SSH :$p). Egress-правило от exit добавит «Привязать бек»."
 }
 
@@ -71,12 +77,12 @@ bek_firewall_lockdown() {
 install_egress_pubkey() {
     local ak=/root/.ssh/authorized_keys url line
     command -v curl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 \
-        || { warn "нет curl/jq — egress-ключ авто не поставить (Админка → «Egress: ключ для бека»)."; return 1; }
+        || { warn key "нет curl/jq — egress-ключ авто не поставить (Админка → «Egress: ключ для бека»)."; return 1; }
     { [ -n "${NOTIFY_RELAY_URL:-}" ] && [ -n "${NOTIFY_RELAY_TOKEN:-}" ]; } \
-        || { warn "бек поднят не через мастер — egress-ключ поставь из Админки → «Egress: ключ для бека» в $ak."; return 1; }
+        || { warn key "бек поднят не через мастер — egress-ключ поставь из Админки → «Egress: ключ для бека» в $ak."; return 1; }
     url="${NOTIFY_RELAY_URL%/api/node-notify}/api/node/egress-pubkey"
     line=$(curl -fsSL "$url?token=$NOTIFY_RELAY_TOKEN" 2>/dev/null | jq -r '.bek_line // empty' 2>/dev/null)
-    [ -n "$line" ] || { warn "egress-ключ не получен ($url) — включён ли NODE_ENROLL_ENABLED? Иначе Админка → «Egress: ключ для бека»."; return 1; }
+    [ -n "$line" ] || { warn key "egress-ключ не получен ($url) — включён ли NODE_ENROLL_ENABLED? Иначе Админка → «Egress: ключ для бека»."; return 1; }
     line="${line//\/opt\/vpn-billing\/appaz-vpn\/deploy\/node-agent.sh/$SCRIPT_DIR/node-agent.sh}"
     mkdir -p /root/.ssh; chmod 700 /root/.ssh; touch "$ak"; chmod 600 "$ak"
     if grep -qF "$line" "$ak"; then log "✓ egress-ключ уже стоит в $ak."
@@ -96,33 +102,37 @@ bek_ensure_deps() {
     if command -v curl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
         log "✓ curl+jq установлены."
     else
-        warn "curl/jq не установились (проверь сеть/apt) — egress-ключ, привязка и egress-gw их требуют."
+        warn deps "curl/jq не установились (проверь сеть/apt) — egress-ключ, привязка и egress-gw их требуют."
     fi
 }
 
 run_back() {
     local IBK="$SCRIPT_DIR/install-backend-key.sh" rc=0
+    JOURNAL_PHASE=bek
     step "Бек (egress-шлюз): egress-ключ + закрытие портов + агент (deploy.sh пропускаю)"
     # 0) Зависимости (curl+jq) — ДО всего: без них нет ни ключа, ни enroll-JSON, ни egress-gw.
     bek_ensure_deps
     # 1) Закрыть лишние порты (allow только SSH).
+    JOURNAL_PHASE=ufw
     bek_firewall_lockdown
+    JOURNAL_PHASE=bek
     # 2) egress-ПУБЛИЧНЫЙ ключ (АВТО с мастера) — exit рулит беком; без ручной вставки.
-    install_egress_pubkey || rc=1
+    install_egress_pubkey || { rc=1; JOURNAL_FAILURE=key; }
     # 3) backend-ключ (ЛЕГАСИ путь мастер→бек, если EGRESS_VIA_EXIT_ENABLED выключен) — опционально.
     if [ -n "${BACKEND_NODE_PUBKEY:-}" ] && [ -f "$IBK" ]; then
         AGENT_PATH="$SCRIPT_DIR/node-agent.sh" bash "$IBK" "$BACKEND_NODE_PUBKEY" \
             && log "✓ backend-ключ тоже установлен (легаси прямой путь мастер→бек)." \
-            || warn "backend-ключ не поставился (не критично при egress-via-exit)."
+            || warn agent_key "backend-ключ не поставился (не критично при egress-via-exit)."
     fi
     log "✓ Бек готов (агент + egress-ключ + ufw). deploy.sh НЕ нужен — пропускаю."
+    JOURNAL_PHASE=egress
     # Саморегистрация: прикрепить бек к карточке exit на мастере по её id (enroll-bek).
     # shellcheck source=/dev/null
     [ -f "$SCRIPT_DIR/lib/enroll.sh" ] && . "$SCRIPT_DIR/lib/enroll.sh"
     if command -v enroll_available >/dev/null 2>&1 && enroll_available; then
         if ask_yn "Прикрепить этот бек к карточке EXIT-ноды на мастере сейчас?" N; then
             local _cid
-            _cid=$(enroll_choose_card bek) || { err "EXIT не выбран. Привязка отменена."; install_event error; return 1; }
+            _cid=$(enroll_choose_card bek) || { err "EXIT не выбран. Привязка отменена."; JOURNAL_FAILURE=selection; return 1; }
             local _bip _bport _pl _resp _egst
             _bip=$(enroll_public_ip); _bport=$(enroll_sshd_port)
             _pl=$(enroll_bek_payload "$NOTIFY_RELAY_TOKEN" "$_cid" "$_bip" "$_bport" "${SIHA_SERVER_NAME:-$(hostname)}")
@@ -142,24 +152,26 @@ run_back() {
                              elif ($e.via.ok == false) then "exit: " + ($e.via.msg // "?")
                              else ($e.error // $e.gw.msg // $e.via.msg // "см. логи мастера") end
                            ) end' 2>/dev/null)
+                journal_report info egress attached
+                journal_egress "$_egst"
                 case "$_egst" in
                     live) log "✓ egress ПОДНЯТ ВЖИВУЮ — клиентский трафик exit выходит через бек." ;;
-                    dry)  warn "  egress в DRY-RUN: флаг EGRESS_BACK_ENABLED выключен → туннель НЕ поднят."
-                          warn "  Включи в business_settings: EGRESS_BACK_ENABLED=true (+ EGRESS_VIA_EXIT_ENABLED=true), затем «Привязать бек (живьём)» ИЛИ перезапусти этот bootstrap — поднимется авто." ;;
-                    skipped:*) warn "  egress ПРОПУЩЕН: ${_egst#skipped:}. Включи NODE_SSH_ENABLED (Админка → Файлы → business_settings.json, hot), затем перепривяжи." ;;
-                    fail:*)    warn "  egress НЕ поднялся: ${_egst#fail:}. Проверь EGRESS_VIA_EXIT_ENABLED и доступность exit по SSH с мастера." ;;
+                    dry)  echo "[!]   egress в DRY-RUN: флаг EGRESS_BACK_ENABLED выключен → туннель НЕ поднят."
+                          log "  Включи в business_settings: EGRESS_BACK_ENABLED=true (+ EGRESS_VIA_EXIT_ENABLED=true), затем «Привязать бек (живьём)» ИЛИ перезапусти этот bootstrap — поднимется авто." ;;
+                    skipped:*) echo "[!]   egress ПРОПУЩЕН: ${_egst#skipped:}. Включи NODE_SSH_ENABLED (Админка → Файлы → business_settings.json, hot), затем перепривяжи." ;;
+                    fail:*)    echo "[!]   egress НЕ поднялся: ${_egst#fail:}. Проверь EGRESS_VIA_EXIT_ENABLED и доступность exit по SSH с мастера." ;;
                     *)         log "  egress: статус в карточке EXIT-ноды (Админка)." ;;
                 esac
             else
-                warn "Не удалось прикрепить бек автоматически: ${_resp:-нет ответа}."
-                warn "  Привяжи вручную: Админка → карточка EXIT-ноды → ⋮ → «Бек»: host=$_bip, SSH-порт=$_bport."
+                warn attach "Не удалось прикрепить бек автоматически: ${_resp:-нет ответа}."
+                log "  Привяжи вручную: Админка → карточка EXIT-ноды → ⋮ → «Бек»: host=$_bip, SSH-порт=$_bport."
             fi
         fi
     else
         log "  Привязка бека — в Админке: карточка EXIT-ноды → ⋮ → «Бек» (host=IP бека, SSH-порт)."
     fi
     install_notifications bek
-    if [[ "$rc" == 0 ]]; then install_finish; else install_event error; fi
+    if [[ "$rc" == 0 ]]; then install_finish; else JOURNAL_PHASE=bek; fi
     exit "$rc"
 }
 
@@ -169,6 +181,7 @@ run_back() {
 . "$SCRIPT_DIR/lib/presets.sh"
 . "$SCRIPT_DIR/lib/notify.sh"
 install_start
+JOURNAL_PHASE=init
 step "Начальная настройка сервера"
 if ! ask_yn "Произвести начальную настройку сервера (имя, обновления, SSH)?" N; then
     log "Начальную настройку пропускаю."
@@ -234,7 +247,11 @@ echo "    Без xray/панели — только агент; IPIP/NAT/ufw-loc
 echo "  • Обычная нода — полная установка (deploy.sh: nginx/xray/3x-ui/cert)."
 if ask_yn "Это БЕК (egress-шлюз)?" N; then
     IS_BACK=1
+    JOURNAL_ROLE=bek
+    journal_report info bek role
     log "Режим БЕК → подготовлю агент+ключ после базовой настройки; deploy.sh пропущу."
+else
+    JOURNAL_ROLE=exit
 fi
 
 # ── 2. nano + кириллица ─────────────────────────────────────────────────────
@@ -253,12 +270,13 @@ fi
 
 # ── 3. Обновление системы ───────────────────────────────────────────────────
 if ask_yn "Обновить систему (apt update && apt upgrade)?" Y; then
+    JOURNAL_PHASE=packages
     step "Обновление системы (неинтерактивно)"
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update </dev/null || warn "apt update завершился с ошибкой"
+    apt-get update </dev/null || warn update "apt update завершился с ошибкой"
     apt-get upgrade -y \
         -o Dpkg::Options::="--force-confdef" \
-        -o Dpkg::Options::="--force-confold" </dev/null || warn "apt upgrade завершился с ошибкой"
+        -o Dpkg::Options::="--force-confold" </dev/null || warn upgrade "apt upgrade завершился с ошибкой"
     log "Система обновлена (конфиги оставлены как есть)."
 fi
 
@@ -279,7 +297,7 @@ restore_ssh_config() {
         systemctl restart ssh >/dev/null 2>&1 || systemctl restart sshd >/dev/null 2>&1 ||
             { err "Не удалось перезапустить SSH после восстановления конфига."; return 1; }
     fi
-    warn "Возвращены предыдущие настройки SSH."
+    warn ssh_restore "Возвращены предыдущие настройки SSH."
 }
 
 harden_ssh() {
@@ -297,14 +315,14 @@ harden_ssh() {
         for f in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf /etc/cloud/cloud.cfg.d/99-siha-ssh-pwauth.cfg; do
             if [[ -f "$f" ]]; then cp --parents -a "$f" "$save/" || exit 1; fi
         done
-        trap 'restore_ssh_config; install_cleanup' EXIT
+        trap 'journal_status=$?; restore_ssh_config; journal_exit "$journal_status" "$LINENO"' EXIT
     fi
 
     # куда пишем: drop-in читается только если в sshd_config есть Include
     local TARGET=/etc/ssh/sshd_config.d/99-custom.conf
     mkdir -p /etc/ssh/sshd_config.d
     if ! grep -qiE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' /etc/ssh/sshd_config; then
-        warn "В /etc/ssh/sshd_config нет 'Include …/sshd_config.d/*.conf' — добавляю (иначе drop-in не читается)."
+        warn ssh_include "В /etc/ssh/sshd_config нет 'Include …/sshd_config.d/*.conf' — добавляю (иначе drop-in не читается)."
         printf '\nInclude /etc/ssh/sshd_config.d/*.conf\n' >> /etc/ssh/sshd_config
     fi
 
@@ -332,7 +350,7 @@ PubkeyAuthentication yes
 ClientAliveInterval 50
 ClientAliveCountMax 10
 EOF
-        warn "Открываю $TARGET в nano. Впиши нужное, сохрани (Ctrl+O, Enter) и выйди (Ctrl+X)."
+        log "Открываю $TARGET в nano. Впиши нужное, сохрани (Ctrl+O, Enter) и выйди (Ctrl+X)."
         nano "$TARGET"
     else
         if managed; then
@@ -363,6 +381,7 @@ EOF
         grep -E '^(ssh-|ecdsa-|sk-)' "$KEYS" 2>/dev/null | ssh-keygen -lf - >/dev/null 2>&1
     }
     if ! admin_key_exists && grep -qiE '^[[:space:]]*PasswordAuthentication[[:space:]]+no' "$TARGET"; then
+        journal_report warning ssh ssh_key
         err "⚠ В $KEYS нет ни одного SSH-ключа, а ты отключаешь вход по паролю = БЛОКИРОВКА доступа!"
         if ask_yn "Вставить публичный ключ сейчас?" Y; then
             mkdir -p /root/.ssh; chmod 700 /root/.ssh
@@ -372,7 +391,7 @@ EOF
         fi
     fi
     if ! admin_key_exists && grep -qiE '^[[:space:]]*PasswordAuthentication[[:space:]]+no' "$TARGET"; then
-        err "Не найден ключ администратора. Установка остановлена."
+        JOURNAL_FAILURE=ssh_key; err "Не найден ключ администратора. Установка остановлена."
         exit 1
     fi
 
@@ -385,7 +404,7 @@ EOF
     if grep -qiE '^[[:space:]]*PasswordAuthentication[[:space:]]+no' "$TARGET" \
        && command -v ssh_neutralize_pwauth >/dev/null 2>&1; then
         NEUTRAL="$(ssh_neutralize_pwauth "$TARGET" | tr '\n' ' ')"
-        [ -n "${NEUTRAL// /}" ] && warn "Нейтрализован конкурирующий 'PasswordAuthentication yes' в: $NEUTRAL"
+        [ -n "${NEUTRAL// /}" ] && warn ssh_override "Нейтрализован конкурирующий 'PasswordAuthentication yes' в: $NEUTRAL"
         ssh_cloudinit_pwauth_off
     fi
 
@@ -395,8 +414,8 @@ EOF
     command -v ssh_ensure_runtime_dir >/dev/null 2>&1 && ssh_ensure_runtime_dir \
         || mkdir -p /run/sshd 2>/dev/null || true
     if ! sshd -t; then
-        err "sshd -t: конфиг невалиден — НЕ перезапускаю ssh, чтобы не потерять доступ:"
-        warn "Поправь $TARGET и запусти установку заново, либо продолжай без смены SSH."
+        JOURNAL_FAILURE=ssh_config; err "sshd -t: конфиг невалиден — НЕ перезапускаю ssh, чтобы не потерять доступ:"
+        log "Поправь $TARGET и запусти установку заново, либо продолжай без смены SSH."
         return 1
     fi
 
@@ -406,7 +425,7 @@ EOF
         grep -qx "port $PORT" <<<"$effective" || exit 1
         if [ "$auth" = no ]; then
             grep -qx "passwordauthentication no" <<<"$effective" && grep -qx "kbdinteractiveauthentication no" <<<"$effective" &&
-                grep -qx "pubkeyauthentication yes" <<<"$effective" || { err "Проверьте sshd -T"; exit 1; }
+                grep -qx "pubkeyauthentication yes" <<<"$effective" || { JOURNAL_FAILURE=ssh_config; err "Проверьте sshd -T"; exit 1; }
         fi
         if command -v ufw >/dev/null; then ufw allow "$PORT/tcp" || exit 1; fi
     fi
@@ -414,9 +433,9 @@ EOF
     SSH_RESTART_ATTEMPTED=1
     systemctl disable --now ssh.socket >/dev/null 2>&1 || true
     systemctl restart ssh >/dev/null 2>&1 || systemctl restart sshd >/dev/null 2>&1 ||
-        { err "Не удалось перезапустить SSH."; exit 1; }
+        { JOURNAL_FAILURE=ssh_restart; err "Не удалось перезапустить SSH."; exit 1; }
     systemctl enable ssh >/dev/null 2>&1 || systemctl enable sshd >/dev/null 2>&1 || true
-    ss -H -ltnp "sport = :$PORT" | grep -q '"sshd"' || { err "sshd не слушает порт $PORT"; exit 1; }
+    ss -H -ltnp "sport = :$PORT" | grep -q '"sshd"' || { JOURNAL_FAILURE=ssh_restart; err "sshd не слушает порт $PORT"; exit 1; }
     log "SSH перезапущен, слушает порт $PORT."
 
     # deploy.sh прочитает это из env → ufw откроет правильный порт без вопроса
@@ -425,30 +444,33 @@ EOF
     # Истина — ЭФФЕКТИВНЫЙ конфиг (sshd -T), а не то, что мы записали в файл
     # (файл может проигрывать first-wins). Если пароль НЕ отключился — кричим.
     EFF_PW=""; command -v ssh_effective_pwauth >/dev/null 2>&1 && EFF_PW="$(ssh_effective_pwauth)"
-    warn "════════════════════════════════════════════════════════════════"
+    log "════════════════════════════════════════════════════════════════"
     if [ "$EFF_PW" = no ]; then
-        warn " SSH на порту $PORT. Вход по паролю: ОТКЛЮЧЁН (только ключи) — проверено sshd -T."
+        log " SSH на порту $PORT. Вход по паролю: ОТКЛЮЧЁН (только ключи) — проверено sshd -T."
     elif [[ "$auth" == yes && "$EFF_PW" == yes ]]; then
         log "Вход по паролю разрешён пресетом."
     elif [ -n "$EFF_PW" ]; then
+        journal_report warning ssh ssh_password
         err  " ⚠ SSH на порту $PORT, но sshd -T показывает PasswordAuthentication=$EFF_PW — пароль НЕ отключился!"
         err  "   Проверь конкурирующие файлы: grep -rniE 'passwordauthentication' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/"
     else
-        warn " SSH на порту $PORT. Вход по паролю: $(grep -qiE 'PasswordAuthentication[[:space:]]+no' "$TARGET" && echo 'в конфиге off' || echo 'оставлен включённым') (sshd -T недоступен для сверки)."
+        journal_report warning ssh ssh_password
+        log " SSH на порту $PORT. Вход по паролю: $(grep -qiE 'PasswordAuthentication[[:space:]]+no' "$TARGET" && echo 'в конфиге off' || echo 'оставлен включённым') (sshd -T недоступен для сверки)."
     fi
-    warn " Прежде чем продолжать — ПРОВЕРЬ доступ из НОВОГО окна:"
-    warn "     ssh -p $PORT root@<IP этого сервера>"
-    warn " Если сессия оборвётся — переподключись и вернись сюда:"
-    warn "     tmux -u attach -t appaz-deploy"
-    warn "════════════════════════════════════════════════════════════════"
+    log " Прежде чем продолжать — ПРОВЕРЬ доступ из НОВОГО окна:"
+    log "     ssh -p $PORT root@<IP этого сервера>"
+    log " Если сессия оборвётся — переподключись и вернись сюда:"
+    log "     tmux -u attach -t appaz-deploy"
+    log "════════════════════════════════════════════════════════════════"
     ask_yn "Вход через SSH на порту $PORT проверен в новом окне?" N ||
-        { err "Вход не подтверждён, установка остановлена."; exit 1; }
+        { JOURNAL_FAILURE=ssh_confirm; err "Вход не подтверждён, установка остановлена."; exit 1; }
 }
 
 if ask_yn "Настроить SSH (порт и вход по ключам)?" N; then
+    JOURNAL_PHASE=ssh
     harden_ssh || exit 1
     if managed; then
-        trap install_cleanup EXIT
+        journal_guard
         rm -rf -- "$INSTALL_STATE/ssh-backup"
     fi
     install_event ssh
@@ -458,8 +480,16 @@ fi
 # шлюза+MAC; IPv6 НЕ трогаем). Пин MAC шлюза permanent + neigh-лимиты v4/v6 + persist boot +
 # swap-если-нет + ufw-логи off. Без флуда у хостера — просто no-op (всё уже ок).
 if [ -f "$SCRIPT_DIR/net-stabilize.sh" ]; then
+    JOURNAL_PHASE=network
     step "Стабилизация сети (пин MAC шлюза + neigh-лимиты v4/v6 + swap-если-нет)"
-    bash "$SCRIPT_DIR/net-stabilize.sh" || warn "net-stabilize завершился с ошибкой — не критично, продолжаю."
+    bash "$SCRIPT_DIR/net-stabilize.sh" | journal_network
+    net_status=${PIPESTATUS[0]}
+    if (( net_status )); then
+        echo "net-stabilize завершился с ошибкой — не критично, продолжаю."
+        journal_report warning network stabilize "$net_status"
+    else
+        journal_report info network stabilized 0
+    fi
 fi
 
 # БЕК → только агент+ключ (минует deploy.sh). Обычная нода → полная установка (deploy.sh).

@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 from core import services, owner
+from stores.install_diagnostics import PHASES
 
 EVENTS = {"start":"Начата установка", "ssh":"SSH настроен", "dns":"DNS настроен",
           "ufw":"UFW настроен", "ssl":"Сертификат выпущен", "nginx":"nginx запущен",
@@ -72,6 +73,8 @@ async def install_servers(conn, *, for_bek=False):
 JOURNAL_SCHEMA = """
 ALTER TABLE node_install ADD COLUMN IF NOT EXISTS journal_cleared boolean NOT NULL DEFAULT false;
 ALTER TABLE node_install_stage ADD COLUMN IF NOT EXISTS recovered boolean NOT NULL DEFAULT false;
+ALTER TABLE node_install_stage ADD COLUMN IF NOT EXISTS level text NOT NULL DEFAULT 'info';
+ALTER TABLE node_install_stage ADD COLUMN IF NOT EXISTS details text NOT NULL DEFAULT '';
 -- Evidence from pre-journal installs can confirm a stage without its exact timestamp.
 ALTER TABLE node_install_stage ALTER COLUMN received_at DROP NOT NULL;
 CREATE INDEX IF NOT EXISTS node_install_journal_idx ON node_install(id DESC)
@@ -260,7 +263,7 @@ async def journal(conn, page=1, size=20):
                 FROM node_install WHERE session_hash IS NOT NULL AND NOT journal_cleared
                 ORDER BY id DESC LIMIT $1 OFFSET $2
             )
-            SELECT i.*,d.fqdn,e.stage,e.role,e.received_at,e.recovered
+            SELECT i.*,d.fqdn,e.stage,e.role,e.received_at,e.recovered,e.level,e.details
             FROM recent i LEFT JOIN node_dns d ON d.install_id=i.id
             LEFT JOIN node_install_stage e ON e.install_id=i.id
             ORDER BY i.id DESC,e.received_at""", size, (page-1)*size)
@@ -272,21 +275,34 @@ async def journal(conn, page=1, size=20):
                                expired=r["expired"], created=r["created"].isoformat(), role=None,
                                stages={}, legacy=r["events"])
         item = groups[key]
-        if r["stage"] in EVENTS:
-            item["stages"][r["stage"]] = dict(label=EVENTS[r["stage"]],
+        code = r["stage"] or ""
+        phase = code.split(":")[1] if code.startswith("diag:") else None
+        if code in EVENTS or phase in PHASES:
+            item["stages"][code] = dict(label=PHASES[phase][0] if phase else EVENTS[code],
+                level="error" if code == "error" else r["level"], details=r["details"] or EVENTS.get(code, ""),
                 time=r["received_at"].isoformat() if r["received_at"] else None, recovered=r["recovered"])
             item["role"] = r["role"] or item["role"]
     for item in groups.values():
         stages = item["stages"]
-        # The old relay stored stage codes alongside private delivery flags. Merge only
-        # known codes, preferring actual receipts. A valid session proves start and finish.
         for code in ["start", *item.pop("legacy"), *(["done"] if item["finished"] else [])]:
             if code in EVENTS and code not in stages:
-                stages[code] = dict(label=EVENTS[code], time=None, recovered=True)
-        if any(not entry["time"] for entry in stages.values()):
+                stages[code] = dict(label=EVENTS[code], time=None, recovered=True,
+                                    level="error" if code=="error" else "info", details=EVENTS[code])
+        if not any(k.startswith("diag:") for k in stages) and any(not e["time"] for e in stages.values()):
             item["stages"] = [stages[k] for k in EVENTS if k in stages]
         else:
-            item["stages"] = list(stages.values())
+            # Preserve repeated diagnostics in receipt order even if start/done were recovered.
+            item["stages"] = [stages["start"], *(v for k,v in stages.items() if k not in ("start","done"))]
+            if "done" in stages:
+                item["stages"].append(stages["done"])
+        item["warnings"] = sum(s["level"]=="warning" for s in item["stages"])
+        item["errors"] = sum(s["level"]=="error" for s in item["stages"])
+        if item["errors"]:
+            item["status"] = "error"
+        elif item["finished"]:
+            item["status"] = "warning" if item["warnings"] else "done"
+        else:
+            item["status"] = "expired" if item["expired"] else "running"
     return dict(installs=list(groups.values()), total=total, page=page, pages=pages, size=size)
 
 

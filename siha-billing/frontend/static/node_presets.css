@@ -40,3 +40,13 @@ dialog.panel-access::backdrop{background:#020817b8}
 #np-history button:disabled{opacity:.5;cursor:default}
 #np-history #np-journal-status:empty{display:none}
 #np-journal details .np-delete{margin-top:8px}
+
+#np-journal details{cursor:auto}
+#np-journal summary{cursor:pointer;line-height:1.9;font-variant-numeric:tabular-nums}
+#np-journal .np-badge{display:inline-block;margin-left:7px;padding:1px 8px;border-radius:6px;line-height:1.6;font-size:12px;font-weight:600;background:#27384e;color:#d4deed}
+#np-journal .np-done{color:#86efac;background:#14372f}
+#np-journal .np-running{color:#a7d7ff;background:#183656}
+#np-journal .np-event{padding:6px 10px;border-left:3px solid transparent;border-radius:4px}
+#np-journal .np-warning{color:#ffd47d;background:#392c18;border-color:#f5b942}
+#np-journal .np-error{color:#ffaaaa;background:#42222e;border-color:#ff7373}
+#np-journal .np-detail{display:block;margin-top:4px;font-size:13px;line-height:1.5;color:#e3eaf4;white-space:pre-wrap;overflow-wrap:anywhere}

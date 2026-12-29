@@ -30,16 +30,33 @@
       next.disabled=value||page>=pages;
       el('#np-older').disabled=el('#np-clear').disabled=value||!total;
     }
-    function entry(row,open){
+    const states={done:'Завершена',warning:'С предупреждениями',error:'Ошибка',running:'В процессе',expired:'Сессия истекла'};
+    function badge(kind,text){
+      const span=document.createElement('span');
+      span.className='np-badge np-'+kind;
+      span.textContent=text;
+      return span;
+    }
+    function entry(row){
       const group=document.createElement('details'), title=document.createElement('summary');
-      const state=row.finished?'Завершена':row.expired?'Сессия истекла':'Идёт установка';
-      title.textContent=['#'+row.id,row.domain,row.ip,row.role?.toUpperCase(),date(row.created),state].filter(Boolean).join(' · ');
+      const role=row.role==='bek'?'BACK':row.role?.toUpperCase();
+      title.textContent=['#'+row.id,row.domain,row.ip,role,date(row.created)].filter(Boolean).join(' · ');
+      title.append(badge(row.status,states[row.status]));
+      if(row.warnings) title.append(badge('warning','⚠ '+row.warnings));
+      if(row.errors) title.append(badge('error','✖ '+row.errors));
       group.dataset.installId=row.id;
       group.append(title);
-      group.open=open;
       for(const stage of row.stages){
         const line=document.createElement('p');
-        line.textContent=[stage.time?date(stage.time):'',stage.label,stage.recovered?'восстановлено':''].filter(Boolean).join(' · ');
+        line.className='np-event np-'+stage.level;
+        const level={warning:'⚠ Предупреждение',error:'✖ Ошибка'}[stage.level];
+        line.textContent=[stage.time?date(stage.time):'',level,stage.label,stage.recovered?'восстановлено':''].filter(Boolean).join(' · ');
+        if(stage.details && stage.details!==stage.label){
+          const body=document.createElement('span');
+          body.className='np-detail';
+          body.textContent=stage.details;
+          line.append(body);
+        }
         group.append(line);
       }
       if(row.finished||row.expired){
@@ -67,12 +84,10 @@
           result='Удалено записей — '+deleted+'.';
         }
         const data=await api({op:'journal',page:requested,size:Number(size.value)});
-        const shown=new Set(Array.from(target.querySelectorAll('details[open]'),item=>item.dataset.installId));
-        const keep=page===data.page&&data.installs.some(row=>shown.has(String(row.id)));
         page=data.page;
         pages=data.pages;
         total=data.total;
-        target.replaceChildren(...data.installs.map((row,i)=>entry(row,keep?shown.has(String(row.id)):i===0)));
+        target.replaceChildren(...data.installs.map(entry));
         if(!total) target.textContent='Установок пока нет';
         el('#np-count').textContent='Всего записей — '+total;
         el('#np-page').textContent='Страница '+page+' из '+pages;
