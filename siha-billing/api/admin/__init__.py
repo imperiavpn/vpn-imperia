@@ -31,7 +31,10 @@ from api.admin import raffles as _r_raffles
 from api.admin import conn_templates as _r_conn_templates
 from api.admin import server_flags as _r_server_flags
 
+from api.admin import project_settings as _project
+
 router = APIRouter()
+router.include_router(_project.router)
 for _sub in (_r_auth, _r_users, _r_tariffs, _r_policy, _r_raffles, _r_servers, _r_payments, _r_dashboard,
              _r_content, _r_debug_keys, _r_edge_domains, _r_node_tokens, _r_presets,
              _r_conn_templates, _r_server_flags):

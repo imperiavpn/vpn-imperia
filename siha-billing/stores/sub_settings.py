@@ -38,33 +38,13 @@ log = logging.getLogger("sub_settings")
 # определяет виджет в JS: "text" (по умолчанию) — <input>, "textarea"
 # — <textarea rows=8> (для длинных списков вроде per_app_list).
 DEFAULTS: dict[str, dict] = {
-    "profile_title": {
-        "title": "Название профиля",
-        "placeholder": "🛡️SihaVPN",
-        "default": "🛡️SihaVPN",
-    },
-    "profile_title_stopped": {
-        "title": "Название при остановке подписки",
-        "placeholder": "🛡️SihaVPN — Пополните баланс",
-        "default": "🛡️SihaVPN — Пополните баланс",
-    },
+
     "profile_update_interval": {
         "title": "Период автообновления (часы)",
         "placeholder": "24",
         "default": "24",
     },
-    "support_url": {
-        "title": "Кнопка «Поддержка» в подписке (TG-бот поддержки)",
-        "placeholder": "https://t.me/sihasupport_bot",
-        # Пусто → fallback на config.SUPPORT_URL (бот поддержки) при
-        # SUB_SUPPORT_BUTTONS_V2=True; «Канал/Бот» форков берётся из config.BOT_URL.
-        "default": "",
-    },
-    "web_page_url": {
-        "title": "Кнопка веб-кабинета",
-        "placeholder": "https://sihavpn.site",
-        "default": "",  # пусто → fallback на config.CABINET_BASE_URL
-    },
+
     # ── Per-app split tunneling (INCY-Android, docs/apps/incy/app-management.md) ──
     # Работает только на INCY-Android (клиент читает HTTP-заголовки
     # per-app-proxy-{enable,mode,list} — HAPP/v2raytun их не понимают).
@@ -121,6 +101,11 @@ async def _refresh_cache(conn=None) -> None:
 async def get(key: str, default: str | None = None, conn=None) -> str:
     """Значение настройки. Приоритет: БД (не-пустая) → default → DEFAULTS[key]
     → ''. Подгружает кеш при первом запросе или после истечения TTL."""
+    from stores import project_settings as project
+    if key in project.LINKED:
+        if project.revision() or key.startswith("profile_title"):
+            return project.title(project.LINKED[key])
+        return default or ""
     if (time.monotonic() - _CACHE_LOADED_AT) > _CACHE_TTL_SEC:
         await _refresh_cache(conn)
     raw = _CACHE.get(key, "").strip()

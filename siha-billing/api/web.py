@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import logging
+from stores import project_settings as project
 import time
 import uuid
 from core.time_utils import iso_utc, browser_zone, date_boundary
@@ -113,6 +114,7 @@ MAGIC_TOKEN_TTL_DAYS = 90   # sliding TTL: продлевается при ка�
 async def lifespan(app: FastAPI):
     log.info("Веб-сервер подключается к БД...")
     app.state.db = await db.create_pool()
+    project_task = await project.start(app.state.db)
     # Инвалидируем все time-based кеши при старте — чтобы изменения на панели
     # (новые/включённые/отключённые inbound'ы) подхватились без ожидания TTL.
     # devices.links_updated_at = NULL → следующий /sub запрос делает ресинк
@@ -169,6 +171,8 @@ async def lifespan(app: FastAPI):
         # каталог PROMETHEUS_MULTIPROC_DIR рос с каждым рестартом воркера, а
         # /metrics mmap'ит все файлы каталога → ответ деградирует.
         metrics.mark_process_dead()
+        project_task.cancel()
+        await asyncio.gather(project_task,return_exceptions=True)
         await app.state.db.close()
 
 
@@ -185,7 +189,7 @@ except Exception as e:
 # Swagger/ReDoc/OpenAPI наружу НЕ отдаём: домены обслуживают клиентов, а схема
 # API — готовая карта всех эндпоинтов для сканеров. В проекте /docs нигде не
 # используется (аудит дек-2026: публично отдавалось 75 КБ openapi.json).
-app = FastAPI(title="SihaVPN Cabinet", lifespan=lifespan,
+app = FastAPI(title="Customer API", lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
 # Sprint 5.A: security headers middleware (HSTS, CSP на HTML, anti-clickjacking).
 app.middleware("http")(security_headers.security_headers_middleware)
@@ -281,7 +285,8 @@ async def csrf_middleware(request: Request, call_next):
                 {"status": "error", "msg": "CSRF токен невалиден. Обновите страницу."},
                 status_code=403,
             )
-    return await call_next(request)
+    with project.pin():
+        return await call_next(request)
 
 
 @app.get("/api/csrf")
@@ -1582,7 +1587,7 @@ async def connect_page(request: Request, device_id: str):
             f'{"".join(cards)}'
         )
         return HTMLResponse(_doc_page("Подключение подписки", body,
-                                      title_full="Подключение | SihaVPN"))
+                                      title_full=f"Подключение | {project.brand()}"))
 
     # ── Экран конкретного приложения ──
     meta = app_registry.app_meta(app_id) or {}
@@ -1691,7 +1696,7 @@ async def connect_page(request: Request, device_id: str):
         f'setTimeout(function(){{c.classList.add("hidden")}},2000);}});}}</script>'
     )
     return HTMLResponse(_doc_page(f"Подключение — {app_title}", body,
-                                  title_full=f"Подключение {app_title} | SihaVPN"))
+                                  title_full=f"Подключение {app_title} | {project.brand()}"))
 
 
 @app.get("/unlock/{token}", response_class=HTMLResponse)
@@ -1705,7 +1710,7 @@ async def admin_ip_unlock(token: str, request: Request):
     from stores import admin_unlock
     if not config.ADMIN_UNLOCK_ENABLED:
         return HTMLResponse(_doc_page("Недоступно", "<p>Функция недоступна.</p>",
-                                      title_full="SihaVPN"), status_code=404)
+                                      title_full=project.brand()), status_code=404)
     ip = _real_ip(request)
     try:
         rl = await ratelimit.check("admin_unlock", ip)
@@ -1713,7 +1718,7 @@ async def admin_ip_unlock(token: str, request: Request):
             return HTMLResponse(_doc_page(
                 "Слишком часто",
                 f"<p>Слишком много попыток. Повтори через {rl.retry_after} сек.</p>",
-                title_full="SihaVPN"), status_code=429)
+                title_full=project.brand()), status_code=429)
     except Exception:  # noqa: BLE001 — ratelimit не должен ронять разблокировку
         pass
     tg_id = await admin_unlock.consume_token(token)
@@ -1721,20 +1726,20 @@ async def admin_ip_unlock(token: str, request: Request):
         return HTMLResponse(_doc_page(
             "Ссылка недействительна",
             "<p>Ссылка просрочена или уже использована. Запроси новую: <b>/unlock</b> в боте.</p>",
-            title_full="SihaVPN"), status_code=410)
+            title_full=project.brand()), status_code=410)
     r = await admin_unlock.add_ip(ip)
     if not r.get("ok"):
         log.warning("admin_unlock add_ip fail ip=%s: %s", ip, r.get("msg"))
         return HTMLResponse(_doc_page(
             "Не удалось",
             "<p>Не удалось применить разблокировку. Попробуй ещё раз.</p>",
-            title_full="SihaVPN"), status_code=500)
+            title_full=project.brand()), status_code=500)
     log.info("admin_unlock ok ip=%s tg=%s ttl=%sh", ip, tg_id, r.get("ttl_hours"))
     body = (f'<p>✅ IP <b>{html.escape(ip)}</b> разблокирован на {r.get("ttl_hours")} ч.</p>'
             f'<p>Теперь войди в админку: <a href="/admin/login">/admin/login</a></p>'
             f'<p style="color:#888;font-size:13px">Открывай админку с ЭТОГО устройства/сети '
             f'(IP должен совпасть). Когда срок выйдет — запроси /unlock заново.</p>')
-    return HTMLResponse(_doc_page("Доступ разблокирован", body, title_full="SihaVPN"))
+    return HTMLResponse(_doc_page("Доступ разблокирован", body, title_full=project.brand()))
 
 
 def _sub_filter_decision(
@@ -6427,8 +6432,8 @@ function copySupportEmail(email){
 """
 
 
-# ─── Бренд SihaVPN (единый для сайта, кабинета, doc-страниц) ───
-# Лого «SIHA VPN SECURE» (анимированные слои) и знак «щит VS» — core/brand.py
+# ─── Бренд название проекта (единый для сайта, кабинета, doc-страниц) ───
+# Оформление из настроек проекта — core/brand.py
 # (картинки владельца, отдаются по /api/brand/* → видны и через edge-домены ЛК).
 # Значения вставляются в .format-шаблоны как значения → их скобки не парсятся.
 
@@ -6489,7 +6494,7 @@ _DOC_PAGE_BASE = """<!DOCTYPE html>
     <div id="siha-ads-strip" class="hidden"></div>
     <header class="bg-gray-800/95 backdrop-blur border-b border-gray-700 sticky top-0 z-30">
         <div class="max-w-4xl mx-auto px-4 py-3 sm:py-2 flex items-center justify-between">
-            <a href="/" class="inline-flex items-center" aria-label="SihaVPN — на главную">{logo_html}</a>
+            <a href="/" class="inline-flex items-center" aria-label="{brand_name} — на главную">{logo_html}</a>
             <nav class="flex items-center gap-4 text-sm text-gray-300">
                 <a href="/pricing" class="hidden sm:inline hover:text-white transition">Тарифы</a>
                 <a href="/privacy" class="hidden sm:inline hover:text-white transition">Политика</a>
@@ -6513,7 +6518,7 @@ _DOC_PAGE_BASE = """<!DOCTYPE html>
     </main>
     <footer class="border-t border-gray-800 mt-12">
         <div class="max-w-4xl mx-auto px-4 py-6 text-sm text-gray-500 flex flex-col sm:flex-row flex-wrap gap-4 justify-between items-center">
-            <span>© SihaVPN</span>
+            <span>© {brand_name}</span>
             <div class="flex flex-wrap gap-4 justify-center">
                 <a href="/privacy" class="hover:text-gray-300">Политика</a>
                 <a href="/terms" class="hover:text-gray-300">Соглашение</a>
@@ -6532,31 +6537,24 @@ _DOC_PAGE_BASE = """<!DOCTYPE html>
 
 
 def _landing_seo_head() -> str:
-    """SEO-теги для главной: meta description, og:, canonical и JSON-LD с
-    alternateName (легальный способ подсказать Google синонимы бренда —
-    «Сиха ВПН», «Siha VPN», опечатки). Скрытого keyword-stuffing НЕ делаем
-    (Google за это штрафует). Общие термины (VPN/VLESS/Happ/…) — в видимом
-    тексте лендинга естественной фразой, не списком."""
+    """Only public, validated presentation fields are exposed."""
     import json as _json
-    site = (config.CABINET_BASE_URL or "").rstrip("/")
-    desc = ("SihaVPN (Сиха ВПН) — VPN-сервис с личным кабинетом: подключение в "
-            "пару кликов, оплата подпиской, ссылка для приложений Happ, "
-            "v2RayTun и INCY (протокол VLESS). Вход через Telegram.")
-    aliases = ["Siha VPN", "Сиха ВПН", "СихаВПН", "сихавпн", "сиха впн",
-               "siha vpn", "sihvpn", "сихвпн", "sih vpn", "сиха"]
+    site=(config.CABINET_BASE_URL or "").rstrip("/")
+    name=project.brand()
+    desc=project.values()["description"]
     website_ld = {
         "@context": "https://schema.org", "@type": "WebSite",
-        "name": "SihaVPN", "alternateName": aliases, "url": site + "/",
+        "name": name, "url": site + "/",
     }
     org_ld = {
         "@context": "https://schema.org", "@type": "Organization",
-        "name": "SihaVPN", "alternateName": ["Сиха ВПН", "Siha VPN"],
-        "url": site + "/", "logo": site + _brand.asset_url("logo-256.png"),
+        "name": name,
+        "url": site + "/", "logo": site + "/logo.png",
     }
     return (
         f'<meta name="description" content="{desc}">\n'
-        '<meta property="og:site_name" content="SihaVPN">\n'
-        '<meta property="og:title" content="SihaVPN — Сиха ВПН, VPN с личным кабинетом">\n'
+        f'<meta property="og:site_name" content="{name}">\n'
+        f'<meta property="og:title" content="{name}">\n'
         f'<meta property="og:description" content="{desc}">\n'
         '<meta property="og:type" content="website">\n'
         f'<meta property="og:url" content="{site}/">\n'
@@ -6589,15 +6587,15 @@ def _doc_page(title: str, body: str, head_extra: str = "",
     рекламы через .format(). JS в _ADS_BANNER_JS хранится сырым (не через
     format), поэтому фигурные скобки внутри него не парсятся Python'ом.
     `head_extra` — доп. теги в <head> (meta description, og:, JSON-LD для SEO).
-    `title_full` — полный <title> без суффикса «| SihaVPN» (для главной, где
+    `title_full` — полный <title> без суффикса «| название проекта» (для главной, где
     бренд и так в заголовке — не дублируем). Передаются как значения, поэтому
     их фигурные скобки не парсятся .format."""
     return _DOC_PAGE_BASE.format(
-        title=title, title_tag=(title_full or f"{title} | SihaVPN"),
+        title=title, brand_name=project.brand(), title_tag=(title_full or f"{title} | {project.brand()}"),
         body=body, ads_script=_ADS_BANNER_JS,
         support_url=config.SUPPORT_URL, support_email=config.SUPPORT_EMAIL,
         support_js=_SUPPORT_EMAIL_JS, head_extra=head_extra,
-        favicon_links=_FAVICON_LINKS, logo_css=_LOGO_STYLE,
+        favicon_links=_brand.favicon_links(), logo_css=_LOGO_STYLE,
         logo_html=_brand.header_logo_html(),
         anim_css=_DOC_ANIM_CSS,
     )
@@ -6771,7 +6769,7 @@ def _render_expired_link_page() -> HTMLResponse:
     """Страница «Ссылка устарела» для /cabinet/{token} с невалидным/истёкшим
     токеном. Использует общий темплейт и даёт юзеру понятный путь к восстановлению:
     кнопки «Открыть бот» и «Войти по email» (тот же flow что на landing)."""
-    bot_link = f"https://t.me/{config.BOT_USERNAME}"
+    bot_link = config.BOT_URL or "/cabinet"
     body = f"""
         <div class="text-center mt-4">
             <div class="inline-flex items-center justify-center w-20 h-20 rounded-full bg-red-500/10 border border-red-500/30 mb-6">
@@ -6904,7 +6902,7 @@ _LANDING_SHELL = """<!DOCTYPE html>
     <div id="siha-ads-strip" class="hidden"></div>
     <header class="sticky top-0 z-40 bg-gray-950/85 backdrop-blur border-b border-gray-800">
         <div class="max-w-6xl mx-auto px-4 py-2 flex items-center justify-between gap-3">
-            <a href="/" class="inline-flex items-center" aria-label="SihaVPN — на главную">{logo_html}</a>
+            <a href="/" class="inline-flex items-center" aria-label="{brand_name} — на главную">{logo_html}</a>
             <nav class="hidden md:flex items-center gap-6 text-sm text-gray-300">
                 <a href="#how" data-scroll class="hover:text-white transition">Как начать</a>
                 <a href="#apps" data-scroll class="hover:text-white transition">Приложения</a>
@@ -6960,7 +6958,7 @@ def _landing_app_cards() -> list[dict]:
     order: list[str] = []
     cards: dict[str, dict] = {}
     try:
-        for os_name in ("iOS", "Android", "Windows"):
+        for os_name in app_registry.os_keys():
             for a in app_registry.os_layout(os_name):
                 aid = a.get("app_id")
                 if not aid:
@@ -7354,9 +7352,9 @@ async def landing(request: Request):
         len(_landing_ref) <= 16 and _landing_ref.isalnum()
     ) else ""
     if _landing_ref_safe:
-        bot_link = f"https://t.me/{config.BOT_USERNAME}?start=ref_{_landing_ref_safe}"
+        bot_link = config.BOT_URL+f"?start=ref_{_landing_ref_safe}" if config.BOT_URL else "/cabinet"
     else:
-        bot_link = f"https://t.me/{config.BOT_USERNAME}"
+        bot_link = config.BOT_URL or "/cabinet"
     email_disabled = "" if mail.is_configured() else "disabled"
     email_note = (
         "" if mail.is_configured()
@@ -7416,7 +7414,7 @@ async def landing(request: Request):
     cfg = landing_store.load()
     async with app.state.db.acquire() as conn:
         _plans = await users_store.get_plans(conn, active_only=True)
-    _plans = [p for p in _plans if not p.get("is_private")]
+    _plans = [p for p in _plans if not p.get("is_private") and p.get("billing_period")=="term" and p.get("price_tiers")]
     app_cards = _landing_app_cards()
     sections_html = _landing_sections_html(cfg, _plans, app_cards, bot_link)
     # Google-вход (GSI) — только если задан публичный Client ID.
@@ -7717,8 +7715,8 @@ async def landing(request: Request):
         </script>
     """
     page = _LANDING_SHELL.format(
-        title_tag="SihaVPN — Сиха ВПН, VPN с личным кабинетом",
-        favicon_links=_FAVICON_LINKS, logo_css=_LOGO_STYLE,
+        title_tag=project.brand(), brand_name=project.brand(),
+        favicon_links=_brand.favicon_links(), logo_css=_LOGO_STYLE,
         landing_css=_LANDING_CSS, seo_head=_landing_seo_head(),
         logo_html=_brand.header_logo_html(),
         logo_footer_html=_brand.logo_html(40, animated=False), bot_link=bot_link,
@@ -7768,6 +7766,12 @@ async def admin_media(kind: str, name: str):
     safe = _os.path.basename(name)
     if safe != name or "/" in name or "\\" in name:
         return Response(status_code=404)
+    if project.revision() and len(safe.partition(".")[0])==64:
+        row=await app.state.db.fetchrow("SELECT mime,content FROM project_media WHERE kind=$1 AND name=$2",kind,safe,timeout=4)
+        if not row:
+            return Response(status_code=404)
+        return Response(row["content"],media_type=row["mime"],headers={
+            "X-Content-Type-Options":"nosniff","Cache-Control":"public, max-age=86400"})
     path = _MEDIA_ROOT / kind / safe
     if not path.exists() or not path.is_file():
         return Response(status_code=404)
@@ -7778,9 +7782,20 @@ async def admin_media(kind: str, name: str):
                         headers={"Cache-Control": "public, max-age=86400"})
 
 
+def _project_image(field):
+    import base64
+    meta,raw=project.asset(field).split(",",1)
+    return Response(base64.b64decode(raw),media_type=meta[5:].split(";")[0],
+                    headers={"Cache-Control":"no-cache","X-Content-Type-Options":"nosniff"})
+
+
 def _brand_file_response(name: str, request: Request | None = None):
     """Отдать ассет бренда (белый список core/brand.ASSETS) или 404. С актуальным
     ?v= — кэш навсегда (immutable), иначе сутки."""
+    if project.revision() and name in _brand.ASSETS:
+        if name.endswith((".mp4",".webp")):
+            return Response(status_code=404)
+        return _project_image("logo" if "logo" in name else "favicon")
     path = _brand.asset_path(name)
     if path is None:
         return Response(status_code=404)
@@ -7811,6 +7826,8 @@ async def apple_touch_icon():
 async def favicon_svg():
     """Совместимость со старой ссылкой: SVG-обёртка над PNG-фавиконом (страницы
     ссылаются на /api/brand/favicon-32.png)."""
+    if project.revision():
+        return _project_image("favicon")
     svg = _brand.favicon_svg()
     if svg is None:
         return Response(status_code=404)
@@ -7946,7 +7963,7 @@ async def auth_from_bot(entry_token: str, then: str = ""):
         "<!doctype html><html lang='ru'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
         f"<meta http-equiv='refresh' content='0;url={dest}'>"
-        "<title>SihaVPN</title></head>"
+        f"<title>{project.brand()}</title></head>"
         "<body style='margin:0;background:#0b1220;color:#9ca3af;font-family:sans-serif'>"
         "<div style='height:100vh;display:flex;align-items:center;justify-content:center'>"
         "Открываем кабинет…</div>"
@@ -8012,7 +8029,7 @@ async def admin_impersonate(imp_token: str):
         "<!doctype html><html lang='ru'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
         "<meta http-equiv='refresh' content='0;url=/cabinet'>"
-        "<title>SihaVPN</title></head>"
+        f"<title>{project.brand()}</title></head>"
         "<body style='margin:0;background:#0b1220;color:#9ca3af;font-family:sans-serif'>"
         "<div style='height:100vh;display:flex;align-items:center;justify-content:center'>"
         "Открываем кабинет…</div>"
@@ -8040,11 +8057,11 @@ async def admin_impersonate(imp_token: str):
 # URL-фрагмент `#tgWebAppData=…`. Лоадер читает их и обменивает на сессию через
 # /api/auth/tgwebapp (подпись проверяет бот). frame-ancestors + SameSite=None
 # (см. _session_samesite / security_headers) обеспечивают работу в iframe ПК.
-_TGAPP_LOADER_HTML = """<!doctype html>
+_TGAPP_TEMPLATE = """<!doctype html>
 <html lang="ru"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>SihaVPN</title>
+<title>__PROJECT_NAME__</title>
 __FAVICON_LINKS__
 __LOGO_STYLE__
 </head><body style="margin:0;background:#0f172a;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif">
@@ -8071,8 +8088,15 @@ __LOGO_STYLE__
   } catch (e) { go("/"); }
 })();
 </script>
-</body></html>""".replace("__FAVICON_LINKS__", _FAVICON_LINKS).replace(
-    "__LOGO_STYLE__", _LOGO_STYLE).replace("__LOADER_LOGO__", _brand.loader_logo_html())
+</body></html>"""
+
+
+def _tgapp_loader():
+    return project.admin_html(_TGAPP_TEMPLATE.replace("__FAVICON_LINKS__",_brand.favicon_links()).replace(
+        "__LOGO_STYLE__",_LOGO_STYLE).replace("__LOADER_LOGO__",_brand.loader_logo_html()))
+
+
+_TGAPP_LOADER_HTML = _tgapp_loader()
 
 
 @app.get("/tgapp", response_class=HTMLResponse)
@@ -8084,7 +8108,7 @@ async def tgapp_loader():
     SECURITY: чистим любую существующую сессию ПРИ ЗАГРУЗКЕ, до initData-обмена.
     Так даже при сетевой ошибке POST (лоадер уходит на `/`) не утечёт старая/чужая
     кука через landing→/cabinet. Успешный POST заново поставит корректную сессию."""
-    resp = HTMLResponse(_TGAPP_LOADER_HTML)
+    resp = HTMLResponse(_tgapp_loader())
     _clear_session_cookie(resp)
     return resp
 
@@ -8150,12 +8174,7 @@ async def open_cabinet_session(request: Request):
 
 
 def _pay_methods_for(user_id: int) -> list[dict]:
-    """Способы оплаты, которые показываем ЭТОМУ юзеру (гейт раскатки
-    PAYMENT_METHOD_PICKER_USERS). Один источник для списка кнопок и для их
-    раскладки — иначе ряды разъедутся с кнопками."""
-    if not payments.method_picker_on(user_id, config.PAYMENT_METHOD_PICKER_USERS):
-        return []
-    return payments.enabled_methods()
+    return payments.enabled_methods("site")
 
 
 async def _render_cabinet_response(
@@ -8228,6 +8247,7 @@ async def _render_cabinet_response(
         # sub_trial: состояние кнопки «Получить бонус» — гейт по welcome-тарифу + дни из
         # карточки (не из config). Скрывает битую кнопку, если бонус-тариф не настроен.
         _trial_st = await trial_store.user_trial_state(conn, user_id)
+        referral = await project.referral_terms(conn)
         # Дневная стоимость + остаток подписки — одним проходом по уже загруженным
         # устройствам (без лишних запросов). forecast_rows раскладывает набор, а
         # subscription_card_numbers даёт (eff_daily_cost, days_left): days_left — прогноз
@@ -8393,17 +8413,9 @@ async def _render_cabinet_response(
         refund_commission_percent=config.REFUND_COMMISSION_PERCENT,
         is_email_only=is_email_only,
         is_tg_only=is_tg_only,
-        first_topup_bonus=config.REFERRAL_FIRST_TOPUP_BONUS_RUB,
-        first_topup_threshold=config.REFERRAL_FIRST_TOPUP_THRESHOLD_RUB,
-        # Процент revshare — тот же, что реально начисляется в
-        # users_store.apply_topup_referral_rewards (REFERRAL_REVSHARE_PERCENT),
-        # чтобы баннер не расходился с фактическим начислением на бонусный баланс.
-        ref_percent=config.REFERRAL_REVSHARE_PERCENT,
-        # PROMO_MODE=True → CPA-схема (первое устройство), иначе стандарт
-        # (первое пополнение + revshare). Оба значения в business_settings.json,
-        # hot-reload через Redis — админ меняет без деплоя.
-        first_device_bonus=float(getattr(config, "CPA_FIRST_DEVICE_BONUS_RUB", 0) or 0),
-        promo_mode=bool(getattr(config, "PROMO_MODE", False)),
+        first_topup_bonus=referral["first_bonus"] if referral["referral_enabled"] else 0,
+        first_topup_threshold=referral["first_threshold"],
+        ref_percent=referral["referral_percent"] if referral["referral_enabled"] else 0,
         # welcome-бонус для блока «Привяжи Telegram» в ЛК (динамический,
         # та же логика что в bot.welcome_bonus_amount).
         welcome_bonus_amount=0,
@@ -8411,7 +8423,7 @@ async def _render_cabinet_response(
         # sub_trial: заметная кнопка «Получить бонус» (новым с go-live, ещё не получавшим,
         # при настроенном welcome-тарифе). days — из карточки тарифа.
         trial_visible=_trial_st["visible"],
-        trial_days=int(_trial_st["days"] or config.MODE3_TRIAL_SUB_DAYS),
+        trial_days=int(_trial_st["days"]), trial_price=_trial_st.get("price",0),
         is_partner=bool(user.get("is_partner")),
         subscription_stopped=stopped,
         # JS требует true/false с маленькой буквы; Python True/False ломает рендер.
@@ -8703,11 +8715,11 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                     gb_packs_json="[1, 5, 10]", gb_price_per_gb=4.0,
                     refund_commission_percent=5.0,
                     is_email_only, is_tg_only=False,
-                    first_topup_bonus=50.0, first_topup_threshold=50.0,
-                    ref_percent=3.0,
+                    first_topup_bonus=0, first_topup_threshold=0,
+                    ref_percent=0,
                     first_device_bonus=0.0, promo_mode=False,
                     welcome_bonus_amount=0.0, has_welcome_bonus=False,
-                    trial_visible=False, trial_days=1, is_partner=False,
+                    trial_visible=False, trial_days=0, trial_price=0, is_partner=False,
                     subscription_stopped=False,
                     subscription_stopped_js="false",
                     sub_status="active",
@@ -8744,7 +8756,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
         trial_banner = f"""
             <div class="bg-gradient-to-br from-green-600/20 to-emerald-600/15 border border-green-500/40 rounded-3xl p-5 mb-6 shadow-lg text-center">
                 <p class="text-3xl mb-1">🎁</p>
-                <p class="font-bold text-white text-lg leading-tight">Бонусная подписка — {trial_days} дн. бесплатно</p>
+                <p class="font-bold text-white text-lg leading-tight">Пробный доступ — {trial_days} дн. · {str(trial_price)+" ₽" if trial_price else "бесплатно"}</p>
                 <p class="text-xs text-gray-300 mt-1 mb-4">Подключитесь прямо сейчас: без оплаты, за пару кликов. Разово, для новых аккаунтов.</p>
                 <button onclick="openTrialModal()" class="w-full bg-green-600 hover:bg-green-500 text-white font-bold py-3.5 px-4 rounded-xl transition">
                     🎁 Получить бонус
@@ -8818,31 +8830,8 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
             </div>
         """
 
-    # ── Реф-промо: динамический текст под PROMO_MODE ──
-    # promo_mode=True (маркетинг): бонус за первое устройство друга (CPA).
-    # promo_mode=False (стандарт): бонус за первое пополнение друга + revshare.
-    # Если в PROMO_MODE first_device_bonus=0 — показываем стандарт как
-    # fallback (чтобы блок не пустовал при неполной настройке).
-    if promo_mode and first_device_bonus > 0:
-        ref_promo_headline = (
-            f"и получи <b>{first_device_bonus:.0f}₽</b> на баланс"
-        )
-        ref_promo_body = (
-            f"Когда друг зарегистрируется и добавит первую подписку — "
-            f"мы зачислим вам <b>{first_device_bonus:.0f}₽ бонусом</b>."
-        )
-    else:
-        # Revshare-модель: пригласивший получает ref_percent% (REFERRAL_REVSHARE_PERCENT,
-        # из конфига) на БОНУСНЫЙ баланс с каждого пополнения реферала — навсегда.
-        # Единоразового бонуса за первое пополнение здесь нет.
-        ref_promo_headline = (
-            f"и получай <b>{ref_percent:.0f}%</b> с его пополнений"
-        )
-        ref_promo_body = (
-            f"Как только друг пополняет баланс — мы начисляем тебе "
-            f"<b>{ref_percent:.0f}%</b> от каждого его пополнения на "
-            f"<b>бонусный баланс</b>. И так — навсегда."
-        )
+    ref_promo_headline="и следи за начислениями в кабинете"
+    ref_promo_body=project.reward_text(first_topup_bonus,first_topup_threshold,ref_percent)
 
     # Пункт «Привязать Telegram» в dropdown-меню (⋯). Только для
     # email-only юзеров — у tg_only TG уже привязан, опция не нужна.
@@ -9216,8 +9205,8 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
     <head>
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>SihaVPN | Личный Кабинет</title>
-        {_FAVICON_LINKS}
+        <title>{project.brand()} | Личный Кабинет</title>
+        {_brand.favicon_links()}
         {_LOGO_STYLE}
         <script src="https://cdn.tailwindcss.com"></script>
         <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
@@ -11290,7 +11279,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
             function _firePush(item) {{
                 if (!_canPush()) return;
                 try {{
-                    const n = new Notification(item.title || 'SihaVPN', {{
+                    const n = new Notification(item.title || '{project.brand()}', {{
                         body: item.body || '',
                         tag:  'siha-notif-' + item.id,  // одинаковый tag не дублируется
                         icon: '{_brand.asset_url("favicon-64.png")}',
@@ -11405,10 +11394,10 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
             // Web Share API для «Отправить»; fallback на copy если не поддержано.
             async function shareRef() {{
                 const url = document.getElementById('ref-link-input').value;
-                const text = 'Заходи в SihaVPN — VPN без ограничений. Регистрируйся по ссылке:';
+                const text = 'Заходи в {project.brand()} — VPN без ограничений. Регистрируйся по ссылке:';
                 if (navigator.share) {{
                     try {{
-                        await navigator.share({{title: 'SihaVPN', text: text, url: url}});
+                        await navigator.share({{title: '{project.brand()}', text: text, url: url}});
                         return;
                     }} catch (e) {{ /* user cancelled — fallback */ }}
                 }}

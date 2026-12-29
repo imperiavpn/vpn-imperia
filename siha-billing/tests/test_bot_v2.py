@@ -152,14 +152,15 @@ def test_offer_and_welcome_texts_fit_banner_caption():
     иначе экран снова распадётся на два сообщения."""
     from bot import bot_content as bc
 
-    offer = bc.DEFAULT_MESSAGES["offer_prompt"]["text"].format(
+    from stores.project_settings import expand
+    offer = expand(bc.DEFAULT_MESSAGES["offer_prompt"]["text"]).format(
         full_name="Имя Фамилия",
         terms_url="https://example.test/terms",
         privacy_url="https://example.test/privacy",
     )
     assert bc.banner_caption_fits(offer)
     assert bc.banner_caption_fits(
-        bc.DEFAULT_MESSAGES["welcome"]["text"].format(full_name="Имя Фамилия"))
+        expand(bc.DEFAULT_MESSAGES["welcome"]["text"]).format(full_name="Имя Фамилия"))
 
 
 def test_screen_media_slots_cover_menu_and_wizard():

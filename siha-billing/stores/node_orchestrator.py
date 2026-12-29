@@ -800,8 +800,11 @@ async def update_all_agents(*, actor: str = "admin", include_beks: bool = True) 
     async with pool.acquire() as conn:
         default = await node_tokens.get_agent_default(conn)
         try:
+            from stores import project_settings
+            master = (await project_settings.publish_base(conn) if project_settings.revision()
+                      else config.APPAZ_PUBLISH_BASE_URL)
             url = await asyncio.to_thread(node_tokens.agent_release, await node_tokens.list_db(conn),
-                                            config.APPAZ_PUBLISH_DIR_BASE, config.APPAZ_PUBLISH_BASE_URL,
+                                            config.APPAZ_PUBLISH_DIR_BASE, master,
                                             default=default)
         except ValueError as exc:
             return {"ok": False, "error": str(exc), "code": "select_agent_token"}

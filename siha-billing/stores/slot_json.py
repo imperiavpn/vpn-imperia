@@ -10,7 +10,7 @@ import time
 from starlette.responses import Response
 from core import crypto
 from panel import xray_json
-from stores import slots, sub_cache, subscriptions
+from stores import slots, sub_cache, subscriptions, project_settings as project
 
 log=logging.getLogger(__name__)
 _locks=[asyncio.Lock() for _ in range(128)]
@@ -133,7 +133,7 @@ async def serve(pool, token, fp, ua, variant):
             # Cosmetic only. Even a supplied outbound is never selected by the routing rule.
             profile["outbounds"].append(xray_json._build_decoy("notice",uri))
         body=json.dumps([profile],ensure_ascii=False)
-        return Response(body,media_type="application/json",headers=_HEADERS)
+        return Response(body,media_type="application/json",headers={**_HEADERS, **project.headers("profile_title_stopped")})
     if code!=200:
         return Response(status_code=code,headers=_HEADERS)
     slot,version=identity
@@ -148,7 +148,7 @@ async def serve(pool, token, fp, ua, variant):
         state=await current()
     if not state or not state["nodes"]:
         return Response(status_code=503,headers={**_HEADERS,"Retry-After":"3"})
-    signature=hashlib.sha256(subscriptions.encode([dict(state),variant]).encode()).hexdigest()
+    signature=hashlib.sha256(subscriptions.encode([dict(state),variant,project.revision()]).encode()).hexdigest()
     key=f"sub:resp:slot:{slot}:{state['generation']}:{signature}"
     kind=xray_json.client_kind_from_ua(ua)
     async with _locks[slot%len(_locks)]:
@@ -180,6 +180,6 @@ async def serve(pool, token, fp, ua, variant):
                 extra["routing"]="happ://routing/onadd/"+raw
             else:
                 log.error("Routing header exceeds size limit")
-    return Response(body,media_type="application/json",headers={**_HEADERS,**extra,
+    return Response(body,media_type="application/json",headers={**_HEADERS,**extra,**project.headers(),
         "profile-update-interval":str(state["slot_profile_hours"]),
         "subscription-userinfo":"expire="+str(int(state["ends_at"].timestamp()))})

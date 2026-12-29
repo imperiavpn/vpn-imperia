@@ -61,7 +61,8 @@ async def api_node_tokens_list(request: Request):
     if not _is_authed(request):
         return _need_login_json()
     dir_base = config.APPAZ_PUBLISH_DIR_BASE
-    url_base = config.APPAZ_PUBLISH_BASE_URL
+    from stores import project_settings
+    url_base = await project_settings.publish_base(request.app.state.db)
     fs = _scan_fs_tokens(dir_base)
     async with request.app.state.db.acquire() as conn:
         db_rows = await nt.list_db(conn)
@@ -73,6 +74,9 @@ async def api_node_tokens_list(request: Request):
         d["agent_ref"] = ref if ref in releases else None
         d["has_pubkey"] = _has_pubkey(dir_base, d["token"])
         # Команда ноды — через пер-токен base_url (deploy-домен), иначе глобальный.
+        if not (d.get("base_url") or url_base):
+            d["oneliner"] = "Настройте адрес раздачи в разделе «Настройка проекта»."
+            continue
         d["oneliner"] = nt.oneliner(d.get("base_url") or url_base, d["token"])
         boot = Path(dir_base)/d["token"]/"bootstrap.sh"
         if boot.is_file() and not boot.is_symlink():
@@ -95,8 +99,9 @@ async def api_agent_default(request: Request):
         return {"status": "error", "msg": "Выберите токен или автоматический режим."}
     async with request.app.state.db.acquire() as conn:
         try:
+            from stores import project_settings
             await nt.set_agent_default(conn, data["ref"], config.APPAZ_PUBLISH_DIR_BASE,
-                                       config.APPAZ_PUBLISH_BASE_URL)
+                                       await project_settings.publish_base(conn))
         except ValueError as exc:
             return {"status": "error", "msg": str(exc)}
         await audit_log.log_action(conn, audit_log.admin_who(request), "node_token.agent_default",
@@ -176,16 +181,20 @@ def _publish_result(token, pull, rc, raw=b"", *, failure=None):
     return {"ref": ref, "ok": False, "rc": rc, "code": code, "output": message}
 
 
-async def _run_publish(token: str, enroll_ssh: bool, pull: bool, base_url: str = "") -> dict:
+async def _run_publish(token: str, enroll_ssh: bool, pull: bool, base_url: str = "", *, master=None) -> dict:
     """Run a single release. Keep all process output inside the diagnostic boundary."""
     script = nt.publish_script(config.APPAZ_REPO_DIR)
     if not os.path.isfile(script):
         return _publish_result(token, pull, None, failure="script")
     try:
         bu = (base_url or "").strip()
+        if master is None:
+            master = config.APPAZ_PUBLISH_BASE_URL
+        if not (bu or master):
+            return _publish_result(token, pull, None, failure="invalid_url")
         env = {**os.environ, "NO_COLOR": "1", **nt.publish_env(
             token, repo_dir=config.APPAZ_REPO_DIR, dir_base=config.APPAZ_PUBLISH_DIR_BASE,
-            url_base=bu or config.APPAZ_PUBLISH_BASE_URL, enroll_ssh=enroll_ssh, pull=pull,
+            url_base=bu or master, enroll_ssh=enroll_ssh, pull=pull,
             master_api_host=nt.host_of(bu) if bu else config.EDGE_MASTER_ADDR)}
         proc = await asyncio.create_subprocess_exec(
             "bash", script, env=env,
@@ -225,13 +234,15 @@ async def api_node_token_publish(request: Request):
         return {"status": "error", "msg": "Нет токенов для публикации"}
     async with request.app.state.db.acquire() as conn:
         db_rows = await nt.list_db(conn)
+        from stores import project_settings
+        master = await project_settings.publish_base(conn)
     meta = {r["token"]: r for r in db_rows}
     results = []
     for t in tokens:
         r = meta.get(t) or {}
         results.append(await _run_publish(
             t, bool(r.get("enroll_ssh", True)), pull,
-            base_url=(r.get("base_url") or "")))
+            base_url=(r.get("base_url") or ""), master=master))
     async with request.app.state.db.acquire() as conn:
         await audit_log.log_action(
             conn, audit_log.admin_who(request), "node_token.publish",
@@ -253,6 +264,10 @@ async def api_node_token_create(request: Request):
     base_url = (data.get("base_url") or "").strip()
     if not nt.valid_base_url(base_url):
         return {"status": "error", "msg": "Неверный BASE_URL (ожидается https://host[/path])"}
+    from stores import project_settings
+    master = await project_settings.publish_base(request.app.state.db)
+    if not (base_url or master):
+        return {"status":"error","msg":"Укажите адрес раздачи в настройках проекта или токена."}
     # Новый токен, уникальный по FS (на случай астрономической коллизии).
     existing = set(_scan_fs_tokens(config.APPAZ_PUBLISH_DIR_BASE))
     token = nta.gen_token()
@@ -260,13 +275,13 @@ async def api_node_token_create(request: Request):
         token = nta.gen_token()
     async with request.app.state.db.acquire() as conn:
         await nt.upsert(conn, token, label=label, enroll_ssh=enroll, base_url=base_url)
-    pub = await _run_publish(token, enroll, pull=False, base_url=base_url)
+    pub = await _run_publish(token, enroll, pull=False, base_url=base_url, master=master)
     async with request.app.state.db.acquire() as conn:
         await audit_log.log_action(
             conn, audit_log.admin_who(request), "node_token.create",
             target=f"token={token[:8]}", details={"ok": pub["ok"]})
     return {"status": "ok", "token": token,
-            "oneliner": nt.oneliner(base_url or config.APPAZ_PUBLISH_BASE_URL, token),
+            "oneliner": nt.oneliner(base_url or master, token),
             "publish": pub}
 
 

@@ -10,7 +10,7 @@ from starlette.responses import Response
 from core import crypto
 from panel import xray_api, xray_json
 from panel.slot_adapter import Change, PanelError
-from stores import pool_store, slots, sub_cache, subscriptions
+from stores import pool_store, slots, sub_cache, subscriptions, project_settings as project
 
 log=logging.getLogger(__name__)
 HEADERS={"Cache-Control":"no-store"}
@@ -134,7 +134,7 @@ async def serve(pool,slot,version,kind,ua):
         return Response(status_code=503,headers={**HEADERS,"Retry-After":"3"})
     expiry=row["expires"]
     signature=hashlib.sha256(subscriptions.encode([row["email"],row["outbound"],row["generation"],
-              row["policy_revision"],kind,version]).encode()).hexdigest()
+              row["policy_revision"],kind,version,project.revision()]).encode()).hexdigest()
     key=f"sub:resp:slot:life:{slot}:{signature}"
     body=await sub_cache.slot_get(key)
     if body is None:
@@ -149,6 +149,6 @@ async def serve(pool,slot,version,kind,ua):
         await sub_cache.slot_put(key,body,expiry.timestamp() if expiry else time.time()+300)
     if await current()!=row or (expiry and expiry.timestamp()<=time.time()):
         return Response(status_code=403,headers=HEADERS)
-    return Response(body,media_type="application/json",headers={**HEADERS,
+    return Response(body,media_type="application/json",headers={**HEADERS,**project.headers("profile_title_lifeline"),
         "profile-update-interval":str(row["slot_profile_hours"]),
         "subscription-userinfo":"expire="+str(int(expiry.timestamp()) if expiry else 0)})

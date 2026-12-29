@@ -222,7 +222,9 @@ def test_agent_default_db_and_handler(tmp_path):
             settings = SimpleNamespace(APPAZ_PUBLISH_DIR_BASE=str(tmp_path), APPAZ_PUBLISH_BASE_URL=MASTER,
                                        APPAZ_REPO_DIR="", NODE_SSH_TIMEOUT=12, NODE_DEPLOY_BASE_URL="ignore",
                                        NODE_PROVISION_TIMEOUT=150, NODE_SSH_CONNECT_TIMEOUT=12)
+            from stores import project_settings
             with (patch.object(routes, "config", settings), patch.object(orch, "config", settings),
+                  patch.object(project_settings, "publish_base", AsyncMock(return_value=MASTER)),
                   patch.object(routes.audit_log, "log_action", AsyncMock()) as audit,
                   patch.object(orch.db, "get_pool", AsyncMock(return_value=pool)),
                   patch.object(orch.server_store, "list_servers", AsyncMock(return_value=[

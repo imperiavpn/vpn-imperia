@@ -1,6 +1,7 @@
 <!DOCTYPE html><html lang="ru"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>SihaVPN | Админ-панель</title>
+<link id="project-icon" rel="icon" href="__PROJECT_ICON__" data-default="__PROJECT_DEFAULT__">
+<title>__PROJECT_NAME__ | Админ-панель</title>
 <script src="https://cdn.tailwindcss.com"></script>
 <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
 <!-- CodeMirror 5: подсветка синтаксиса для .env и .json -->
@@ -27,8 +28,8 @@
   <!-- ────────── C.0: LEFT SIDEBAR ────────── -->
   <aside id="sidebar" class="w-56 bg-gray-950/70 border-r border-gray-800 h-screen sticky top-0 overflow-y-auto flex flex-col shrink-0">
     <div class="px-4 py-4 border-b border-gray-800 flex items-center gap-2">
-      <i class="fa-solid fa-shield-halved text-green-400"></i>
-      <h1 class="text-base font-bold text-transparent bg-clip-text bg-gradient-to-r from-green-400 to-blue-500">SihaVPN Admin</h1>
+      <img id="project-logo" data-default="__PROJECT_DEFAULT__" width="22" height="22" alt="" src="__PROJECT_LOGO__">
+      <h1 id="project-name" class="text-base font-bold text-transparent bg-clip-text bg-gradient-to-r from-green-400 to-blue-500">__PROJECT_NAME__ Admin</h1>
     </div>
 
     <nav class="flex-1 overflow-y-auto py-2">
@@ -59,6 +60,7 @@
 
       <!-- Система -->
       <div class="navsection">Система</div>
+      <button id="tab-project" onclick="switchTab('project')" class="navbtn"><i class="fa-solid fa-sliders"></i> <span>Настройка проекта</span></button>
       <button id="tab-files"        onclick="switchTab('files')"        class="navbtn"><i class="fa-solid fa-file-code"></i> <span>Файлы</span></button>
       <button id="tab-bot"          onclick="switchTab('bot')"          class="navbtn"><i class="fa-solid fa-robot"></i> <span>Бот</span></button>
       <button id="tab-sub-settings" onclick="switchTab('sub-settings')" class="navbtn"><i class="fa-solid fa-mobile-screen"></i> <span>Настройки подписок</span></button>
@@ -560,24 +562,7 @@
       </div>
     </div>
 
-    <!-- СПОСОБЫ ОПЛАТЫ: реестр метод×провайдер (core/payment_methods.json) -->
-    <div class="bg-gray-800 rounded-2xl p-4 border border-gray-700 mb-6">
-      <div class="flex items-center justify-between gap-2 flex-wrap mb-1">
-        <div class="font-bold"><i class="fa-solid fa-sliders mr-2 text-emerald-400"></i> Способы оплаты</div>
-        <div class="flex gap-2">
-          <button onclick="addPayMethodRow()" class="text-sm bg-gray-700 hover:bg-gray-600 px-3 py-1.5 rounded-lg font-semibold"><i class="fa-solid fa-plus mr-1"></i> Добавить способ</button>
-          <button onclick="savePayMethods()" class="text-sm bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 px-3 py-1.5 rounded-lg font-semibold"><i class="fa-solid fa-floppy-disk mr-1"></i> Сохранить</button>
-        </div>
-      </div>
-      <p class="text-xs text-gray-500 mb-3">Что клиент видит при пополнении в боте и ЛК и <b class="text-gray-300">какой провайдер</b> принимает платёж. Перевести способ на другого провайдера = сменить селект и сохранить (без деплоя). <b class="text-gray-300">Код</b> — код способа у провайдера (подставляется из подсказки при смене провайдера). Галочка снята → способ скрыт от клиентов, но настройка сохранена. Порядок строк = порядок кнопок. Пустой список → выбора нет, способ выбирается на форме провайдера (как было). Тот же реестр правится как файл в <b class="text-gray-300">Файлы → payment_methods.json</b>.</p>
-      <div id="paymethods-rows" class="space-y-2"><div class="text-gray-500 text-sm py-2">Загрузка…</div></div>
-      <div class="mt-3 pt-3 border-t border-gray-700 flex items-center gap-2 flex-wrap text-sm">
-        <span class="text-gray-400"><i class="fa-solid fa-user-check mr-1"></i> Показывать выбор:</span>
-        <input id="pm-picker" placeholder="пусто | all | 301,302" class="bg-gray-900 border border-gray-700 rounded-lg px-3 py-1.5 text-sm w-56" title="Пусто — никому (способ выбирается на форме провайдера). all — всем. Иначе список user_id через запятую (обкатка на себе).">
-        <button onclick="savePayPicker()" class="text-sm bg-gray-700 hover:bg-gray-600 px-3 py-1.5 rounded-lg font-semibold">Применить</button>
-        <span class="text-xs text-gray-500">пусто = никому · <b class="text-gray-400">all</b> = всем · <b class="text-gray-400">301</b> = только этому user_id</span>
-      </div>
-    </div>
+    <section class="project-editor mb-6" id="project-payments"></section>
 
     <h3 class="text-sm font-bold text-amber-400 uppercase tracking-wider mb-2"><i class="fa-solid fa-handshake mr-1"></i> Партнёры — заявки на вывод USDT <span id="partner-wd-badge" class="hidden ml-1 text-[10px] bg-amber-500 text-white px-1.5 rounded-full"></span></h3>
     <div id="partner-wd-list" class="space-y-2 mb-6"></div>
@@ -655,7 +640,7 @@
       <h2 class="text-lg font-bold">Токены заведения нод</h2>
       <div class="flex items-center gap-2 flex-wrap">
         <input id="nt-new-label" placeholder="метка нового токена" class="bg-gray-900 border border-gray-700 rounded px-2 py-1 text-xs w-40">
-        <input id="nt-new-baseurl" placeholder="BASE_URL (опц., для бека: https://hrump.cfd/appaz-deploy)" class="bg-gray-900 border border-gray-700 rounded px-2 py-1 text-xs w-72" title="Пусто = глобальный APPAZ_PUBLISH_BASE_URL. Deploy-домен (A-записи = IP зарубежных нод, проксируют на мастер) для бека с заблокированным IP.">
+        <input id="nt-new-baseurl" placeholder="BASE_URL (опц., для бека: https://deploy.example.com/appaz-deploy)" class="bg-gray-900 border border-gray-700 rounded px-2 py-1 text-xs w-72" title="Пусто = глобальный APPAZ_PUBLISH_BASE_URL. Deploy-домен (A-записи = IP зарубежных нод, проксируют на мастер) для бека с заблокированным IP.">
         <button onclick="createToken()" class="text-sm bg-blue-600/20 text-blue-300 hover:bg-blue-600/30 px-3 py-1.5 rounded-lg font-semibold"><i class="fa-solid fa-plus mr-1"></i> Добавить токен</button>
         <label class="text-xs text-gray-400 inline-flex items-center gap-1"><input type="checkbox" id="nt-pull"> git pull перед публикацией</label>
         <button onclick="publishAllTokens()" class="text-sm bg-green-600/20 text-green-300 hover:bg-green-600/30 px-3 py-1.5 rounded-lg font-semibold"><i class="fa-solid fa-upload mr-1"></i> Опубликовать все</button>
@@ -761,7 +746,7 @@
       <div class="grid grid-cols-1 md:grid-cols-4 gap-2 items-end">
         <div>
           <label class="text-xs text-gray-400">Домен фронта</label>
-          <input id="cf-domain" class="inp" placeholder="cdn.siha.one">
+          <input id="cf-domain" class="inp" placeholder="cdn.example.com">
         </div>
         <div>
           <label class="text-xs text-gray-400">uplink метод</label>
@@ -786,7 +771,7 @@
       <div class="mt-2">
         <label class="text-xs text-gray-400">Роли фронта (SUB_CDN_ROLES_ENABLED)</label>
         <label class="flex items-center gap-2 text-sm"><input id="cf-role-bypass" type="checkbox" class="rounded" checked> <span title="Фронт участвует в ОБХОДЕ (АВТО-дубли/СВОБОДА). У origin с ≥2 bypass-фронтами клиенту с несколькими авто-дублями раздаются РАЗНЫЕ CDN (по одному на дубль).">Для подключений обхода (АВТО/СВОБОДА)</span></label>
-        <label class="flex items-center gap-2 text-sm mt-1"><input id="cf-role-sub" type="checkbox" class="rounded" onchange="_cfPlansWarn()"> <span title="Фронт отдаётся как ХОСТ URL подписки: домен CDN подставляется в /sub-ссылку вместо sihavpn.site (CDN фронтит origin→master). Закрепляется за устройством при создании/обновлении ключа.">Для ссылки подписки (хост /sub)</span></label>
+        <label class="flex items-center gap-2 text-sm mt-1"><input id="cf-role-sub" type="checkbox" class="rounded" onchange="_cfPlansWarn()"> <span title="Фронт отдаётся как ХОСТ URL подписки: домен CDN подставляется в /sub-ссылку вместо домена мастера (CDN фронтит origin→master). Закрепляется за устройством при создании/обновлении ключа.">Для ссылки подписки (хост /sub)</span></label>
         <p class="text-[10px] text-gray-500 mt-1">Фронт может иметь <b>обе</b> роли. «Обход» деф. вкл (как раньше). «Подписка» — хост URL <code>/sub</code> (новый путь, Часть 2). <code>testing</code> ортогонален ролям.</p>
         <div class="mt-2">
           <label class="text-xs text-gray-400">Для каких тарифов этот домен как хост подписки (пусто = для всех):</label>
@@ -824,7 +809,7 @@
     <!-- Часть 2: сертификаты мастера для доменов подписки (фолбэк CF→мастер) -->
     <div class="mt-4 bg-gray-800 rounded-2xl p-4 border border-gray-700">
       <h3 class="font-bold flex items-center gap-2"><i class="fa-solid fa-lock text-teal-400"></i> Сертификат мастера на домен подписки (Часть 2)</h3>
-      <p class="text-[10px] text-gray-500 mt-1">Выпускает на <b>мастере</b> серт на CDN-домен + ставит изолированный nginx server-блок (location <code>/&lt;SUB_PATH&gt;/</code> → sihaweb). Нужно для фолбэка: заблокировали CDN → переназначил A-запись домена на мастер → ссылка работает напрямую. Метод — DNS-01 Cloudflare (CF-токен в <code>/etc/letsencrypt/cloudflare.ini</code>). <b>Сначала Dry-run</b> — проверит готовность без выпуска. SUB_PATH берётся из business_settings.</p>
+      <p class="text-[10px] text-gray-500 mt-1">Выпускает на <b>мастере</b> серт на CDN-домен + ставит изолированный nginx server-блок (location <code>/&lt;SUB_PATH&gt;/</code> → веб-служба). Нужно для фолбэка: заблокировали CDN → переназначил A-запись домена на мастер → ссылка работает напрямую. Метод — DNS-01 Cloudflare (CF-токен в <code>/etc/letsencrypt/cloudflare.ini</code>). <b>Сначала Dry-run</b> — проверит готовность без выпуска. SUB_PATH берётся из business_settings.</p>
       <div class="flex flex-col md:flex-row gap-2 mt-2">
         <input id="sc-domain" class="inp flex-1" placeholder="cdn7.example.net">
         <label class="flex items-center gap-2 text-sm whitespace-nowrap"><input id="sc-dry" type="checkbox" class="rounded" checked> Dry-run</label>
@@ -887,6 +872,7 @@
         <button onclick="foldAllFile(true)" title="Развернуть все блоки" class="bg-gray-700 hover:bg-gray-600 px-3 py-2 rounded-lg text-xs"><i class="fa-solid fa-expand mr-1"></i> Развернуть всё</button>
       </span>
     </div>
+    <div id="project-files" class="project-editor"></div>
     <p id="file-hint" class="text-xs text-yellow-400/80 mb-2"></p>
     <div id="file-editor-wrap" class="bg-black/60 rounded-xl overflow-hidden"></div>
     <p id="file-result" class="text-sm mt-2 hidden"></p>
@@ -894,11 +880,12 @@
 
   <!-- ВКЛАДКА: БОТ -->
   <div id="view-bot" class="hidden">
-    <div class="flex bg-gray-800 rounded-xl p-1 mb-5 border border-gray-700 max-w-md">
+    <div class="flex bg-gray-800 rounded-xl p-1 mb-5 border border-gray-700 flex-wrap">
       <button id="bsub-messages" onclick="switchBot('messages')" class="tabbtn bg-gray-700 font-semibold text-sm">Сообщения</button>
       <button id="bsub-buttons" onclick="switchBot('buttons')" class="tabbtn text-gray-400 text-sm">Кнопки</button>
       <button id="bsub-media" onclick="switchBot('media')" class="tabbtn text-gray-400 text-sm">Картинки экранов</button>
-      <button id="bsub-howto" onclick="switchBot('howto')" class="tabbtn text-gray-400 text-sm">Инструкция</button>
+      <button id="bsub-apps" onclick="switchBot('apps')" class="tabbtn text-gray-400 text-sm">Приложения</button>
+      <button id="bsub-howto" onclick="switchBot('howto')" class="tabbtn text-gray-400 text-sm">Инструкции</button>
       <button id="bsub-broadcast" onclick="switchBot('broadcast')" class="tabbtn text-gray-400 text-sm">Рассылка</button>
     </div>
 
@@ -928,37 +915,8 @@
       </div>
     </div>
 
-    <div id="bot-howto" class="hidden">
-      <p class="text-xs text-gray-500 mb-3 max-w-3xl">Карточки мастера «📖 Инструкция» — то, что идёт ПОСЛЕ выбора устройства и приложения
-        (эти два экрана общие, их картинки — во вкладке «Картинки экранов»). Карточки задаются НАБОРОМ: отдельно для пары
-        «устройство + приложение» (INCY на iPhone — App Store и смена региона, INCY на Android — APK), либо для устройства,
-        либо для приложения, либо общий. Частное важнее общего: <code>iOS/incy</code> → <code>incy</code> → <code>iOS</code> → <code>*</code>.
-        Набора нет → три шага по умолчанию. У карточки: свой текст (или ключ текста из «Сообщений бота»), своё видео/картинка
-        и свои кнопки-ссылки; готовые ряды кнопок — галочками.</p>
-      <div class="bg-gray-800 rounded-2xl p-3 border border-gray-700 max-w-3xl mb-4">
-        <div class="flex items-center justify-between mb-2">
-          <div class="font-semibold text-sm">Первый экран: кнопки устройств</div>
-          <button onclick="howtoAddDevice()" class="text-xs bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 px-2 py-1 rounded-lg font-semibold"><i class="fa-solid fa-plus mr-1"></i> кнопка</button>
-        </div>
-        <p class="text-[11px] text-gray-500 mb-2">«Подпись» — что видит юзер (ставьте свои эмодзи). «Приложения» — чьи приложения и кнопки «Скачать» показать (из apps.json).
-          «Имя набора» — к какому набору карточек ведёт кнопка: сделайте iOS и macOS с РАЗНЫМИ именами — получите разные шаги при одних приложениях.
-          Список пуст → кнопки берутся из apps.json, как раньше.</p>
-        <div id="howto-devices" class="space-y-2"></div>
-      </div>
-      <div class="flex flex-wrap items-center gap-2 mb-4">
-        <select id="howto-set" onchange="howtoSelectSet()" class="bg-black/60 border border-gray-700 rounded-lg px-3 py-2 text-sm"></select>
-        <select id="howto-new" class="bg-black/60 border border-gray-700 rounded-lg px-3 py-2 text-sm"></select>
-        <button onclick="howtoAddSet()" class="text-sm bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 px-3 py-1.5 rounded-lg font-semibold"><i class="fa-solid fa-plus mr-1"></i> Добавить набор</button>
-        <button onclick="howtoDeleteSet()" class="text-sm bg-red-500/20 text-red-400 hover:bg-red-500/30 px-3 py-1.5 rounded-lg font-semibold"><i class="fa-solid fa-trash mr-1"></i> Удалить набор</button>
-      </div>
-      <input type="file" id="howto-file" class="hidden" accept="image/png,image/jpeg,image/webp,image/gif,video/mp4" onchange="howtoUploaded(this)">
-      <div id="howto-cards" class="space-y-3 max-w-3xl"><div class="text-gray-500 text-center py-8">Загрузка...</div></div>
-      <div class="flex items-center gap-3 mt-4">
-        <button onclick="howtoAddCard()" class="text-sm bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 px-3 py-2 rounded-lg font-semibold"><i class="fa-solid fa-plus mr-1"></i> Карточка</button>
-        <button onclick="saveHowto()" class="bg-green-600 hover:bg-green-500 px-5 py-2.5 rounded-xl font-bold"><i class="fa-solid fa-floppy-disk mr-1"></i> Сохранить</button>
-        <span id="howto-result" class="text-sm text-gray-400"></span>
-      </div>
-    </div>
+    <div id="bot-apps" class="hidden"><div class="project-editor" id="project-apps"></div></div>
+    <div id="bot-howto" class="hidden"><div class="project-editor" id="project-howto"></div></div>
 
     <div id="bot-broadcast" class="hidden">
       <p class="text-xs text-gray-500 mb-3">Сообщение уйдёт всем, кто запускал бота. HTML поддерживается. Идёт в фоне (~20 сообщений/с).</p>
@@ -1034,6 +992,7 @@
         </details>
       <details>
         <summary>Заголовки и параметры приложений</summary>
+        <button type="button" class="text-sm text-blue-300" onclick="switchTab('project')">Бренд, заголовки и контакты · Настройка проекта ↗</button>
         <div id="sub-settings-list" class="space-y-4 max-w-3xl"></div>
       </details>
       <dialog id="sp-confirm" aria-labelledby="sp-question" aria-describedby="sp-explain">
@@ -1360,21 +1319,8 @@
   </div>
 
   <!-- П.4: Контент сайта (i18n-ready) -->
-  <div id="view-landing" class="hidden">
-    <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
-      <h2 class="text-lg font-bold"><i class="fa-solid fa-house-laptop mr-1"></i> Лендинг (главная страница)</h2>
-      <div class="flex items-center gap-2">
-        <a href="/" target="_blank" rel="noopener" class="text-xs text-blue-400 hover:text-blue-300"><i class="fa-solid fa-arrow-up-right-from-square mr-1"></i>Открыть сайт</a>
-        <button onclick="saveLanding()" class="bg-green-600 hover:bg-green-500 text-white text-sm font-semibold px-4 py-2 rounded-lg"><i class="fa-solid fa-floppy-disk mr-1"></i> Сохранить</button>
-      </div>
-    </div>
-    <p class="text-xs text-gray-500 mb-4">Секции главной страницы. Галочка «Показывать» скрывает/показывает секцию. Карточки: добавляйте, удаляйте, двигайте ↑↓; для карточки можно задать эмодзи или загрузить картинку. Тарифы и приложения подтягиваются автоматически (тарифы — из вкладки «Тарифы», приложения — из «Файлы → apps.json»), здесь только их заголовки. Изменения видны на сайте сразу после сохранения.</p>
-    <div id="landing-status" class="text-sm mb-3"></div>
-    <div id="landing-editor" class="space-y-4"></div>
-    <div class="mt-4">
-      <button onclick="saveLanding()" class="bg-green-600 hover:bg-green-500 text-white text-sm font-semibold px-4 py-2 rounded-lg"><i class="fa-solid fa-floppy-disk mr-1"></i> Сохранить изменения</button>
-    </div>
-  </div>
+  <div id="view-landing" class="hidden"><div class="project-editor" id="project-landing"></div></div>
+  <div id="view-project" class="hidden"><div class="project-editor" id="project-project"></div></div>
 
   <div id="view-content" class="hidden">
     <h2 class="text-lg font-bold mb-2"><i class="fa-solid fa-language mr-1"></i> Контент сайта</h2>
@@ -1923,12 +1869,14 @@
 <script src="/admin/static/tariffs.js?v=terms41h" defer></script>
 <link rel="stylesheet" href="/admin/static/subscription_policy.css?v=52b">
 <link rel="stylesheet" href="/admin/static/owner.css?v=6">
-<script src="/admin/static/owner.js?v=8" defer></script>
+<script src="/admin/static/owner.js?v=61" defer></script>
 <link rel="stylesheet" href="/admin/static/node_presets.css?v=6">
 <script src="/admin/static/node_presets.js?v=10" defer></script>
 <link rel="stylesheet" href="/admin/static/raffles.css?v=billing42">
 <script src="/admin/static/raffles.js?v=billing42" defer></script>
 <script src="/admin/static/slots.js?v=51" defer></script>
 <script src="/admin/static/subscription_policy.js?v=52c" defer></script>
-<script src="/admin/static/admin_dashboard.js?v=policy52" defer></script>
+<link rel="stylesheet" href="/admin/static/project_settings.css?v=61">
+<script src="/admin/static/project_settings.js?v=61b" defer></script>
+<script src="/admin/static/admin_dashboard.js?v=project61" defer></script>
 </body></html>

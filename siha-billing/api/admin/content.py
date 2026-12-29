@@ -41,6 +41,8 @@ async def api_bot_message_save(request: Request):
         return {"status": "error", "msg": "Не указан ключ"}
     try:
         text = data.get("text", "")
+        from stores.project_settings import text_field
+        text_field(text, 16384)
         async with request.app.state.db.acquire() as conn:
             await bot_content.update_message(conn, data["key"], text)
             await audit_log.log_action(
@@ -133,95 +135,12 @@ async def api_bot_screen_media_save(request: Request):
     return {"status": "ok", "map": clean, "rejected": bad}
 
 
-@router.get("/api/bot/howto")
-async def api_bot_howto(request: Request):
-    """Карточки мастера «Инструкция» для формы админки.
-
-    Отдаёт сам конфиг (`core/howto.json`, он же правится в Файлах), список
-    наборов, которые можно завести (из `apps.json` — второго списка ОС и
-    приложений не заводим), доступные блоки кнопок и ключи текстов, которые
-    можно подставить вместо своего текста.
-    """
+@router.api_route("/api/bot/howto", methods=["GET","POST"])
+@router.api_route("/api/landing", methods=["GET","POST"])
+async def moved_editors(request: Request):
     if not _is_authed(request):
         return _need_login_json()
-    import json as _json
-
-    from core import app_registry
-    from stores import config_files
-    try:
-        raw = config_files.read_file("howto.json")
-        cfg = _json.loads(raw) if raw.strip() else {}
-        if not isinstance(cfg, dict):
-            cfg = {}
-    except Exception:
-        cfg = {}                 # битый файл: форма начнёт с дефолта
-    apps = sorted({a["app_id"] for o in app_registry.os_keys()
-                   for a in app_registry.os_layout(o)})
-    _, max_bytes = utils.media_upload_spec("bot")
-    devices = bot_content.howto_devices(cfg, app_registry.os_keys())
-    # Варианты «Скачать» — объединение по всем приложениям (у разных приложений
-    # набор ссылок разный; владелец выбирает подписи, а не платформу).
-    store_choices: list[str] = []
-    for a in apps:
-        for o in app_registry.store_options(a):
-            if o.get("label") and o["label"] not in store_choices:
-                store_choices.append(o["label"])
-    return {"status": "ok",
-            "store_choices": store_choices,
-            "sets": cfg.get("sets") if isinstance(cfg.get("sets"), dict) else {},
-            "devices": devices,
-            "os_keys": app_registry.os_keys(),
-            "options": bot_content.howto_set_options(
-                app_registry.os_keys(), apps, [d["key"] for d in devices]),
-            "blocks": bot_content.HOWTO_BLOCKS,
-            "default_steps": bot_content.DEFAULT_HOWTO_STEPS,
-            "max_kb": max_bytes // 1024}
-
-
-@router.post("/api/bot/howto")
-async def api_bot_howto_save(request: Request):
-    """Сохранить карточки мастера в `core/howto.json`.
-
-    Запись — штатным `config_files.save_file` (валидация JSON + бэкап), своего
-    хранилища не появляется. Карточки чистит `bot_content.normalize_howto`;
-    отвергнутые наборы возвращаем, чтобы «сохранено» не означало «без эффекта».
-    Пустой конфиг = пустой `sets` → мастер возвращается к трём шагам.
-    """
-    if not _is_authed(request):
-        return _need_login_json()
-    import json as _json
-
-    from core import app_registry
-    from stores import config_files
-    try:
-        payload = await request.json()
-    except Exception:
-        return {"status": "error", "msg": "невалидный JSON"}
-    apps = sorted({a["app_id"] for o in app_registry.os_keys()
-                   for a in app_registry.os_layout(o)})
-    devices = bot_content.normalize_howto_devices(payload.get("devices"))
-    known = [o["key"] for o in bot_content.howto_set_options(
-        app_registry.os_keys(), apps, [d["key"] for d in devices])]
-    clean, bad = bot_content.normalize_howto({"sets": payload.get("sets")}, known)
-    out = {"sets": clean.get("sets", {})}
-    if devices:
-        out["devices"] = devices       # пусто → кнопки берутся из apps.json
-    try:
-        # save_file_async (а не save_file_and_invalidate): карточки инструкции
-        # на тело /sub не влияют, флашить кэш подписок всем клиентам незачем.
-        await config_files.save_file_async(
-            "howto.json",
-            _json.dumps(out, ensure_ascii=False, indent=2) + "\n")
-    except Exception as e:
-        return {"status": "error", "msg": str(e)}
-    async with request.app.state.db.acquire() as conn:
-        await audit_log.log_action(
-            conn, audit_log.admin_who(request), "bot.howto",
-            details={"sets": len(clean.get("sets", {})),
-                     "devices": len(devices), "rejected": bad})
-    return {"status": "ok", "sets": clean.get("sets", {}),
-            "devices": bot_content.howto_devices(out, app_registry.os_keys()),
-            "rejected": bad}
+    return {"status":"error","msg":"Обновите страницу для доступа к единой форме с проверкой версии."}
 
 
 @router.get("/api/sub-settings")
@@ -420,47 +339,7 @@ async def api_site_content_reset(request: Request):
         await site_content_store.reset_key(conn, key=key, lang=lang)
     return {"status": "ok"}
 
-@router.get("/api/landing")
-async def api_landing_get(request: Request):
-    """Полный конфиг лендинга для редактора (значения поверх дефолтов) + список
-    тарифов (для выбора тарифа в карточках цен)."""
-    if not _is_authed(request):
-        return _need_login_json()
-    from stores import landing_store, users_store
-    plans = []
-    try:
-        async with request.app.state.db.acquire() as conn:
-            rows = await users_store.get_plans(conn, active_only=False)
-        plans = [{"id": p["id"], "name": p["name"],
-                  "billing_period": p.get("billing_period") or "day"} for p in rows]
-    except Exception:
-        plans = []
-    return {"status": "ok", "config": landing_store.load(),
-            "sections": list(landing_store.SECTION_ORDER), "plans": plans}
 
-
-@router.post("/api/landing")
-async def api_landing_save(request: Request):
-    """Сохранить конфиг лендинга целиком. Body: {config: {...}}."""
-    if not _is_authed(request):
-        return _need_login_json()
-    from stores import landing_store
-    try:
-        payload = await request.json()
-    except Exception:
-        return {"status": "error", "msg": "невалидный JSON"}
-    cfg = payload.get("config")
-    if not isinstance(cfg, dict):
-        return {"status": "error", "msg": "config должен быть объектом"}
-    try:
-        await landing_store.save_async(cfg)
-        async with request.app.state.db.acquire() as conn:
-            await audit_log.log_action(
-                conn, audit_log.admin_who(request), "landing.save",
-                target="landing.json")
-    except Exception as e:
-        return {"status": "error", "msg": str(e)}
-    return {"status": "ok"}
 
 
 @router.post("/api/landing/upload")
@@ -469,15 +348,15 @@ async def api_landing_upload(request: Request):
 
     Body: {mime, data_base64, kind}. `kind` — раздел (`landing` — карточки
     лендинга, `pay` — кнопки способов оплаты, `bot` — картинка/видео ЭКРАНОВ
-    БОТА), по умолчанию landing. Файл ложится в
-    frontend/files/<kind>/<uuid>.<ext>, в ответе {url} вида /media/<kind>/<имя>.
+    БОТА), по умолчанию landing. В ответе {url} вида /media/<kind>/<имя>.
     Что можно и до какого размера — ЕДИНАЯ `utils.media_upload_spec` (у `bot`
     разрешён mp4 и потолок выше: там владелец ставит свою гифку/ролик)."""
     if not _is_authed(request):
         return _need_login_json()
     import base64
-    import uuid
-    from pathlib import Path
+    import asyncio
+    import hashlib
+    from stores import project_settings as project
     try:
         payload = await request.json()
     except Exception:
@@ -499,18 +378,19 @@ async def api_landing_upload(request: Request):
     if not blob or len(blob) > max_bytes:
         return {"status": "error",
                 "msg": f"Файл пустой или больше {max_bytes // 1024} КБ"}
-    dest_dir = Path(__file__).resolve().parents[2] / "frontend" / "files" / kind
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    name = f"{uuid.uuid4().hex}.{ext}"
-    with open(dest_dir / name, "wb") as f:
-        f.write(blob)
     try:
-        async with request.app.state.db.acquire() as conn:
-            await audit_log.log_action(
-                conn, audit_log.admin_who(request), f"{kind}.upload",
-                target=name, details={"bytes": len(blob)})
-    except Exception:
-        pass
+        await asyncio.to_thread(project.check_upload,blob,mime)
+        name = hashlib.sha256(blob).hexdigest()+"."+ext
+        async with asyncio.timeout(8),request.app.state.db.acquire() as conn,conn.transaction():
+            await conn.execute("""INSERT INTO project_media(kind,name,mime,content)
+                VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING""",kind,name,mime,blob)
+            await project.audit(conn,audit_log.admin_who(request),"media."+kind,1,["upload"])
+    except project.Invalid as exc:
+        return {"status":"error","msg":str(exc)}
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).error("project media failure: %s",type(exc).__name__)
+        return {"status":"error","msg":"Не удалось записать файл. Проверьте журнал."}
     return {"status": "ok", "url": f"/media/{kind}/{name}"}
 
 
@@ -541,6 +421,12 @@ async def api_notification_create(request: Request):
     kind = str(payload.get("kind") or "").strip()
     title = str(payload.get("title") or "").strip()
     body = str(payload.get("body") or "")
+    from stores.project_settings import text_field, Invalid
+    try:
+        text_field(title)
+        text_field(body,16384)
+    except Invalid as exc:
+        return {"status":"error","msg":str(exc)}
     if not title:
         return {"status": "error", "msg": "заголовок обязателен"}
     target_user_id = payload.get("target_user_id")

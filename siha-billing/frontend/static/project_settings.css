@@ -1,0 +1,28 @@
+.project-editor {font-size:14px;min-width:0;max-width:980px;overflow-wrap:anywhere;line-height:1.55}
+.project-editor :where(h2,h3,h4,summary,strong){font-weight:600;color:#f3f4f6}
+.project-editor h2 {font-size:18px;margin-right:auto}
+.project-editor h3,.project-editor summary {font-size:16px}
+.project-editor summary{cursor:pointer}
+.project-editor .pe-card,.project-editor .pe-row{border:1px solid #374151;padding:14px;border-radius:14px;margin:12px 0;background:#1f2937;min-width:0}
+.project-editor .pe-row{padding:10px;background:#11182770}
+.project-editor .pe-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:10px 16px}
+.project-editor .pe-field{min-width:0;display:block;margin:8px 0}
+.project-editor label{display:inline;color:#d1d5db;font-size:13px;font-weight:500;cursor:pointer}
+.project-editor :where(input:not([type=checkbox]),textarea,select){display:block;font:inherit;width:100%;margin-top:5px;border-radius:8px;border:1px solid #4b5563;padding:8px 10px;background:#111827;color:#f3f4f6;min-width:0;max-width:100%;box-sizing:border-box;color-scheme:dark}
+.project-editor :where(input,textarea,select):focus{outline:2px solid #3b82f6;outline-offset:1px}
+.project-editor input[type=checkbox]{accent-color:#34d399;width:16px;height:16px;vertical-align:middle;margin-right:6px}
+.project-editor textarea{min-height:84px;resize:vertical}
+.project-editor .pe-note,.project-editor .pe-ok,.project-editor .pe-missing,.project-editor .pe-error{font-size:12px;color:#aab8ca;margin:6px 0;white-space:pre-line}
+.project-editor .pe-ok {color:#6ee7b7}
+.project-editor .pe-missing {color:#fcd34d}
+.project-editor .pe-error{color:#fca5a5}
+.project-editor .pe-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.project-editor .pe-button{border:1px solid #4b5563;color:#e5e7eb;padding:7px 12px;border-radius:8px;background:#374151;font-size:13px;margin:3px 4px 3px 0;min-height:36px}
+.project-editor .pe-button:hover{filter:brightness(1.16)}
+.project-editor .pe-save{background:#047857;border-color:#059669;color:white}
+.project-editor .pe-delete{color:#fca5a5;margin-left:auto}
+.project-editor .pe-warning {margin:10px 0;padding:12px;border:1px solid #a16207;border-radius:10px;background:#422006;color:#fde68a}
+.project-editor img{display:block;max-height:70px;max-width:170px;object-fit:contain}
+.project-editor [hidden]{display:none!important}
+#view-bot>div:first-child{max-width:100%;flex-wrap:wrap}
+@media(max-width:480px){.project-editor .pe-card,.project-editor .pe-row{padding:9px}.project-editor .pe-button{padding:6px 9px}.project-editor input[type=file]{font-size:12px}}

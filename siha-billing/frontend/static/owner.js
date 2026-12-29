@@ -222,6 +222,14 @@ window.loadOwner = (() => {
       fields.replaceChildren();
       box.classList.toggle('op-git',select.value==='git');
       if(select.value==='git') return gitFields(fields,service);
+      if(['bot','support'].includes(select.value)){
+        const key=select.value==='bot'?'bot_username':'support_bot_username';
+        const value=data.linked_names?.[key];
+        const link=el('button',(value?'@'+value:'Имя не задано')+' · Настройка проекта ↗','op-note');
+        link.type='button';
+        link.onclick=()=>{box.close(); switchTab('project');};
+        fields.append(link);
+      }
       if(select.value==='custom') fields.append(el('p','Профиль для нового API. Для отправки запросов понадобится адаптер этого сервиса.','op-note'));
       for(const [key,[label,type]] of Object.entries(data.catalog[select.value][1])) {
         const keep=type==='password' && service?.secrets[key];

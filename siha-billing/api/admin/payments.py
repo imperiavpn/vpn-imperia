@@ -121,84 +121,12 @@ def _payment_error_text(e: payments.PaymentError) -> str:
 # провайдера или погасить его в пару кликов.
 
 
-@router.get("/api/payment-methods")
-async def api_payment_methods(request: Request):
-    """Реестр для редактора: ВСЕ способы (включая выключенные) + подсказки."""
-    if not _is_authed(request):
-        return _need_login_json()
-    return {
-        "status": "ok",
-        "methods": payments.load_methods(only_enabled=False),
-        "providers": list(payments.PROVIDERS),
-        "codes": {p: [{"code": c, "title": t} for c, t in rows]
-                  for p, rows in payments.PROVIDER_CODES.items()},
-        # Кому ПОКАЗЫВАЕТСЯ выбор способа (гейт раскатки): пусто=никому,
-        # all=всем, иначе список user_id. Правится кнопками ниже.
-        "picker_users": str(getattr(config, "PAYMENT_METHOD_PICKER_USERS", "") or ""),
-    }
-
-
-@router.post("/api/payment-methods")
-async def api_payment_methods_save(request: Request):
-    """Сохранение реестра из формы. Валидация — та же чистая `parse_methods`,
-    что читает боевой путь (битая строка не сохраняется и об этом говорим,
-    а не теряем молча)."""
-    if not _is_authed(request):
-        return _need_login_json()
-    from stores import config_files
-    data = await request.json()
-    items = data.get("methods")
-    if not isinstance(items, list):
-        return {"status": "error", "msg": "Ожидался список способов"}
-    rows = payments.parse_methods(items, only_enabled=False)
-    dropped = len(items) - len(rows)
-    if items and not rows:
-        return {"status": "error",
-                "msg": "Ни одна строка не прошла проверку: нужны уникальный id "
-                       "(a-z0-9_-), название, провайдер и код способа."}
-    try:
-        await config_files.save_file_async("payment_methods.json",
-                                           payments.dump_methods(rows))
-    except Exception as e:
-        log.warning("payment-methods save fail: %s", e)
-        return {"status": "error", "msg": str(e)}
-    async with request.app.state.db.acquire() as conn:
-        await audit_log.log_action(
-            conn, audit_log.admin_who(request), "payments.methods_save",
-            details={"count": len(rows), "dropped": dropped,
-                     "methods": [f"{r['id']}:{r['provider']}:{r['code']}"
-                                 f"{'' if r.get('enabled', True) else ':off'}" for r in rows]})
-    return {"status": "ok", "methods": rows, "dropped": dropped}
-
-
+@router.api_route("/api/payment-methods", methods=["GET","POST"])
 @router.post("/api/payment-methods/picker")
-async def api_payment_methods_picker(request: Request):
-    """Гейт раскатки: кому показывать выбор способа (пусто | all | user_id,...).
-
-    Это ключ business_settings (`PAYMENT_METHOD_PICKER_USERS`) — правим его
-    штатным механизмом правки файла, чтобы владельцу не лезть в raw-редактор.
-    """
+async def methods_moved(request: Request):
     if not _is_authed(request):
         return _need_login_json()
-    from stores import config_files
-    data = await request.json()
-    val = str(data.get("users") or "").strip()
-    if val and val.lower() not in ("all", "*"):
-        parts = [p.strip() for p in val.split(",") if p.strip()]
-        if not parts or not all(p.isdigit() for p in parts):
-            return {"status": "error",
-                    "msg": "Ожидалось: пусто (никому), all (всем) или user_id через запятую"}
-        val = ",".join(parts)
-    try:
-        await config_files.set_business_key("PAYMENT_METHOD_PICKER_USERS", val)
-    except Exception as e:
-        log.warning("payment-methods picker save fail: %s", e)
-        return {"status": "error", "msg": str(e)}
-    async with request.app.state.db.acquire() as conn:
-        await audit_log.log_action(
-            conn, audit_log.admin_who(request), "payments.methods_picker",
-            details={"users": val or "(никому)"})
-    return {"status": "ok", "picker_users": val}
+    return {"status":"error","msg":"Обновите страницу. Используйте «Платежи → Способы оплаты»."}
 
 
 @router.get("/api/refund/{refund_id}/details")

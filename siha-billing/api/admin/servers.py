@@ -555,8 +555,8 @@ async def api_origin_set_sub_proxy(server_id: int, request: Request):
     if not remove and not master:
         return {"status": "error",
                 "msg": "EDGE_MASTER_ADDR не задан в business_settings (стабильный адрес "
-                       "мастера для proxy_pass, напр. stability.sihavpn.site). Без него "
-                       "origin проксировал бы на round-robin sihavpn.site — петля/таймауты."}
+                       "мастера для proxy_pass, напр. master.example.com). Без него "
+                       "origin проксировал бы на домен с несколькими A-записями — петля/таймауты."}
     who = audit_log.admin_who(request)
     try:
         async with asyncio.timeout(node_cfg.NODE_PROVISION_TIMEOUT):

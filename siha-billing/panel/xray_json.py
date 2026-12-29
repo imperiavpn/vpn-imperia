@@ -54,7 +54,7 @@ _CONTAINER_PATH = _RU_DIRECT_PATH.parent / "container.json"
 _FAKEDNS_POOL = [{"ipPool": "198.18.0.0/15", "poolSize": 65535}]
 
 # Подпись под именем сервера (meta.serverDescription) — брендовый субтайтл.
-_SERVER_SUBTITLE = "SihaVPN Smart"
+from stores import project_settings as _project
 
 # ── Косметический decoy VLESS-TCP-REALITY ──
 # Клиент берёт имя контейнера из тега первого outbound'а, а бейдж протокола —
@@ -1423,7 +1423,7 @@ def build_profile(shown_name: str, uris: list[str], client_kind: str,
         # С decoy имя контейнера даёт decoy → все реальные носят ASCII-теги.
         ob["tag"] = f"{proto}-{idx}" if (use_decoy or idx) else shown_name
         if client_kind == "incy":
-            ob["meta"] = {"serverDescription": _SERVER_SUBTITLE}
+            ob["meta"] = {"serverDescription": _project.title("server_description")}
 
     # subjectSelector/selector — только реальные теги: decoy не пингуется и не
     # маршрутизируется (весь tcp,udp уходит на balancer из этих тегов).
@@ -1433,7 +1433,7 @@ def build_profile(shown_name: str, uris: list[str], client_kind: str,
     if use_decoy:
         decoy = _build_decoy(shown_name,decoy_uri)
         if client_kind == "incy":       # meta.serverDescription — только INCY
-            decoy["meta"] = {"serverDescription": _SERVER_SUBTITLE}
+            decoy["meta"] = {"serverDescription": _project.title("server_description")}
         outbounds.insert(0, decoy)      # первым — источник имени/бейджа клиента
 
     # ── routing/dns/fakedns из core/routing.json (fail-soft) ──
@@ -1553,7 +1553,7 @@ def build_profile(shown_name: str, uris: list[str], client_kind: str,
     _apply_stats(profile)       # stats-движок только при SUB_JSON_CLIENT_STATS (дефолт off)
     if client_kind == "happ":
         profile["remarks"] = shown_name
-        profile["meta"] = {"serverDescription": _SERVER_SUBTITLE}
+        profile["meta"] = {"serverDescription": _project.title("server_description")}
     elif client_kind != "incy":
         profile["remarks"] = shown_name    # generic (v2raytun/vanilla xray)
     # Оверрайд скелета (sniffing/log/policy): серверные контейнеры — только ГЛОБАЛЬНЫЙ
@@ -1829,7 +1829,7 @@ def build_standalone_cdn_profile(shown_name: str, cdn_outbound: dict,
     ob = copy.deepcopy(cdn_outbound)
     ob["tag"] = cdn_tag  # INCY: имя профиля = этот tag (см. выше)
     if client_kind == "incy":
-        ob["meta"] = {"serverDescription": _SERVER_SUBTITLE}
+        ob["meta"] = {"serverDescription": _project.title("server_description")}
     profile: dict = {
         "inbounds": inbounds,
         "routing": {
@@ -1846,7 +1846,7 @@ def build_standalone_cdn_profile(shown_name: str, cdn_outbound: dict,
     _apply_stats(profile)       # stats-движок только при SUB_JSON_CLIENT_STATS (дефолт off)
     if client_kind == "happ":
         profile["remarks"] = shown_name
-        profile["meta"] = {"serverDescription": _SERVER_SUBTITLE}
+        profile["meta"] = {"serverDescription": _project.title("server_description")}
     elif client_kind != "incy":
         profile["remarks"] = shown_name
     # Оверрайд скелета (СВОБОДА/origin): только ГЛОБАЛЬНЫЙ (overrides тут нет).
@@ -1893,7 +1893,7 @@ def build_connection_profile(shown_name: str, uri: str, client_kind: str,
     conn_tag = shown_name if client_kind == "incy" else (ob.get("protocol", "proxy") + "-0")
     ob["tag"] = conn_tag
     if client_kind == "incy":
-        ob["meta"] = {"serverDescription": _SERVER_SUBTITLE}
+        ob["meta"] = {"serverDescription": _project.title("server_description")}
 
     hr = _routing_for_client(happ_routing, client_kind, user_agent, keep_geo)
     domain_strategy = (hr.get("DomainStrategy") or "").strip() or "AsIs"
@@ -1964,7 +1964,7 @@ def build_connection_profile(shown_name: str, uri: str, client_kind: str,
     _apply_stats(profile)       # stats-движок только при SUB_JSON_CLIENT_STATS (дефолт off)
     if client_kind == "happ":
         profile["remarks"] = shown_name
-        profile["meta"] = {"serverDescription": _SERVER_SUBTITLE}
+        profile["meta"] = {"serverDescription": _project.title("server_description")}
     elif client_kind != "incy":
         profile["remarks"] = shown_name
     # Оверрайд скелета пула подключений: ГЛОБАЛЬНЫЙ + пер-пул (overrides['container_json']).
@@ -2039,8 +2039,8 @@ def build_split_profile(shown_name: str, uri_tcp: str | None, uri_udp: str | Non
     ob_tcp["tag"] = tcp_tag
     ob_udp["tag"] = udp_tag
     if client_kind == "incy":
-        ob_tcp["meta"] = {"serverDescription": _SERVER_SUBTITLE}
-        ob_udp["meta"] = {"serverDescription": _SERVER_SUBTITLE}
+        ob_tcp["meta"] = {"serverDescription": _project.title("server_description")}
+        ob_udp["meta"] = {"serverDescription": _project.title("server_description")}
 
     hr = _routing_for_client(happ_routing, client_kind, user_agent, keep_geo)
     domain_strategy = (hr.get("DomainStrategy") or "").strip() or "AsIs"
@@ -2087,7 +2087,7 @@ def build_split_profile(shown_name: str, uri_tcp: str | None, uri_udp: str | Non
     _apply_stats(profile)
     if client_kind == "happ":
         profile["remarks"] = shown_name
-        profile["meta"] = {"serverDescription": _SERVER_SUBTITLE}
+        profile["meta"] = {"serverDescription": _project.title("server_description")}
     elif client_kind != "incy":
         profile["remarks"] = shown_name
     # Оверрайд скелета (sniffing/log/policy): ГЛОБАЛЬНЫЙ + пер-пул (container_json).
@@ -2114,7 +2114,7 @@ def build_notice_profile(name: str, client_kind: str) -> dict:
     _apply_stats(prof)          # stats-движок только при SUB_JSON_CLIENT_STATS (дефолт off)
     if client_kind == "happ":
         prof["remarks"] = name
-        prof["meta"] = {"serverDescription": _SERVER_SUBTITLE}
+        prof["meta"] = {"serverDescription": _project.title("server_description")}
     elif client_kind != "incy":
         prof["remarks"] = name
     return prof

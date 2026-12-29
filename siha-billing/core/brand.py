@@ -1,5 +1,5 @@
-"""Бренд SihaVPN на сайте: знак «щит SV» (фавикон и иконки) и анимированный лого
-«SIHA VPN SECURE».
+"""Бренд проекта на сайте: знак «щит SV» (фавикон и иконки) и анимированный лого
+«проекта SECURE».
 
 Картинки — исходники владельца как есть (только снят фон → прозрачные), лежат в
 `frontend/files/brand/`. Отдаёт их sihaweb по `/api/brand/<имя>`: префикс `/api/`
@@ -17,7 +17,7 @@
   stroke-dashoffset 0→длина втягивает дорожку в её точку (пин виден всегда), SECURE
   делает оборот, дорожки вытягиваются обратно.
 Раскладки: «stacked» (SIHA / VPN / SECURE — шапки, можно растянуть по ширине
-`stretch`) и «wide» (SIHA VPN / SECURE в две строки — телефон-макет): та же основа
+`stretch`) и «wide» (проекта / SECURE в две строки — телефон-макет): та же основа
 кадром 430×116, слои цепей/SECURE те же, только сдвинуты (WIDE_PLACE).
 Разметка/CSS — чистые функции (тест=бой), `prefers-reduced-motion` → без анимации.
 Нет файлов → ссылки без `?v=` и 404 на роуте (страница не падает).
@@ -28,6 +28,7 @@ import base64
 import functools
 import hashlib
 import html
+from stores import project_settings as project
 import itertools
 from pathlib import Path
 
@@ -103,7 +104,7 @@ WIRES: dict[str, tuple[tuple[float, float], float, str]] = {
           "M28.5 98.5 L28.9 122.8 L32.5 133.6 L35.8 138.2 L40.7 142.2 L48.4 145.6 L53.3 145.9 "
           "L54.1 147.1"),
 }
-# Раскладка «wide»: основа «SIHA VPN» (logo-wide-main.webp, кадр 430×116; связка I–V
+# Раскладка «wide»: основа «проекта» (logo-wide-main.webp, кадр 430×116; связка I–V
 # разрезана) + те же слои кадра 243×173, поставленные в точки (x, y) широкого кадра.
 WIDE_W, WIDE_H = 430, 116
 WIDE_PLACE = {"tr": (191, -4), "bl": (-4, -52), "sec": (90, -52)}
@@ -166,6 +167,8 @@ def cache_headers(name: str, requested_version: str | None) -> dict[str, str]:
 
 
 def favicon_links() -> str:
+    if project.revision():
+        return f'<link rel="icon" href="{project.asset("favicon")}">'
     """<link>-теги фавикона для <head> (все URL — под /api/, работают и на edge)."""
     return (
         f'<link rel="icon" type="image/png" sizes="32x32" href="{asset_url("favicon-32.png")}">'
@@ -293,14 +296,19 @@ def wires_svg(uid: str, layout: str = "stacked") -> str:
 
 def logo_html(height: int = 44, *, height_sm: int | None = None, animated: bool = True,
               variant: str = "diverge", layout: str = "stacked", stretch: float = 1.0,
-              delay: float | None = None, label: str = "SihaVPN", cls: str = "siha-brand",
+              delay: float | None = None, label: str | None = None, cls: str = "siha-brand",
               uid: str | None = None) -> str:
-    """Лого «SIHA VPN SECURE». variant: «diverge» (цепи расходятся/сходятся, шапки) или
+    """Лого «проекта SECURE». variant: «diverge» (цепи расходятся/сходятся, шапки) или
     «retract» (цепи втягиваются в точки и вытягиваются обратно). layout: «stacked»
-    (SIHA / VPN / SECURE) или «wide» (SIHA VPN / SECURE). stretch — растянуть по ширине
+    (SIHA / VPN / SECURE) или «wide» (проекта / SECURE). stretch — растянуть по ширине
     при той же высоте (шапки: HEADER_STRETCH). height_sm — высота с SM_MIN_WIDTH px (десктоп);
     animated=False — статичный (футер). delay — старт анимации, с (по умолчанию DELAY_SEC;
     телефон-макет — PHONE_DELAY_SEC, чтобы не совпадал с шапкой). Текст бренда — в aria-label."""
+    if label is None:
+        label=project.brand()
+    if project.revision():
+        return (f'<img class="project-mark" src="{project.asset("logo")}" '
+                f'alt="{html.escape(label,quote=True)}" style="height:{int(height)}px;width:auto;max-width:100%">')
     if variant not in VARIANTS:
         raise ValueError(f"unknown logo variant: {variant!r}")
     if layout not in LAYOUTS:
@@ -375,6 +383,8 @@ def icon_css() -> str:
 def icon_html(px: int = 28, *, mark: str = "sv", label: str = "", pulse: bool = False) -> str:
     """Знак-иконка (квадрат, прозрачный фон): mark «sv» — щит SV (он же фавикон).
     pulse=True — «дышит» (телефон-макет главной; стиль — icon_css())."""
+    if project.revision():
+        return logo_html(px,label=label)
     if mark not in MARKS:
         raise ValueError(f"unknown mark: {mark!r}")
     n = max(1, int(px))

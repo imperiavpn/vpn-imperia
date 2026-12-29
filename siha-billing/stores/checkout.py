@@ -79,17 +79,19 @@ def present(row):
     return {k:row[k] for k in ("id","status","total","external","reserved","expires_at","error_code")}
 
 
-async def create(pool,uid,p,*,send=None):
+async def available_methods(c,channel):
+    rows=await c.fetch("""SELECT settings FROM payment_methods
+        WHERE (settings->>'enabled')::boolean AND (settings->>$1::text)::boolean
+        ORDER BY position""",channel)
+    return [unpack(r["settings"]) for r in rows]
+
+
+async def create(pool,uid,p,*,send=None,channel="site"):
     if send is None and not providers_enabled():
         raise Invalid("Внешние платежи на этом стенде отключены.")
     method=None
-    if p.method:
-        method=payments.method_by_id(await asyncio.to_thread(payments.enabled_methods),p.method)
-        if not method:
-            raise Invalid("Этот способ оплаты недоступен.")
-    provider=payments.method_provider(method)
-    if provider not in ("platega","lava"):
-        raise Invalid("Провайдер не подключён.")
+    if channel not in ("site","bot"):
+        raise Invalid("Неизвестный канал оплаты.")
     req=p.model_dump(mode="json")
     async with pool.acquire(timeout=5) as c, c.transaction():
         await c.execute("SET LOCAL lock_timeout='4s'; SET LOCAL statement_timeout='10s'")
@@ -125,6 +127,15 @@ async def create(pool,uid,p,*,send=None):
         external=due-p.referral
         if not external:
             provider="referral"
+        else:
+            if send is None:
+                choices=await available_methods(c,channel)
+            else:
+                choices=payments.enabled_methods(channel) if p.method else []
+            method=payments.method_by_id(choices,p.method) if p.method else next(iter(choices),None)
+            if (not method and (send is None or p.method)) or (method and method.get("provider") not in payments.PROVIDERS):
+                raise Invalid("Этот способ оплаты недоступен.")
+            provider=payments.method_provider(method)
         payment=await c.fetchval("""
             INSERT INTO payments(user_id,provider,amount,status,meta) VALUES($1,$2,$3,'creating',$4::jsonb) RETURNING id
         """,uid,provider,external,encode({"order_id":str(oid)}))

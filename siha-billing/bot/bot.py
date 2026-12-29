@@ -1,4 +1,4 @@
-"""Telegram-бот SihaVPN.
+"""Telegram-бот проекта.
 
 Тексты и кнопки берутся из БД (bot_messages, bot_buttons) и редактируются в
 админ-панели. При недоступности БД — используются дефолты из bot_content.
@@ -1389,7 +1389,7 @@ async def _send_offer(message: types.Message, bot: Bot,
 
 async def _send_banner(bot: Bot, chat_id: int, *, caption: str | None = None,
                        reply_markup: InlineKeyboardMarkup | None = None) -> bool:
-    """Баннер SIHA VPN на экране приветствия/оферты. Ключ пуст → наш бренд-баннер,
+    """Баннер проекта на экране приветствия/оферты. Ключ пуст → наш бренд-баннер,
     `off` → без баннера; Telegram не принял картинку → просто пропускаем (экран
     важнее баннера).
 
@@ -1544,7 +1544,7 @@ async def _register_new_tg_user(
     full_name = fu.full_name if hasattr(fu, "full_name") else (
         (fu.first_name or "") + ((" " + fu.last_name) if fu.last_name else "")
     )
-    # Баннер SIHA VPN на экране приветствия (бот v2). После оферты его уже
+    # Баннер проекта на экране приветствия (бот v2). После оферты его уже
     # показали на экране согласия — второй раз не шлём. Отправка — НИЖЕ,
     # вместе с текстом: баннер и приветствие уходят одним сообщением.
     v2 = await _bot_v2(fu.id, user_id)
@@ -2396,7 +2396,7 @@ async def _billing_info(message,uid,command=""):
             lines.append(f"№{d['id']} {d['name']} · билетов {d['tickets']}"+
                          (" · № "+ranges(d["numbers"]) if d["numbers"] else ""))
         buttons=[]
-        direct=data["providers_enabled"] and not await _site_only_topup(uid)
+        direct=data["providers_enabled"] and bool(payments.enabled_methods("bot")) and not await _site_only_topup(uid)
         for plan in data["plans"]:
             for tier,cost in plan["price_tiers"].items():
                 lines.append(f"{plan['name']} · {plan['duration_days']} дн. · {tier} устр. · {cost} ₽")
@@ -2432,7 +2432,7 @@ async def direct_order(callback: types.CallbackQuery):
         key=uuid5(NAMESPACE_URL,f"order42:{uid}:{callback.message.message_id}:{callback.data}")
         async with asyncio.timeout(35):
             order=await checkout.create(await db.get_pool(),uid,checkout.Purchase(
-                operation="grant",plan_id=int(plan),tier=int(tier),request_id=key))
+                operation="grant",plan_id=int(plan),tier=int(tier),request_id=key),channel="bot")
         if order.get("payment_url"):
             keyboard=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
                 text=f"Оплатить {order['external']} ₽",url=order["payment_url"])]])
@@ -4478,7 +4478,7 @@ async def cb_trial_start(callback: types.CallbackQuery, state: FSMContext):
     if not config.DEVICE_OS_PICKER_ENABLED:
         await _grant_trial_and_pick(callback, user_id, "any")
         return
-    days = int(config.MODE3_TRIAL_SUB_DAYS)
+    days = int(st["days"])
     txt = (f"🎁 <b>Пробный доступ на {days} дн.</b>\n\n"
            f"Выберите вашу систему — дальше сразу ссылка и выбор приложения:")
     try:
@@ -5301,29 +5301,17 @@ async def act_invite_friend(message: types.Message, bot: Bot):
             conn, message.from_user.id,
             message.from_user.username or message.from_user.first_name,
         )
-        row = await conn.fetchrow(
-            "SELECT user_short FROM users WHERE user_id = $1", user_id,
-        )
+        from stores import project_settings
+        row = await conn.fetchrow("SELECT user_short FROM users WHERE user_id = $1",user_id)
+        terms = await project_settings.referral_terms(conn)
     user_short = row["user_short"] if row else None
     ref_url = build_referral_url(user_short, user_id)
-    # {ref_reward} — готовые строки вознаграждения под текущий BONUS_MODE
-    # (bc.referral_reward_line, чистая → тест = боевой путь): текст рефералки
-    # не надо переписывать при смене режима. Остальные плейсхолдеры оставлены
-    # для ручной сборки текста админом.
-    ctx = {
-        "ref_url":               ref_url,
-        "ref_reward":            bc.referral_reward_line(
-            config.bonus_mode(),
-            first_device_bonus=config.CPA_FIRST_DEVICE_BONUS_RUB,
-            first_topup_bonus=config.REFERRAL_FIRST_TOPUP_BONUS_RUB,
-            first_topup_threshold=config.REFERRAL_FIRST_TOPUP_THRESHOLD_RUB,
-            ref_percent=config.REFERRAL_PERCENT,
-        ),
-        "first_topup_bonus":     int(config.REFERRAL_FIRST_TOPUP_BONUS_RUB),
-        "first_topup_threshold": int(config.REFERRAL_FIRST_TOPUP_THRESHOLD_RUB),
-        "ref_percent":           int(config.REFERRAL_PERCENT),
-        "first_device_bonus":    int(config.CPA_FIRST_DEVICE_BONUS_RUB),
-    }
+    bonus = terms["first_bonus"] if terms["referral_enabled"] else 0
+    threshold = terms["first_threshold"]
+    percent = terms["referral_percent"] if terms["referral_enabled"] else 0
+    ctx = dict(ref_url=ref_url,ref_reward=project_settings.reward_text(bonus,threshold,percent),
+               first_topup_bonus=bonus,first_topup_threshold=threshold,ref_percent=percent,
+               first_device_bonus=0)
     text = await msg("invite_friend_intro", **ctx)
     share_text = await msg("invite_friend_share", ref_url=ref_url)
     tg_share_url = (
@@ -5513,7 +5501,8 @@ async def _setup_bot_menu(bot: Bot) -> None:
 # ──────────── Запуск ────────────
 async def main():
     _start_metrics_server()              # Sprint 1.D.1: метрики до старта polling
-    await db.get_pool()  # ранний разогрев пула — увидим ошибки подключения сразу
+    from stores import project_settings
+    project_task = await project_settings.start(await db.get_pool())
     # Прокси-нода берётся из пула (stores/proxy_pool): одна зашитая нода отвалится —
     # бот молча переставал получать апдейты. Сторож подменит сессию на живую ноду
     # без рестарта юнита. URL прокси не логируем целиком — в нём пароль.
@@ -5529,10 +5518,12 @@ async def main():
     # BONUS_SUBSCRIBE / MIN_TOPUP_AMOUNT / SUPPORT_URL и т.п.
     from core import business_settings as _bs_hot
     _bs_hot.start_subscriber()
-    log.info("Бот SihaVPN запущен")
+    log.info("Основной бот запущен")
     try:
         await dp.start_polling(bot)
     finally:
+        project_task.cancel()
+        await asyncio.gather(project_task,return_exceptions=True)
         await db.close_pool()
 
 

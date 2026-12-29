@@ -7,6 +7,7 @@ let srvInboundsCache=null;                          // кэш /api/inbounds/all 
 
 // C.0: карта id-таба → человекочитаемый заголовок (для mobile header'а).
 const TAB_TITLES = {
+  project:'Настройка проекта',
   dashboard:'Главная', users:'Пользователи', plans:'Тарифы', raffles:'Билеты / Розыгрыши',
   payments:'Платежи', events:'События', promo:'Промокоды',
   servers:'Серверы', pools:'Пулы серверов', domains:'Домены', cdnfronts:'CDN-фронты', edgedomains:'Домены доступа', nodetokens:'Токены нод', conntemplates:'Шаблоны подключений', inbounds:'Inbounds',
@@ -17,7 +18,7 @@ const TAB_TITLES = {
 };
 function switchTab(t){
   closePanelAccess();
-  ['dashboard','servers','pools','users','plans','raffles','payments','events','domains','cdnfronts','edgedomains','nodetokens','conntemplates','inbounds','files','bot','sub-settings','landing','content','system','errors','audit','xrayretry','antifraud','promo','notifications','telemetry','debugkeys'].forEach(n=>{
+  ['project','dashboard','servers','pools','users','plans','raffles','payments','events','domains','cdnfronts','edgedomains','nodetokens','conntemplates','inbounds','files','bot','sub-settings','landing','content','system','errors','audit','xrayretry','antifraud','promo','notifications','telemetry','debugkeys'].forEach(n=>{
     const v=document.getElementById('view-'+n); if(v) v.classList.toggle('hidden', n!==t);
     // C.0: новая nav-стилизация. active — с левым акцентом + белый текст;
     // остальные — базовый navbtn (класс задан в HTML, тут только toggle).
@@ -37,7 +38,7 @@ function switchTab(t){
   if(t==='users') loadUsers();
   if(t==='plans') loadPlans();
   if(t==='raffles') loadRaffles();
-  if(t==='payments'){ loadPayments(); loadPayMethods(); }
+  if(t==='payments'){ loadPayments(); ProjectSettings.open('payments'); }
   if(t==='events') loadEvents();
   if(t==='domains') loadDomains();
   if(t==='cdnfronts') loadCdnFronts();
@@ -49,6 +50,7 @@ function switchTab(t){
   if(t==='conntemplates') loadConnTemplates();
   if(t==='inbounds') loadInbounds();
   if(t==='files') loadFilesList();
+  if(t==='project') ProjectSettings.open('project');
   if(t==='bot') switchBot(botSub);
   if(t==='sub-settings'){SubscriptionPolicy.open();loadSubSettings()}else document.getElementById('slot-settings').open=false;
   if(t==='system'){ loadOwner(); loadSystem(); loadProdVersion(); loadRollback(); }
@@ -60,7 +62,7 @@ function switchTab(t){
   if(t==='promo') loadPromoCodes();
   if(t==='debugkeys') loadDebugKeys();
   if(t==='content') loadSiteContent();
-  if(t==='landing') loadLanding();
+  if(t==='landing') ProjectSettings.open('landing');
   if(t==='pools') loadPools();
   if(t==='notifications') loadNotifications();
 }
@@ -2414,7 +2416,7 @@ async function runGlobalRebalance(){
     })).json();
   }catch(e){ alert('Ошибка сети: '+e.message); return; }
   if(j.status!=='ok'){ alert(j.msg||'Ошибка'); return; }
-  alert(j.msg || 'Ребаланс запущен в фоне. Прогресс — в логах sihaworker.');
+  alert(j.msg || 'Ребаланс запущен в фоне. Прогресс — в логах imperia-assignments.');
 }
 
 // «Обновить агент» (вкладка Серверы). Обновляет node-agent (deploy/) на ВСЕХ нодах
@@ -2433,10 +2435,10 @@ async function updateNodeAgents(){
   }catch(e){ alert('❌ Ошибка сети: '+e.message); return; }
   let j;
   try{ j = await resp.json(); }
-  catch(e){ alert('❌ Сервер вернул не-JSON (HTTP '+resp.status+'). Смотри: journalctl -u sihaadmin --since "2 min ago"'); return; }
+  catch(e){ alert('❌ Сервер вернул не-JSON (HTTP '+resp.status+'). Смотри: journalctl -u imperia-base-admin --since "2 min ago"'); return; }
   if(!resp.ok && !j.msg){
     alert('❌ Ошибка сервера (HTTP '+resp.status+'): '
-      +(j.detail?JSON.stringify(j.detail):'см. journalctl -u sihaadmin')); return;
+      +(j.detail?JSON.stringify(j.detail):'см. journalctl -u imperia-base-admin')); return;
   }
   if(j.code==='select_agent_token'){
     if(await uiConfirm(j.msg,{title:'Нужен токен обновления',okText:'Перейти в «Токены нод»'})){
@@ -2461,7 +2463,7 @@ async function updateNodeAgents(){
   const head = (okStatus?'✅ ':'❌ ')+(j.msg||(okStatus?'Готово':'Не удалось (пустой ответ сервера)'));
   const hints =
       (j.flag_enabled===false
-        ? '\n\n⚠ NODE_SSH_ENABLED выключен — включи в Админка → Файлы → business_settings.json и перезапусти sihaadmin.' : '')
+        ? '\n\n⚠ NODE_SSH_ENABLED выключен — включи в Админка → Файлы → business_settings.json и перезапусти imperia-base-admin.' : '')
     + (bekFailed
         ? '\n\n⚠ Бек не обновился. Агент бека обновляется РЕЛЕЕМ БАЙТОВ: exit отдаёт беку свой deploy/ по egress-ключу (бек НЕ ходит в HTTP). Если в ошибке «старый агент бека» — у бека ещё нет глагола recv-agent: задай NODE_BEK_DEPLOY_BASE_URL (deploy-домен бека) в business_settings для разового HTTP-перехода ИЛИ переподними бек (bootstrap) один раз, дальше релей заработает. Иначе проверь доступность бека с exit (ssh root@<bek>:1922) и свежесть самого exit.' : '');
   alert(head+(lines?'\n\nНоды:\n'+lines:'')+(bek?'\n\nБеки (через exit):\n'+bek:'')+(skip?'\n\n'+skip:'')+hints);
@@ -2478,13 +2480,13 @@ async function stabilizeNet(dry){
   try{ resp=await fetch('/admin/api/nodes/stabilize-net',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dry_run:!!dry})}); }
   catch(e){ alert('❌ Ошибка сети: '+e.message); return; }
   let j; try{ j=await resp.json(); }
-  catch(e){ alert('❌ Сервер вернул не-JSON (HTTP '+resp.status+'). journalctl -u sihaadmin'); return; }
+  catch(e){ alert('❌ Сервер вернул не-JSON (HTTP '+resp.status+'). journalctl -u imperia-base-admin'); return; }
   const r=j.result||{};
   const lines=(r.results||[]).map(x=>(x.ok?'✅ ':'❌ ')+(x.name||('#'+x.server_id))+(x.ok?'':' — '+(x.error||x.msg||''))).join('\n');
   const bek=(r.bek_results||[]).map(x=>(x.ok?'✅ ':'❌ ')+'бек@'+(x.exit_name||('#'+x.exit_id))+(x.ok?'':' — '+(x.msg||''))).join('\n');
   const okStatus=(j.status==='ok');
   const head=(okStatus?'✅ ':'❌ ')+(j.msg||(okStatus?'Готово':'Не удалось'));
-  const hint=(j.flag_enabled===false?'\n\n⚠ NODE_SSH_ENABLED выключен — business_settings.json + restart sihaadmin.':'');
+  const hint=(j.flag_enabled===false?'\n\n⚠ NODE_SSH_ENABLED выключен — business_settings.json + restart imperia-base-admin.':'');
   alert(head+(lines?'\n\nНоды:\n'+lines:'')+(bek?'\n\nБеки (через exit):\n'+bek:'')+hint);
 }
 
@@ -2543,11 +2545,11 @@ async function syncNodeRealIp(){
   let resp,j;
   try{ resp=await fetch('/admin/api/nodes/realip-sync',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({})}); }
   catch(e){ alert('❌ Ошибка сети: '+e.message); return; }
-  try{ j=await resp.json(); }catch(e){ alert('❌ Сервер вернул не-JSON (HTTP '+resp.status+'). journalctl -u sihaadmin'); return; }
+  try{ j=await resp.json(); }catch(e){ alert('❌ Сервер вернул не-JSON (HTTP '+resp.status+'). journalctl -u imperia-base-admin'); return; }
   const r=j.result||{}, ok=(j.status==='ok');
   alert((ok?'✅ ':'❌ ')+(j.msg||(ok?'Готово':'Ошибка'))
     +(r.count!=null?('\n\nДоверенных нод в real_ip: '+r.count):'')
-    +(r.skipped?'\n\n⚠ MASTER_REAL_IP_AUTOSYNC_ENABLED выключен — включи в Файлы → business_settings и перезапусти sihaadmin.':''));
+    +(r.skipped?'\n\n⚠ MASTER_REAL_IP_AUTOSYNC_ENABLED выключен — включи в Файлы → business_settings и перезапусти imperia-base-admin.':''));
 }
 
 // «SSH-пароль» (вкладка Серверы): реально отключить вход по паролю на ВСЕХ нодах.
@@ -2574,9 +2576,9 @@ async function hardenNodeSsh(dry){
   }catch(e){ alert('❌ Ошибка сети: '+e.message); return; }
   let j;
   try{ j = await resp.json(); }
-  catch(e){ alert('❌ Сервер вернул не-JSON (HTTP '+resp.status+'). journalctl -u sihaadmin'); return; }
+  catch(e){ alert('❌ Сервер вернул не-JSON (HTTP '+resp.status+'). journalctl -u imperia-base-admin'); return; }
   if(!resp.ok && !j.msg){
-    alert('❌ Ошибка сервера (HTTP '+resp.status+'): '+(j.detail?JSON.stringify(j.detail):'см. journalctl -u sihaadmin')); return;
+    alert('❌ Ошибка сервера (HTTP '+resp.status+'): '+(j.detail?JSON.stringify(j.detail):'см. journalctl -u imperia-base-admin')); return;
   }
   const r=j.result||{};
   // Пер-нода: эффективное passwordauth + что изменилось/ошибка.
@@ -2595,7 +2597,7 @@ async function hardenNodeSsh(dry){
   const okStatus=(j.status==='ok');
   const head=(okStatus?'✅ ':'❌ ')+(j.msg||(okStatus?'Готово':'Не удалось'));
   const hints = (j.flag_enabled===false
-    ? '\n\n⚠ NODE_SSH_ENABLED выключен — включи в Файлы → business_settings.json и перезапусти sihaadmin.' : '');
+    ? '\n\n⚠ NODE_SSH_ENABLED выключен — включи в Файлы → business_settings.json и перезапусти imperia-base-admin.' : '');
   alert(head+(lines?'\n\n'+lines:'')+(skip?'\n\n'+skip:'')+hints);
 }
 // Ручной пере-синк назначений («🧩 Пере-синк назначений»). НЕ ребаланс нагрузки:
@@ -2616,7 +2618,7 @@ async function runGlobalResync(){
     })).json();
   }catch(e){ alert('Ошибка сети: '+e.message); return; }
   if(j.status!=='ok'){ alert(j.msg||'Ошибка'); return; }
-  alert(j.msg || 'Пере-синк запущен в фоне. Прогресс — в логах sihaworker.');
+  alert(j.msg || 'Пере-синк запущен в фоне. Прогресс — в логах imperia-assignments.');
 }
 
 async function deleteAccount(uid){
@@ -2930,166 +2932,6 @@ async function loadPayments(){
   }
 }
 
-// ─────────── Способы оплаты (реестр метод×провайдер) ───────────
-// Источник — core/payment_methods.json (тот же файл правится в Файлы →
-// payment_methods.json). Строка = способ: эмодзи, название, провайдер, код
-// способа У ПРОВАЙДЕРА, вкл/выкл, порядок (= порядок кнопок у клиента).
-let PM_PROVIDERS = ['platega','lava'];
-let PM_CODES = {};
-
-async function loadPayMethods(){
-  const box = document.getElementById('paymethods-rows');
-  if (!box) return;
-  try {
-    const j = await (await fetch('/admin/api/payment-methods')).json();
-    if (j.status !== 'ok') { box.innerHTML = '<div class="text-red-400 text-sm py-2">'+esc(j.msg||'Ошибка загрузки')+'</div>'; return; }
-    PM_PROVIDERS = j.providers || PM_PROVIDERS;
-    PM_CODES = j.codes || {};
-    const pick = document.getElementById('pm-picker');
-    if (pick) pick.value = j.picker_users || '';
-    renderPayMethods(j.methods || []);
-  } catch(e) {
-    box.innerHTML = '<div class="text-red-400 text-sm py-2">Ошибка загрузки: '+esc(e)+'</div>';
-  }
-}
-
-function renderPayMethods(rows){
-  const box = document.getElementById('paymethods-rows');
-  if (!box) return;
-  if (!rows.length) {
-    box.innerHTML = '<div class="text-gray-500 text-sm py-2">Способов нет — клиент не выбирает способ, его предложит форма провайдера. Нажмите «Добавить способ».</div>';
-    return;
-  }
-  box.innerHTML = rows.map((r,i) => payMethodRowHtml(r,i)).join('');
-}
-
-function payMethodRowHtml(r, i){
-  const prov = String(r.provider||'platega');
-  const codes = PM_CODES[prov] || [];
-  const codeHint = codes.map(c => esc(c.code)+'='+esc(c.title)).join(' · ');
-  const provOpts = PM_PROVIDERS.map(p => '<option value="'+esc(p)+'"'+(p===prov?' selected':'')+'>'+esc(p)+'</option>').join('');
-  const dl = codes.map(c => '<option value="'+esc(c.code)+'">'+esc(c.title)+'</option>').join('');
-  return '<div class="pm-row bg-gray-900/60 rounded-xl p-2 border border-gray-700" data-i="'+i+'">'
-    + '<div class="flex items-center gap-2 flex-wrap">'
-    + '<label class="flex items-center gap-1 text-xs text-gray-400" title="Снять — способ скрыт от клиентов, настройка сохранена"><input type="checkbox" class="pm-enabled accent-emerald-500"'+(r.enabled===false?'':' checked')+'> вкл</label>'
-    + '<input class="pm-emoji bg-gray-800 border border-gray-700 rounded-lg px-2 py-1.5 text-sm w-14 text-center" value="'+esc(r.emoji||'')+'" placeholder="⚡" title="Эмодзи на кнопке">'
-    + '<input type="hidden" class="pm-icon" value="'+esc(r.icon||'')+'">'
-    + (r.icon ? '<img src="'+esc(r.icon)+'" alt="" class="h-7 w-auto max-w-[64px] object-contain rounded bg-gray-800 px-1">' : '')
-    + '<label class="cursor-pointer text-xs bg-gray-800 border border-gray-700 hover:border-gray-500 rounded-lg px-2 py-1.5" title="Картинка на кнопке (png/gif/webp/svg, до 512 КБ). Задана — показывается вместо эмодзи.">'
-    + '<i class="fa-solid fa-image mr-1"></i>' + (r.icon ? 'заменить' : 'картинка')
-    + '<input type="file" accept="image/*" class="hidden" onchange="pmUploadIcon(this)"></label>'
-    + (r.icon ? '<button onclick="pmClearIcon(this)" class="text-gray-400 hover:text-red-300 px-1 text-xs" title="Убрать картинку — вернётся эмодзи">×</button>' : '')
-    + '<input class="pm-title bg-gray-800 border border-gray-700 rounded-lg px-2 py-1.5 text-sm w-44" value="'+esc(r.title||'')+'" placeholder="Название для клиента">'
-    + '<input class="pm-id bg-gray-800 border border-gray-700 rounded-lg px-2 py-1.5 text-sm w-28" value="'+esc(r.id||'')+'" placeholder="id (sbp)" title="Внутренний ключ: a-z, 0-9, _ -. Менять не нужно.">'
-    + '<select class="pm-provider bg-gray-800 border border-gray-700 rounded-lg px-2 py-1.5 text-sm" onchange="onPayMethodProvider(this)" title="Кто принимает платёж">'+provOpts+'</select>'
-    + '<input class="pm-code bg-gray-800 border border-gray-700 rounded-lg px-2 py-1.5 text-sm w-28" value="'+esc(r.code==null?'':r.code)+'" placeholder="код" list="pm-codes-'+i+'" title="Код способа у провайдера">'
-    + '<datalist id="pm-codes-'+i+'">'+dl+'</datalist>'
-    + '<button onclick="movePayMethod(this,-1)" class="text-gray-400 hover:text-white px-2" title="Выше"><i class="fa-solid fa-arrow-up"></i></button>'
-    + '<button onclick="movePayMethod(this,1)" class="text-gray-400 hover:text-white px-2" title="Ниже"><i class="fa-solid fa-arrow-down"></i></button>'
-    + '<button onclick="this.closest(\'.pm-row\').remove()" class="text-red-400 hover:text-red-300 px-2" title="Удалить способ"><i class="fa-solid fa-trash"></i></button>'
-    + '</div>'
-    + (codeHint ? '<div class="pm-hint text-[11px] text-gray-500 mt-1 ml-1">коды '+esc(prov)+': '+codeHint+'</div>' : '')
-    + '</div>';
-}
-
-function onPayMethodProvider(sel){
-  // Сменил провайдера → подставляем его код для ТОГО ЖЕ способа (по id/названию),
-  // иначе остался бы код прежнего провайдера (у Platega числа, у LAVA слова).
-  const row = sel.closest('.pm-row');
-  const prov = sel.value;
-  const codes = PM_CODES[prov] || [];
-  const mid = (row.querySelector('.pm-id').value||'').trim().toLowerCase();
-  const title = (row.querySelector('.pm-title').value||'').trim().toLowerCase();
-  const hit = codes.find(c => String(c.code).toLowerCase() === mid)
-           || codes.find(c => String(c.title).toLowerCase() === title)
-           || codes.find(c => mid && String(c.code).toLowerCase().includes(mid));
-  if (hit) row.querySelector('.pm-code').value = hit.code;
-  const hint = row.querySelector('.pm-hint');
-  const text = codes.length ? ('коды '+prov+': '+codes.map(c=>c.code+'='+c.title).join(' · ')) : '';
-  if (hint) hint.textContent = text;
-  // datalist подсказок тоже под нового провайдера
-  const dl = row.querySelector('datalist');
-  if (dl) dl.innerHTML = codes.map(c => '<option value="'+esc(c.code)+'">'+esc(c.title)+'</option>').join('');
-}
-
-function addPayMethodRow(){
-  const box = document.getElementById('paymethods-rows');
-  if (!box) return;
-  if (!box.querySelector('.pm-row')) box.innerHTML = '';
-  const i = box.querySelectorAll('.pm-row').length;
-  box.insertAdjacentHTML('beforeend', payMethodRowHtml({provider: PM_PROVIDERS[0]||'platega', enabled: true}, i));
-}
-
-function movePayMethod(btn, dir){
-  const row = btn.closest('.pm-row');
-  const sib = dir < 0 ? row.previousElementSibling : row.nextElementSibling;
-  if (!sib || !sib.classList.contains('pm-row')) return;
-  if (dir < 0) sib.before(row); else sib.after(row);
-}
-
-function pmUploadIcon(input){
-  const file = input.files && input.files[0]; if (!file) return;
-  if (file.size > 512*1024) { toast('Файл больше 512 КБ', 'error'); return; }
-  const row = input.closest('.pm-row');
-  const reader = new FileReader();
-  reader.onload = async function(){
-    try{
-      // Тот же загрузчик, что у картинок лендинга: base64 → /media/<раздел>/<файл>.
-      const j = await (await fetch('/admin/api/landing/upload', {method:'POST',
-        headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({mime: file.type, data_base64: reader.result, kind: 'pay'})})).json();
-      if (j.status === 'ok' && j.url) {
-        const rows = collectPayMethods();
-        const i = Number(row.dataset.i);
-        if (rows[i]) { rows[i].icon = j.url; renderPayMethods(rows); }
-      } else toast(j.msg || 'Ошибка загрузки', 'error');
-    } catch(e){ toast('Сбой сети при загрузке', 'error'); }
-  };
-  reader.readAsDataURL(file);
-}
-
-function pmClearIcon(btn){
-  const row = btn.closest('.pm-row');
-  const rows = collectPayMethods();
-  const i = Number(row.dataset.i);
-  if (rows[i]) { rows[i].icon = ''; renderPayMethods(rows); }
-}
-
-function collectPayMethods(){
-  return Array.from(document.querySelectorAll('#paymethods-rows .pm-row')).map(row => ({
-    id: (row.querySelector('.pm-id').value||'').trim().toLowerCase(),
-    title: (row.querySelector('.pm-title').value||'').trim(),
-    emoji: (row.querySelector('.pm-emoji').value||'').trim(),
-    icon: (row.querySelector('.pm-icon').value||'').trim(),
-    provider: row.querySelector('.pm-provider').value,
-    code: (row.querySelector('.pm-code').value||'').trim(),
-    enabled: row.querySelector('.pm-enabled').checked,
-  }));
-}
-
-async function savePayMethods(){
-  const methods = collectPayMethods();
-  const bad = methods.filter(m => !m.id || !m.title || !m.code);
-  if (bad.length) { toast('Заполните id, название и код у всех способов', 'error'); return; }
-  const j = await (await fetch('/admin/api/payment-methods', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({methods: methods}),
-  })).json();
-  if (j.status !== 'ok') { toast(j.msg || 'Ошибка сохранения', 'error'); return; }
-  renderPayMethods(j.methods || []);
-  toast('Способы оплаты сохранены'+(j.dropped ? ' (не прошли проверку: '+j.dropped+')' : ''),
-        j.dropped ? 'error' : 'success');
-}
-
-async function savePayPicker(){
-  const users = (document.getElementById('pm-picker')||{}).value || '';
-  const j = await (await fetch('/admin/api/payment-methods/picker', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({users: users}),
-  })).json();
-  if (j.status !== 'ok') { toast(j.msg || 'Ошибка', 'error'); return; }
-  toast(j.picker_users ? ('Выбор способа показывается: '+j.picker_users) : 'Выбор способа скрыт у всех');
-}
 
 
 async function checkPaymentStatus(id){
@@ -3320,7 +3162,7 @@ async function loadCdnFronts(){
   const box=document.getElementById('cdnfronts-list');
   const j=await(await fetch('/admin/api/cdn-fronts')).json();
   const items=j.items||[];
-  if(!items.length){box.innerHTML='<div class="text-gray-500 text-center py-8">Фронтов ещё нет. Добавьте домен CDN (напр. cdn.siha.one).</div>';return;}
+  if(!items.length){box.innerHTML='<div class="text-gray-500 text-center py-8">Фронтов ещё нет. Добавьте домен CDN (напр. cdn.example.com).</div>';return;}
   window._cdnFronts=items;
   box.innerHTML=items.map(f=>{
     const dot=f.enabled?'bg-green-500':'bg-gray-600';
@@ -3661,7 +3503,8 @@ function _modeForFile(name){
 }
 
 async function loadFilesList(){
-  const j=await(await fetch('/admin/api/config/files')).json(); filesMeta=j.files||[];
+  const j=await(await fetch('/admin/api/config/files')).json(); filesMeta=(j.files||[]).filter(f=>!f.form);
+  ProjectSettings.fileLinks();
   const sel=document.getElementById('file-select');
   sel.innerHTML=filesMeta.map(f=>`<option value="${esc(f.name)}">${esc(f.label)}${f.exists?'':' (нет файла)'}</option>`).join('');
   loadFileContent();
@@ -3859,7 +3702,7 @@ async function reconcileNow(btn){
         (j.unknown_samples||[]).forEach(function(x){lines.push('   • '+x);});
       }
       if(j.no_assignment){lines.push('Пропущено без assigned_server_ids: '+j.no_assignment+' (backfill — rebalance)');}
-      if(j.fetch_errors){lines.push('','⚠️ Не удалось опросить панелей: '+j.fetch_errors+' (см. journalctl sihaweb)');}
+      if(j.fetch_errors){lines.push('','⚠️ Не удалось опросить панелей: '+j.fetch_errors+' (см. journalctl imperia-base-node)');}
       alert(lines.join(String.fromCharCode(10)));
       loadXrayRetry();
     } else {
@@ -3962,246 +3805,17 @@ async function loadAudit(){
 let botSub='messages', botMessages=[], botButtons=[], botActions={}, botMenus=[], bcTimer=null;
 function switchBot(s){
   botSub=s;
-  ['messages','buttons','media','howto','broadcast'].forEach(n=>{
+  ['messages','buttons','media','apps','howto','broadcast'].forEach(n=>{
     document.getElementById('bot-'+n).classList.toggle('hidden', n!==s);
     document.getElementById('bsub-'+n).className='tabbtn text-sm '+(n===s?'bg-gray-700 font-semibold':'text-gray-400');
   });
   if(s==='messages') loadBotMessages();
   if(s==='buttons') loadBotButtons();
   if(s==='media') loadBotMedia();
-  if(s==='howto') loadHowto();
+  if(s==='howto'||s==='apps') ProjectSettings.open(s);
   if(s==='broadcast') pollBroadcast();
 }
 
-/* ---- Карточки мастера «Инструкция» (core/howto.json) ----
-   Набор карточек — на связку «устройство/приложение» (INCY на iPhone и на
-   Android — разные шаги). Список наборов и блоков кнопок приходит с бэкенда
-   (из apps.json), своего перечня во фронте не держим — иначе разъедется. */
-let howtoSets={}, howtoOptions=[], howtoBlocks={}, howtoDefault=[], howtoKey='', howtoMaxKb=512, howtoTarget=-1;
-let howtoDevices=[], howtoOsKeys=[], howtoStoreChoices=[];
-async function loadHowto(){
-  const host=document.getElementById('howto-cards');
-  try{
-    const j=await(await fetch('/admin/api/bot/howto')).json();
-    if(j.status!=='ok'){ host.innerHTML='<div class="text-red-400 text-sm">'+esc(j.msg||'Ошибка')+'</div>'; return; }
-    howtoSets=j.sets||{}; howtoOptions=j.options||[]; howtoBlocks=j.blocks||{};
-    howtoDefault=j.default_steps||[]; howtoMaxKb=j.max_kb||512;
-    howtoDevices=j.devices||[]; howtoOsKeys=j.os_keys||[];
-    howtoStoreChoices=j.store_choices||[];
-    const keys=Object.keys(howtoSets);
-    howtoKey=keys.length?keys[0]:'';
-    renderHowtoDevices(); renderHowtoSets(); renderHowto();
-  }catch(e){ host.innerHTML='<div class="text-red-400 text-sm">Сбой сети</div>'; }
-}
-function renderHowtoDevices(){
-  const host=document.getElementById('howto-devices');
-  if(!host) return;
-  host.innerHTML=howtoDevices.map((d,i)=>{
-    const os=howtoOsKeys.map(k=>'<option value="'+esc(k)+'"'+(k===d.os?' selected':'')+'>'+esc(k)+'</option>').join('');
-    return '<div class="flex gap-2 items-center">'
-      +'<input type="text" data-i="'+i+'" value="'+esc(d.title||'')+'" placeholder="📱 Андроид"'
-      +' oninput="howtoDevSet(+this.dataset.i,\'title\',this.value)"'
-      +' class="flex-1 bg-black/60 border border-gray-700 rounded-lg px-2 py-1 text-xs focus:outline-none focus:border-blue-500">'
-      +'<select data-i="'+i+'" onchange="howtoDevSet(+this.dataset.i,\'os\',this.value)"'
-      +' class="bg-black/60 border border-gray-700 rounded-lg px-2 py-1 text-xs">'+os+'</select>'
-      +'<input type="text" data-i="'+i+'" value="'+esc(d.key||'')+'" placeholder="имя набора"'
-      +' oninput="howtoDevSet(+this.dataset.i,\'key\',this.value)"'
-      +' class="w-32 bg-black/60 border border-gray-700 rounded-lg px-2 py-1 text-xs font-mono focus:outline-none focus:border-blue-500">'
-      +'<input type="text" data-i="'+i+'" value="'+esc((d.stores||[]).join(', '))+'" placeholder="ссылки: все для платформы"'
-      +' title="Через запятую: '+esc(howtoStoreChoices.join(', '))+'. Пусто — все ссылки платформы."'
-      +' oninput="howtoDevStores(+this.dataset.i,this.value)"'
-      +' class="w-56 bg-black/60 border border-gray-700 rounded-lg px-2 py-1 text-xs focus:outline-none focus:border-blue-500">'
-      +'<button data-i="'+i+'" onclick="howtoDevMove(+this.dataset.i,-1)" class="bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded-lg text-xs"><i class="fa-solid fa-arrow-up"></i></button>'
-      +'<button data-i="'+i+'" onclick="howtoDevMove(+this.dataset.i,1)" class="bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded-lg text-xs"><i class="fa-solid fa-arrow-down"></i></button>'
-      +'<button data-i="'+i+'" onclick="howtoDevDel(+this.dataset.i)" class="bg-red-500/20 text-red-400 hover:bg-red-500/30 px-2 py-1 rounded-lg text-xs"><i class="fa-solid fa-trash"></i></button>'
-      +'</div>';
-  }).join('')||'<div class="text-[11px] text-gray-500">Своих кнопок нет — показываются платформы из apps.json.</div>';
-}
-function howtoDevStores(i,val){
-  const d=howtoDevices[i]; if(!d) return;
-  d.stores=String(val||'').split(',').map(x=>x.trim()).filter(Boolean);
-}
-function howtoDevSet(i,field,val){
-  const d=howtoDevices[i]; if(!d) return;
-  d[field]=val;
-  if(field==='os'&&!d.key) d.key=val;
-}
-function howtoAddDevice(){
-  const os=howtoOsKeys[0]||'iOS';
-  howtoDevices.push({key:os,title:'',os:os});
-  renderHowtoDevices();
-}
-function howtoDevDel(i){ howtoDevices.splice(i,1); renderHowtoDevices(); }
-function howtoDevMove(i,d){
-  const j=i+d; if(j<0||j>=howtoDevices.length) return;
-  const t=howtoDevices[i]; howtoDevices[i]=howtoDevices[j]; howtoDevices[j]=t;
-  renderHowtoDevices();
-}
-function setHowtoResult(txt,cls){
-  const el=document.getElementById('howto-result');
-  el.textContent=txt||''; el.className='text-sm '+(cls||'text-gray-400');
-}
-function howtoTitle(key){
-  const o=howtoOptions.find(x=>x.key===key);
-  return o?o.title:key;
-}
-function renderHowtoSets(){
-  const sel=document.getElementById('howto-set');
-  const keys=Object.keys(howtoSets);
-  sel.innerHTML=keys.length
-    ? keys.map(k=>'<option value="'+esc(k)+'"'+(k===howtoKey?' selected':'')+'>'+esc(howtoTitle(k))+'</option>').join('')
-    : '<option value="">— наборов нет: везде три шага по умолчанию —</option>';
-  const free=howtoOptions.filter(o=>!(o.key in howtoSets));
-  document.getElementById('howto-new').innerHTML=free.length
-    ? free.map(o=>'<option value="'+esc(o.key)+'">'+esc(o.title)+'</option>').join('')
-    : '<option value="">— все наборы уже заведены —</option>';
-}
-function howtoSelectSet(){
-  howtoKey=document.getElementById('howto-set').value||'';
-  renderHowto();
-}
-function howtoAddSet(){
-  const k=document.getElementById('howto-new').value||'';
-  if(!k){ setHowtoResult('Все возможные наборы уже заведены','text-amber-400'); return; }
-  if(k in howtoSets){ howtoKey=k; renderHowtoSets(); renderHowto(); return; }
-  // Новый набор начинается копией трёх шагов по умолчанию — правим от рабочего,
-  // а не с чистого листа.
-  howtoSets[k]=JSON.parse(JSON.stringify(howtoDefault));
-  howtoKey=k; renderHowtoSets(); renderHowto();
-  setHowtoResult('Набор добавлен — не забудьте «Сохранить»','text-green-400');
-}
-async function howtoDeleteSet(){
-  if(!howtoKey) return;
-  if(!await uiConfirm('Удалить набор «'+howtoTitle(howtoKey)+'»? Эти устройства вернутся к общему набору.')) return;
-  delete howtoSets[howtoKey];
-  const keys=Object.keys(howtoSets); howtoKey=keys.length?keys[0]:'';
-  renderHowtoSets(); renderHowto();
-}
-function howtoCards(){ return howtoSets[howtoKey]||[]; }
-function howtoAddCard(){
-  if(!howtoKey){ setHowtoResult('Сначала добавьте набор','text-amber-400'); return; }
-  howtoCards().push({id:'step'+(howtoCards().length+1),text:'',media:'',blocks:[],buttons:[]});
-  renderHowto();
-}
-function howtoDelCard(i){ howtoCards().splice(i,1); renderHowto(); }
-function howtoMove(i,d){
-  const a=howtoCards(), j=i+d;
-  if(j<0||j>=a.length) return;
-  const t=a[i]; a[i]=a[j]; a[j]=t; renderHowto();
-}
-function howtoSet(i,field,val){
-  const c=howtoCards()[i]; if(!c) return;
-  c[field]=val;
-}
-function howtoToggleBlock(i,block,on){
-  const c=howtoCards()[i]; if(!c) return;
-  c.blocks=(c.blocks||[]).filter(b=>b!==block);
-  if(on) c.blocks.push(block);
-}
-function howtoBtnSet(i,bi,field,val){
-  const c=howtoCards()[i]; if(!c||!c.buttons||!c.buttons[bi]) return;
-  c.buttons[bi][field]=val;
-}
-function howtoAddBtn(i){
-  const c=howtoCards()[i]; if(!c) return;
-  c.buttons=c.buttons||[]; c.buttons.push({text:'',url:''}); renderHowto();
-}
-function howtoDelBtn(i,bi){
-  const c=howtoCards()[i]; if(!c||!c.buttons) return;
-  c.buttons.splice(bi,1); renderHowto();
-}
-function howtoPick(i){
-  howtoTarget=i;
-  const el=document.getElementById('howto-file'); el.value=''; el.click();
-}
-function howtoUploaded(input){
-  const file=input.files&&input.files[0]; if(!file) return;
-  const i=howtoTarget;
-  if(file.size>howtoMaxKb*1024){ setHowtoResult('Файл больше '+howtoMaxKb+' КБ','text-red-400'); return; }
-  setHowtoResult('Загрузка…','text-gray-400');
-  const reader=new FileReader();
-  reader.onload=async function(){
-    try{
-      const r=await fetch('/admin/api/landing/upload',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({mime:file.type, data_base64:reader.result, kind:'bot'})});
-      if(r.status===413){ setHowtoResult('Файл не прошёл через nginx (413). Нужен больший client_max_body_size либо файл поменьше.','text-red-400'); return; }
-      const j=await r.json();
-      if(j.status==='ok'&&j.url){ howtoSet(i,'media',j.url); renderHowto(); setHowtoResult('Файл загружен — нажмите «Сохранить»','text-green-400'); }
-      else setHowtoResult(j.msg||'Ошибка загрузки','text-red-400');
-    }catch(e){ setHowtoResult('Сбой сети при загрузке','text-red-400'); }
-  };
-  reader.readAsDataURL(file);
-}
-function renderHowto(){
-  const host=document.getElementById('howto-cards');
-  if(!howtoKey){
-    host.innerHTML='<div class="text-gray-500 text-sm py-6">Своих наборов нет — у всех три шага по умолчанию '
-      +'(установка, добавить подписку, подключение). Нажмите «Набор», чтобы расписать свой порядок '
-      +'для конкретного устройства и приложения.</div>';
-    return;
-  }
-  host.innerHTML=howtoCards().map((c,i)=>{
-    const blocks=Object.keys(howtoBlocks).map(b=>
-      '<label class="flex items-center gap-1 text-xs text-gray-300 mr-3">'
-      +'<input type="checkbox" data-i="'+i+'" data-b="'+esc(b)+'"'+((c.blocks||[]).indexOf(b)>=0?' checked':'')
-      +' onchange="howtoToggleBlock(+this.dataset.i,this.dataset.b,this.checked)"> '+esc(howtoBlocks[b])+'</label>').join('');
-    const buttons=(c.buttons||[]).map((b,bi)=>
-      '<div class="flex gap-2 mt-1">'
-      +'<input type="text" data-i="'+i+'" data-bi="'+bi+'" value="'+esc(b.text||'')+'" placeholder="Текст кнопки"'
-      +' oninput="howtoBtnSet(+this.dataset.i,+this.dataset.bi,\'text\',this.value)"'
-      +' class="flex-1 bg-black/60 border border-gray-700 rounded-lg px-2 py-1 text-xs focus:outline-none focus:border-blue-500">'
-      +'<input type="text" data-i="'+i+'" data-bi="'+bi+'" value="'+esc(b.url||'')+'" placeholder="https://…"'
-      +' oninput="howtoBtnSet(+this.dataset.i,+this.dataset.bi,\'url\',this.value)"'
-      +' class="flex-1 bg-black/60 border border-gray-700 rounded-lg px-2 py-1 text-xs font-mono focus:outline-none focus:border-blue-500">'
-      +'<button data-i="'+i+'" data-bi="'+bi+'" onclick="howtoDelBtn(+this.dataset.i,+this.dataset.bi)"'
-      +' class="bg-gray-700 hover:bg-gray-600 px-2 rounded-lg text-xs"><i class="fa-solid fa-xmark"></i></button></div>').join('');
-    const thumb=c.media&&c.media!=='off'?botMediaThumb(c.media):'';
-    return '<div class="bg-gray-800 rounded-2xl p-3 border border-gray-700">'
-      +'<div class="flex items-center gap-2 mb-2">'
-      +'<span class="text-xs bg-gray-700 text-gray-300 px-2 py-0.5 rounded">Шаг '+(i+1)+'</span>'
-      +'<input type="text" data-i="'+i+'" value="'+esc(c.id||'')+'" placeholder="имя (латиницей)"'
-      +' oninput="howtoSet(+this.dataset.i,\'id\',this.value)"'
-      +' class="w-40 bg-black/60 border border-gray-700 rounded-lg px-2 py-1 text-xs font-mono focus:outline-none focus:border-blue-500">'
-      +'<div class="ml-auto flex gap-1">'
-      +'<button data-i="'+i+'" onclick="howtoMove(+this.dataset.i,-1)" class="bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded-lg text-xs"><i class="fa-solid fa-arrow-up"></i></button>'
-      +'<button data-i="'+i+'" onclick="howtoMove(+this.dataset.i,1)" class="bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded-lg text-xs"><i class="fa-solid fa-arrow-down"></i></button>'
-      +'<button data-i="'+i+'" onclick="howtoDelCard(+this.dataset.i)" class="bg-red-500/20 text-red-400 hover:bg-red-500/30 px-2 py-1 rounded-lg text-xs"><i class="fa-solid fa-trash"></i></button>'
-      +'</div></div>'
-      +'<textarea data-i="'+i+'" rows="3" placeholder="Текст карточки (HTML, {app} — название приложения)"'
-      +' oninput="howtoSet(+this.dataset.i,\'text\',this.value)"'
-      +' class="w-full bg-black/60 border border-gray-700 rounded-lg px-2 py-1 text-xs focus:outline-none focus:border-blue-500 resize-y">'+esc(c.text||'')+'</textarea>'
-      +'<div class="text-[11px] text-gray-500 mt-1">Оставьте текст пустым и укажите ключ из «Сообщений бота»:</div>'
-      +'<input type="text" data-i="'+i+'" value="'+esc(c.text_key||'')+'" placeholder="instruction_step1 (необязательно)"'
-      +' oninput="howtoSet(+this.dataset.i,\'text_key\',this.value)"'
-      +' class="w-full mt-1 bg-black/60 border border-gray-700 rounded-lg px-2 py-1 text-xs font-mono focus:outline-none focus:border-blue-500">'
-      +'<div class="flex flex-wrap items-center mt-2">'+blocks+'</div>'
-      +'<div class="flex items-center gap-2 mt-2">'
-      +'<div class="w-14 flex-shrink-0 flex items-center justify-center">'+thumb+'</div>'
-      +'<input type="text" data-i="'+i+'" value="'+esc(c.media||'')+'" placeholder="картинка/видео: пусто — общее правило, off — без медиа"'
-      +' oninput="howtoSet(+this.dataset.i,\'media\',this.value)"'
-      +' class="flex-1 bg-black/60 border border-gray-700 rounded-lg px-2 py-1 text-xs font-mono focus:outline-none focus:border-blue-500">'
-      +'<button data-i="'+i+'" onclick="howtoPick(+this.dataset.i)" class="bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded-lg text-xs"><i class="fa-solid fa-upload mr-1"></i> файл</button>'
-      +'</div>'
-      +'<div class="mt-2"><div class="text-[11px] text-gray-500">Свои кнопки-ссылки (например «Как сменить регион App Store»):</div>'
-      +buttons
-      +'<button data-i="'+i+'" onclick="howtoAddBtn(+this.dataset.i)" class="mt-1 bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded-lg text-xs"><i class="fa-solid fa-plus mr-1"></i> кнопка</button>'
-      +'</div></div>';
-  }).join('')||'<div class="text-gray-500 text-sm py-6">В наборе нет карточек — добавьте первую.</div>';
-}
-async function saveHowto(){
-  setHowtoResult('Сохранение…','text-gray-400');
-  try{
-    const j=await(await fetch('/admin/api/bot/howto',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({sets:howtoSets, devices:howtoDevices})})).json();
-    if(j.status!=='ok'){ setHowtoResult(j.msg||'Ошибка','text-red-400'); return; }
-    howtoSets=j.sets||{}; howtoDevices=j.devices||howtoDevices;
-    if(!(howtoKey in howtoSets)){ const k=Object.keys(howtoSets); howtoKey=k.length?k[0]:''; }
-    renderHowtoDevices(); renderHowtoSets(); renderHowto();
-    setHowtoResult((j.rejected&&j.rejected.length)
-      ? ('Сохранено. Не записаны наборы: '+j.rejected.join(', ')+' (нет годных карточек или неизвестный ключ)')
-      : 'Сохранено — бот подхватит сразу', (j.rejected&&j.rejected.length)?'text-amber-400':'text-green-400');
-  }catch(e){ setHowtoResult('Сбой сети','text-red-400'); }
-}
 
 /* ---- Картинка/видео ЭКРАНОВ бота (карта BOT_SCREEN_MEDIA в business_settings) ----
    Экраны и их названия приходят с бэкенда (bot_content.screen_media_slots) — второго
@@ -5030,248 +4644,6 @@ async function showAppLink(device_id){
 }
 
 
-// ─────────────── Лендинг (CMS главной страницы) ───────────────
-let LANDING_CFG = null;
-// Схема секций: какие поля и какие поля у карточек. head:true → стандартные
-// eyebrow/title/subtitle. items:null → секция без карточек (или авто).
-const _L_SCHEMA = {
-  hero: {title:'Hero — первый экран', fields:[
-    {k:'eyebrow', label:'Плашка сверху'},
-    {k:'title_line1', label:'Заголовок, строка 1'},
-    {k:'title_line2', label:'Заголовок, строка 2 (градиент)'},
-    {k:'subtitle', label:'Подзаголовок', ta:true},
-    {k:'cta_primary', label:'Кнопка (основная)'},
-    {k:'cta_secondary', label:'Кнопка (вторая)'},
-    {k:'marquee', label:'Бегущая строка — по одному пункту на строку', ta:true, list:true},
-  ]},
-  stats: {title:'Статистика', items:{icon:false, fields:[
-    {k:'value', label:'Значение'}, {k:'label', label:'Подпись'}]}},
-  steps: {title:'Три шага', head:true, items:{icon:true, fields:[
-    {k:'title', label:'Заголовок'}, {k:'text', label:'Текст', ta:true}]}},
-  locations: {title:'Локации', head:true, items:{icon:false, fields:[
-    {k:'flag', label:'Флаг (эмодзи)'}, {k:'name', label:'Название'},
-    {k:'status', label:'Статус: online / off'}]}},
-  ru_services: {title:'Российские сервисы', head:true, items:{icon:true, fields:[
-    {k:'name', label:'Название'}]}},
-  features: {title:'Преимущества', head:true, items:{icon:true, fields:[
-    {k:'title', label:'Заголовок'}, {k:'text', label:'Текст', ta:true}]}},
-  apps: {title:'Приложения', head:true, note:'Карточки приложений: логотип + название + ссылки на магазины. Пустая ссылка — кнопка не показывается. Если карточек нет — подтянутся автоматически из «Файлы → apps.json».', items:{icon:true, fields:[
-    {k:'title', label:'Название'}, {k:'text', label:'Подпись (напр. «Клиент VPN»)'},
-    {k:'link_ios', label:'Ссылка App Store (iOS и Mac)'},
-    {k:'link_android', label:'Ссылка Google Play (Android)'},
-    {k:'link_apk', label:'Ссылка APK (Android, прямой файл)'},
-    {k:'link_win', label:'Ссылка Windows'}]}},
-  pricing: {title:'Тарифы', head:true, note:'Карточки тарифов: выберите тариф (цена берётся из него), задайте бейдж, название, описание и список фич. Если карточек нет — покажутся все публичные тарифы автоматически.', items:{icon:false, fields:[
-    {k:'plan_id', label:'Тариф (цена берётся отсюда)', type:'plan'},
-    {k:'badge', label:'Бейдж (напр. АКЦИЯ / ХИТ)'},
-    {k:'title', label:'Название карточки (пусто = имя тарифа)'},
-    {k:'description', label:'Описание', ta:true},
-    {k:'features', label:'Список фич — по одной на строку', ta:true, list:true},
-    {k:'highlight', label:'Выделить карточку (рамка)', type:'bool'}]}},
-  faq: {title:'FAQ', head:true, items:{icon:false, fields:[
-    {k:'q', label:'Вопрос'}, {k:'a', label:'Ответ', ta:true}]}},
-  footer: {title:'Футер', fields:[{k:'text', label:'Текст футера'}]},
-};
-
-function _lAttr(s){ return esc(s==null?'':String(s)).replace(/"/g,'&quot;'); }
-
-let LANDING_PLANS = [];
-async function loadLanding(){
-  const box = document.getElementById('landing-editor');
-  box.innerHTML = '<div class="text-gray-500 text-sm">Загрузка…</div>';
-  try {
-    const j = await (await fetch('/admin/api/landing')).json();
-    if (j.status !== 'ok'){ box.innerHTML = '<div class="text-red-400 text-sm">Ошибка загрузки</div>'; return; }
-    LANDING_CFG = j.config || {};
-    LANDING_PLANS = j.plans || [];
-    renderLanding();
-  } catch(e){ box.innerHTML = '<div class="text-red-400 text-sm">Сбой сети</div>'; }
-}
-
-// Поле карточки нужного типа: plan (select тарифов) / bool (галка) / list
-// (textarea → массив) / ta (textarea) / текст.
-function _lItemField(id, f, it){
-  const lbl = '<label class="block text-xs text-gray-400 mb-1 mt-1">'+esc(f.label)+'</label>';
-  if (f.type==='plan'){
-    let opts = '<option value="">— выберите тариф —</option>';
-    LANDING_PLANS.forEach(p=>{
-      const sel = (String(it[f.k])===String(p.id))?' selected':'';
-      const per = p.billing_period==='month'?' · мес':' · день';
-      opts += '<option value="'+p.id+'"'+sel+'>'+esc(p.name)+per+'</option>';
-    });
-    return lbl+'<select id="'+id+'" class="w-full bg-black/50 border border-gray-700 rounded-lg px-3 py-2 text-sm">'+opts+'</select>';
-  }
-  if (f.type==='bool'){
-    return '<label class="inline-flex items-center gap-2 text-xs text-gray-300 mt-2 cursor-pointer">'
-      +'<input type="checkbox" id="'+id+'" '+(it[f.k]?'checked':'')+' class="accent-green-500 w-4 h-4"> '+esc(f.label)+'</label>';
-  }
-  let v = it[f.k];
-  if (f.list) v = Array.isArray(v)?v.join('\n'):(v||'');
-  if (f.ta){
-    return lbl+'<textarea id="'+id+'" rows="'+(f.list?4:2)+'" class="w-full bg-black/50 border border-gray-700 rounded-lg px-3 py-2 text-sm">'+esc(v||'')+'</textarea>';
-  }
-  return lbl+'<input id="'+id+'" value="'+_lAttr(v||'')+'" class="w-full bg-black/50 border border-gray-700 rounded-lg px-3 py-2 text-sm">';
-}
-
-function _lField(sec, f){
-  const val = ((LANDING_CFG[sec]||{})[f.k]);
-  const id = 'l-f-'+sec+'-'+f.k;
-  let v = val;
-  if (f.list) v = Array.isArray(val) ? val.join('\n') : (val||'');
-  if (f.ta){
-    return '<label class="block text-xs text-gray-400 mb-1 mt-2">'+esc(f.label)+'</label>'
-      +'<textarea id="'+id+'" rows="'+(f.list?4:2)+'" class="w-full bg-black/50 border border-gray-700 rounded-lg px-3 py-2 text-sm">'+esc(v||'')+'</textarea>';
-  }
-  return '<label class="block text-xs text-gray-400 mb-1 mt-2">'+esc(f.label)+'</label>'
-    +'<input id="'+id+'" value="'+_lAttr(v)+'" class="w-full bg-black/50 border border-gray-700 rounded-lg px-3 py-2 text-sm">';
-}
-
-function _lItemRow(sec, it, idx, spec){
-  let h = '<div class="bg-black/30 border border-gray-700 rounded-xl p-3 mb-2">';
-  h += '<div class="flex items-center justify-between mb-2">'
-    + '<span class="text-[11px] text-gray-500 uppercase tracking-wider">Карточка '+(idx+1)+'</span>'
-    + '<div class="flex gap-1">'
-    + '<button onclick="lMoveItem(\''+sec+'\','+idx+',-1)" class="text-gray-400 hover:text-white px-2 py-0.5 text-xs" title="Вверх">↑</button>'
-    + '<button onclick="lMoveItem(\''+sec+'\','+idx+',1)" class="text-gray-400 hover:text-white px-2 py-0.5 text-xs" title="Вниз">↓</button>'
-    + '<button onclick="lDelItem(\''+sec+'\','+idx+')" class="text-red-400 hover:text-red-300 px-2 py-0.5 text-xs" title="Удалить"><i class="fa-solid fa-trash"></i></button>'
-    + '</div></div>';
-  if (spec.icon){
-    const img = (it.image||'').trim();
-    h += '<div class="flex items-end gap-2 mb-1">'
-      + '<div class="flex-1"><label class="block text-xs text-gray-400 mb-1">Эмодзи / иконка</label>'
-      + '<input id="l-it-'+sec+'-'+idx+'-icon" value="'+_lAttr(it.icon||'')+'" class="w-full bg-black/50 border border-gray-700 rounded-lg px-3 py-2 text-sm" placeholder="напр. 💳"></div>';
-    if (img){
-      h += '<img src="'+_lAttr(img)+'" class="w-10 h-10 object-contain rounded border border-gray-700">'
-        + '<button onclick="lClearImg(\''+sec+'\','+idx+')" class="text-xs text-red-400 hover:text-red-300 pb-2">убрать</button>';
-    } else {
-      h += '<label class="text-xs bg-gray-700 hover:bg-gray-600 rounded-lg px-3 py-2 cursor-pointer whitespace-nowrap"><i class="fa-solid fa-image mr-1"></i>Картинка'
-        + '<input type="file" accept="image/*" class="hidden" onchange="lUploadImg(\''+sec+'\','+idx+',this)"></label>';
-    }
-    h += '</div><div class="text-[10px] text-gray-500 mb-1">Если задана картинка — она вместо эмодзи (≤512 КБ).</div>';
-  }
-  (spec.fields||[]).forEach(f=>{
-    h += _lItemField('l-it-'+sec+'-'+idx+'-'+f.k, f, it);
-  });
-  return h+'</div>';
-}
-
-function renderLanding(){
-  const box = document.getElementById('landing-editor');
-  let h='';
-  Object.keys(_L_SCHEMA).forEach(sec=>{
-    const spec=_L_SCHEMA[sec];
-    const cur=LANDING_CFG[sec]||{};
-    const on = cur.visible !== false;
-    h += '<div class="bg-gray-800 rounded-2xl border border-gray-700 p-4">';
-    h += '<div class="flex items-center justify-between mb-2">'
-      + '<h3 class="font-bold text-white">'+esc(spec.title)+'</h3>'
-      + '<label class="inline-flex items-center gap-2 text-xs text-gray-300 cursor-pointer">'
-      + '<input type="checkbox" id="l-vis-'+sec+'" '+(on?'checked':'')+' class="accent-green-500 w-4 h-4"> Показывать</label>'
-      + '</div>';
-    if (spec.note) h += '<p class="text-[11px] text-gray-500 mb-2">'+esc(spec.note)+'</p>';
-    if (spec.head){
-      [{k:'eyebrow',label:'Плашка сверху'},{k:'title',label:'Заголовок'},{k:'subtitle',label:'Подзаголовок',ta:true}].forEach(f=>{ h+=_lField(sec,f); });
-    }
-    (spec.fields||[]).forEach(f=>{ h+=_lField(sec,f); });
-    if (spec.items){
-      const items = Array.isArray(cur.items)?cur.items:[];
-      h += '<div class="mt-3 space-y-1">';
-      items.forEach((it,i)=>{ h+=_lItemRow(sec,it,i,spec.items); });
-      h += '</div>';
-      h += '<button onclick="lAddItem(\''+sec+'\')" class="mt-2 text-sm bg-gray-700 hover:bg-gray-600 text-gray-100 px-3 py-1.5 rounded-lg"><i class="fa-solid fa-plus mr-1"></i>Добавить карточку</button>';
-    }
-    h += '</div>';
-  });
-  box.innerHTML = h;
-}
-
-// Считать текущие значения из DOM в LANDING_CFG (перед структурными операциями
-// и сохранением — иначе несохранённый ввод потеряется при перерисовке).
-function collectLanding(){
-  if(!LANDING_CFG) return;
-  Object.keys(_L_SCHEMA).forEach(sec=>{
-    const spec=_L_SCHEMA[sec];
-    const cur = LANDING_CFG[sec] = LANDING_CFG[sec]||{};
-    const vis=document.getElementById('l-vis-'+sec);
-    if(vis) cur.visible = vis.checked;
-    const rd=(id)=>{ const el=document.getElementById(id); return el?el.value:undefined; };
-    if(spec.head){
-      ['eyebrow','title','subtitle'].forEach(k=>{ const v=rd('l-f-'+sec+'-'+k); if(v!==undefined) cur[k]=v; });
-    }
-    (spec.fields||[]).forEach(f=>{
-      const v=rd('l-f-'+sec+'-'+f.k);
-      if(v===undefined) return;
-      cur[f.k] = f.list ? v.split('\n').map(s=>s.trim()).filter(Boolean) : v;
-    });
-    if(spec.items){
-      const items = Array.isArray(cur.items)?cur.items:[];
-      items.forEach((it,i)=>{
-        if(spec.items.icon){ const ic=rd('l-it-'+sec+'-'+i+'-icon'); if(ic!==undefined) it.icon=ic; }
-        (spec.items.fields||[]).forEach(f=>{
-          const id='l-it-'+sec+'-'+i+'-'+f.k;
-          const el=document.getElementById(id);
-          if(!el) return;
-          if(f.type==='bool'){ it[f.k]=el.checked; }
-          else if(f.list){ it[f.k]=el.value.split('\n').map(s=>s.trim()).filter(Boolean); }
-          else { it[f.k]=el.value; }
-        });
-      });
-    }
-  });
-}
-
-function lAddItem(sec){
-  collectLanding();
-  const cur=LANDING_CFG[sec]=LANDING_CFG[sec]||{};
-  if(!Array.isArray(cur.items)) cur.items=[];
-  cur.items.push({});
-  renderLanding();
-}
-function lDelItem(sec,i){
-  collectLanding();
-  const cur=LANDING_CFG[sec]||{};
-  if(Array.isArray(cur.items)) cur.items.splice(i,1);
-  renderLanding();
-}
-function lMoveItem(sec,i,dir){
-  collectLanding();
-  const cur=LANDING_CFG[sec]||{}; const a=cur.items;
-  if(!Array.isArray(a)) return;
-  const j=i+dir; if(j<0||j>=a.length) return;
-  const t=a[i]; a[i]=a[j]; a[j]=t;
-  renderLanding();
-}
-function lClearImg(sec,i){
-  collectLanding();
-  const it=(LANDING_CFG[sec]||{}).items[i]; if(it) it.image='';
-  renderLanding();
-}
-function lUploadImg(sec,i,input){
-  const file=input.files&&input.files[0]; if(!file) return;
-  if(file.size>512*1024){ alert('Файл больше 512 КБ'); return; }
-  const reader=new FileReader();
-  reader.onload=async function(){
-    try{
-      const j=await(await fetch('/admin/api/landing/upload',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({mime:file.type, data_base64:reader.result})})).json();
-      if(j.status==='ok'&&j.url){ collectLanding(); const it=(LANDING_CFG[sec]||{}).items[i]; if(it) it.image=j.url; renderLanding(); }
-      else alert(j.msg||'Ошибка загрузки');
-    }catch(e){ alert('Сбой сети при загрузке'); }
-  };
-  reader.readAsDataURL(file);
-}
-
-async function saveLanding(){
-  collectLanding();
-  const st=document.getElementById('landing-status');
-  st.textContent='Сохранение…'; st.className='text-sm mb-3 text-gray-400';
-  try{
-    const j=await(await fetch('/admin/api/landing',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({config:LANDING_CFG})})).json();
-    if(j.status==='ok'){ st.textContent='✓ Сохранено. Изменения уже на сайте.'; st.className='text-sm mb-3 text-green-400'; }
-    else { st.textContent=j.msg||'Ошибка'; st.className='text-sm mb-3 text-red-400'; }
-  }catch(e){ st.textContent='Сбой сети'; st.className='text-sm mb-3 text-red-400'; }
-}
 
 /* ===================== Домены доступа (эпик разделения доменов/IP) =====================
    Реестр edge_domains: site/tg_app/sub/cdn → целевые IP (ноды+мастер). A-записи: Selectel
@@ -5831,7 +5203,7 @@ function nodeTokenCard(t){
       <button onclick="saveToken('${tok}')" class="text-xs bg-blue-500/20 text-blue-300 hover:bg-blue-500/30 px-2 py-1 rounded">Сохранить</button>
     </div>
     <div class="mt-2 flex flex-wrap items-center gap-2">
-      <input id="nt-baseurl-${tok}" value="${esc(t.base_url||'')}" placeholder="BASE_URL раздачи (напр. https://hrump.cfd/appaz-deploy)" class="bg-gray-900 border border-gray-700 rounded px-2 py-1 text-xs flex-1 min-w-[260px]">
+      <input id="nt-baseurl-${tok}" value="${esc(t.base_url||'')}" placeholder="BASE_URL раздачи (напр. https://deploy.example.com/appaz-deploy)" class="bg-gray-900 border border-gray-700 rounded px-2 py-1 text-xs flex-1 min-w-[260px]">
       <span class="text-xs text-gray-500" title="Пусто = глобальный APPAZ_PUBLISH_BASE_URL. Задай deploy-домен (A-записи = IP зарубежных нод, проксируют на мастер) для бека с заблокированным IP: команда ноды и нода→мастер API пойдут через него."><i class="fa-solid fa-circle-info"></i> для бека (deploy-домен)</span>
     </div>
     <div class="mt-2 flex flex-wrap items-center gap-2">${pwRow}</div>

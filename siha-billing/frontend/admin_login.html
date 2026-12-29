@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ru"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>VPN Imperia · Вход</title>
+<link rel="icon" href="__PROJECT_ICON__"><title>__PROJECT_NAME__ · Вход</title>
 <style>
 *{box-sizing:border-box}body{margin:0;min-height:100svh;display:grid;place-items:center;background:radial-gradient(ellipse at 30% 10%,#142b39,transparent 58%),#090f19;color:#eff4fa;font:15px/1.5 system-ui,sans-serif}
 main{width:min(420px,92vw);border-radius:24px;padding:clamp(22px,6vw,36px);background:#121e2c;border:1px solid #2a394b;box-shadow:0 24px 80px #03070955}
@@ -13,7 +13,7 @@ input:focus{outline:2px solid #79e1bf}button{background:#87edcc;color:#102031;bo
 button:disabled{opacity:.55}#err{color:#ffb6ab;margin:15px 0 0}#err:empty,[hidden]{display:none}
 </style></head>
 <body><main>
-<header><svg viewBox="0 0 32 32" width="30" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6 16 2l12 4v9q0 9-12 15Q4 24 4 15zM10 10l6 10 6-10"/></svg> VPN IMPERIA</header>
+<header><img src="__PROJECT_LOGO__" width="30" height="30" alt=""> __PROJECT_NAME__</header>
 <h1>Вход в админку</h1><p id="desc">Введите пароль администратора.</p>
 <form><label><span id="label">Пароль</span><input id="pass" type="password" autocomplete="current-password" required autofocus></label>
 <label id="repeat" hidden>Повторите пароль<input id="confirmation" type="password" autocomplete="new-password"></label>

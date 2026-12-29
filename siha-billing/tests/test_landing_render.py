@@ -141,7 +141,7 @@ def test_landing_shell_formats():
     cfg = landing_store.load()
     sections = w._landing_sections_html(cfg, [], w._landing_app_cards(), "https://t.me/bot")
     page = w._LANDING_SHELL.format(
-        title_tag="t", favicon_links="", logo_css="", landing_css="",
+        title_tag="t", brand_name="QA Project", favicon_links="", logo_css="", landing_css="",
         seo_head="", logo_html="<span>L</span>", logo_footer_html="<span>F</span>",
         bot_link="https://t.me/bot",
         sections=sections, auth_block="<div>auth {x}</div>",
@@ -151,6 +151,6 @@ def test_landing_shell_formats():
         support_widget="<div id='siha-sup-fab'>{js:1}</div>",
     )
     assert "<!DOCTYPE html>" in page
-    assert "SihaVPN" in page
+    assert "QA Project" in page
     assert "auth {x}" in page  # auth_block вставлен как значение, скобки не парсятся
     assert "siha-sup-fab" in page and "{js:1}" in page  # виджет вставлен как значение

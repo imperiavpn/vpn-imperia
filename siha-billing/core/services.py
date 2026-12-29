@@ -30,8 +30,8 @@ CATALOG = {
     "platega": ("Platega", {"PLATEGA_MERCHANT_ID": ("Merchant ID", "password"), "PLATEGA_API_KEY": KEY}),
     "lava": ("Lava", {"LAVA_SHOP_ID": ("Shop ID", "password"), "LAVA_SECRET_KEY": KEY,
                       "LAVA_WEBHOOK_SECRET": ("Секрет уведомлений", "password")}),
-    "bot": ("Telegram · основной", {"BOT_USERNAME": BOT, "BOT_TOKEN": TOKEN}),
-    "support": ("Telegram · поддержка", {"SUPPORT_BOT_USERNAME": BOT, "SUPPORT_BOT_TOKEN": TOKEN,
+    "bot": ("Telegram · основной", {"BOT_TOKEN": TOKEN}),
+    "support": ("Telegram · поддержка", {"SUPPORT_BOT_TOKEN": TOKEN,
                                          "SUPPORT_FORUM_CHAT_ID": ("ID группы поддержки", "text")}),
 }
 CUSTOM = ("Другой API", {"name": ("Название", "text"), "endpoint": ("Адрес API (HTTPS)", "url"),
@@ -169,7 +169,7 @@ def update(c, kind, action, values):
     if not isinstance(values, dict) or set(values) - fields.keys():
         raise ValueError("Проверьте поля сервиса.")
     previous = decode(row) if row else {}
-    data = previous.copy()
+    data = {k:v for k,v in previous.items() if k not in ("BOT_USERNAME","SUPPORT_BOT_USERNAME")}
     if kind == "git":
         data = git_account.profile(values, data)
         fields = {}
@@ -211,6 +211,9 @@ def update(c, kind, action, values):
 
 
 def setting(key):
+    if key in ("BOT_USERNAME","SUPPORT_BOT_USERNAME"):
+        from stores import project_settings
+        return project_settings.values()[key.lower()]
     with owner.db() as c:
         if key == "ADMIN_EMAIL":
             return owner.current(c)["email"]

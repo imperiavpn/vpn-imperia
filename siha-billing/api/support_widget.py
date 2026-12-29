@@ -465,6 +465,9 @@ def _nudge_block(nudge_text: str) -> str:
     )
 
 
+from stores.project_settings import brand
+
+
 def render(*, enabled: bool, logged_in: bool,
            use_turnstile: bool = False, turnstile_sitekey: str = "",
            nudge_text: str = "", upload_enabled: bool = False,
@@ -496,7 +499,7 @@ def render(*, enabled: bool, logged_in: bool,
         '<i class="fa-solid fa-headset"></i><span class="siha-sup-dot"></span></button>'
         '<div id="siha-sup-backdrop"></div>'
         '<div id="siha-sup-panel" role="dialog" aria-label="Чат поддержки">'
-        '<div id="siha-sup-head"><div><b>Поддержка SihaVPN</b>'
+        f'<div id="siha-sup-head"><div><b>Поддержка {brand()}</b>'
         '<div class="siha-sub">Обычно отвечаем в течение дня</div></div>'
         '<button id="siha-sup-close" aria-label="Закрыть">&times;</button></div>'
         '<div id="siha-sup-body">'

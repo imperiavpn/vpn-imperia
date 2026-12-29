@@ -38,10 +38,7 @@
         "id": "install",
         "text": "<b>Шаг 1. Установите {app}</b>\nОткройте App Store и установите приложение.\nНет в вашем регионе — смените регион по инструкции ниже.",
         "blocks": ["stores"],
-        "buttons": [
-          {"text": "🌍 Как сменить регион (пост)", "url": "https://t.me/SihaVPN_news/1"},
-          {"text": "🎬 Видео: смена региона", "url": "https://t.me/SihaVPN_news/2"}
-        ]
+        "buttons": []
       },
       {"id": "step2", "text_key": "instruction_step2", "blocks": ["subs_copy"]},
       {"id": "step3", "text_key": "instruction_step3", "blocks": ["support"]}

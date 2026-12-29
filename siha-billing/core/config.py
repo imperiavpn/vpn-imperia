@@ -295,7 +295,7 @@ RAPIRA_RATE_TIMEOUT_SEC = _env_int("RAPIRA_RATE_TIMEOUT_SEC", 15)
 
 # ──────────── Телеграм ────────────
 BOT_TOKEN = _secret("BOT_TOKEN")
-BOT_USERNAME = _env("BOT_USERNAME", "")
+from stores import project_settings as _project
 CHANNEL_ID = _env_int("CHANNEL_ID", 0)
 PROXY_URL = _env("PROXY_URL") or None
 # api.telegram.org в РФ недоступен напрямую — бот (aiogram) ходит через
@@ -336,7 +336,7 @@ APPAZ_DEPLOY_DIR = _env("APPAZ_DEPLOY_DIR", "/var/www/appaz-deploy")
 # владельца (Topics ON, бот — админ с Manage Topics); 0 = не настроено.
 # Бот ходит в Telegram через тот же PROXY_URL, что и основной (api.telegram.org в РФ).
 SUPPORT_BOT_TOKEN = _secret("SUPPORT_BOT_TOKEN")
-SUPPORT_BOT_USERNAME = _env("SUPPORT_BOT_USERNAME", "")
+
 SUPPORT_FORUM_CHAT_ID = _env_int("SUPPORT_FORUM_CHAT_ID", 0)
 SUPPORT_TG_ENABLED = _env_bool("SUPPORT_TG_ENABLED", False)
 SUPPORT_MSG_MAX_LEN = _env_int("SUPPORT_MSG_MAX_LEN", 4000)
@@ -974,9 +974,7 @@ SMTP_USE_STARTTLS = (_env("SMTP_USE_STARTTLS", "false") or "false").lower() not 
 # Если ничего из этого — обычный SMTP.
 RESEND_API_KEY = _secret("RESEND_API_KEY")
 UNISENDER_API_KEY = _secret("UNISENDER_API_KEY")
-UNISENDER_FROM_NAME = _env("UNISENDER_FROM_NAME") or "SihaVPN"
-# Имя в подписи писем («SihaVPN»)
-SMTP_FROM_NAME = _env("SMTP_FROM_NAME", "SihaVPN")
+# Имена отправителей берутся из проекта.
 
 # Секрет для подписи cookie-сессий (email-юзеры). itsdangerous.
 # ОБЯЗАТЕЛЕН и должен быть отдельным от ADMIN_SECRET/BOT_TOKEN — иначе
@@ -1185,6 +1183,8 @@ if _errors:
 
 
 def _hot_cabinet_base_url() -> str:
+    if _project.current("project") is not None:
+        return _project.values()["cabinet_url"]
     return (
         _bs.get_str("CABINET_BASE_URL")
         or _env("CABINET_BASE_URL")
@@ -1372,10 +1372,6 @@ _HOT_KEYS = {
     "SHORT_UUID_MIGRATE_EXISTING": lambda: _bs.get_bool("SHORT_UUID_MIGRATE_EXISTING", _env_bool("SHORT_UUID_MIGRATE_EXISTING", False)),
     # URL'ы
     "CABINET_BASE_URL":       _hot_cabinet_base_url,
-    "FALLBACK_CABINET_URL":   lambda: _bs.get_str("FALLBACK_CABINET_URL", _env("FALLBACK_CABINET_URL", "")),
-    "CHANNEL_URL":            lambda: _bs.get_str("CHANNEL_URL", _env("CHANNEL_URL", "")),
-    "SUPPORT_URL":            lambda: _bs.get_str("SUPPORT_URL", _env("SUPPORT_URL", "")),
-    "SUPPORT_EMAIL":          lambda: _bs.get_str("SUPPORT_EMAIL", _env("SUPPORT_EMAIL", "")),
     # Текст подсказки-бабла над кнопкой веб-чата поддержки (Ф2). Пусто → бабл не
     # показываем (только кнопка). Правится в Админка → Файлы → business_settings.
     "SUPPORT_WEB_NUDGE_TEXT": lambda: _bs.get_str("SUPPORT_WEB_NUDGE_TEXT", _env("SUPPORT_WEB_NUDGE_TEXT", "Есть вопрос? Напишите нам 👋")),
@@ -1407,9 +1403,6 @@ _HOT_KEYS = {
     "SUPPORT_UPLOAD_MAX_IMAGE_MB":  lambda: _bs.get_int("SUPPORT_UPLOAD_MAX_IMAGE_MB", _env_int("SUPPORT_UPLOAD_MAX_IMAGE_MB", 5)),
     "SUPPORT_UPLOAD_MAX_FILE_MB":   lambda: _bs.get_int("SUPPORT_UPLOAD_MAX_FILE_MB", _env_int("SUPPORT_UPLOAD_MAX_FILE_MB", 5)),
     "SUPPORT_UPLOAD_MAX_VIDEO_MB":  lambda: _bs.get_int("SUPPORT_UPLOAD_MAX_VIDEO_MB", _env_int("SUPPORT_UPLOAD_MAX_VIDEO_MB", 20)),
-    "BOT_URL":                lambda: _bs.get_str("BOT_URL", _env("BOT_URL")) or _HOT_KEYS["SUPPORT_URL"](),
-    "SUB_WEB_PAGE_URL":       lambda: _bs.get_str("SUB_WEB_PAGE_URL", _env("SUB_WEB_PAGE_URL")) or _hot_cabinet_base_url(),
-    "REFERRAL_URL_TEMPLATE":  lambda: f"{_hot_cabinet_base_url()}/?ref={{user_short}}",
     "PLATEGA_RETURN_URL":     lambda: _env("PLATEGA_RETURN_URL", f"{_hot_cabinet_base_url()}/payment/success"),
     "PLATEGA_FAILED_URL":     lambda: _env("PLATEGA_FAILED_URL", f"{_hot_cabinet_base_url()}/payment/failed"),
     # Алерт владельцу при сбое создания платежа (клиенты не могут пополнить) + «восстановлено».
@@ -1689,7 +1682,6 @@ _HOT_KEYS = {
     # База каталогов раздачи nginx (внутри — <base>/<TOKEN>/):
     "APPAZ_PUBLISH_DIR_BASE": lambda: _bs.get_str("APPAZ_PUBLISH_DIR_BASE", _env("APPAZ_PUBLISH_DIR_BASE", "/var/www/appaz-deploy")),
     # Как ноды видят раздачу (внутри — <base>/<TOKEN>/bootstrap.sh):
-    "APPAZ_PUBLISH_BASE_URL": lambda: _bs.get_str("APPAZ_PUBLISH_BASE_URL", _env("APPAZ_PUBLISH_BASE_URL", "")),
     # Клон монорепы на мастере, из которого публикуется appaz-vpn/ (REPO_DIR publish.sh):
     "APPAZ_REPO_DIR": lambda: _bs.get_str("APPAZ_REPO_DIR", _env("APPAZ_REPO_DIR", "/opt/vpn_billing/appaz-deploy")),
     # ── Раздача edge-домена на ноды (эпик разделения доменов/IP) ──
@@ -1876,7 +1868,6 @@ _HOT_KEYS = {
     "APP_LINK_INCY_CRYPT1_ENABLED":    lambda: _bs.get_bool("APP_LINK_INCY_CRYPT1_ENABLED", _env_bool("APP_LINK_INCY_CRYPT1_ENABLED", True)),
     "APP_LINK_HAPP_CRYPT5_ENABLED":    lambda: _bs.get_bool("APP_LINK_HAPP_CRYPT5_ENABLED", _env_bool("APP_LINK_HAPP_CRYPT5_ENABLED", True)),
     "APP_LINK_V2RAYTUN_CRYPT_ENABLED": lambda: _bs.get_bool("APP_LINK_V2RAYTUN_CRYPT_ENABLED", _env_bool("APP_LINK_V2RAYTUN_CRYPT_ENABLED", True)),
-    "APP_LINK_PROVIDER_NAME":          lambda: _bs.get_str("APP_LINK_PROVIDER_NAME", _env("APP_LINK_PROVIDER_NAME", "SihaVPN")),
 }
 
 
@@ -1890,6 +1881,17 @@ if os.environ.get("IMPERIA_OWNER_DIR"):
 
 
 def __getattr__(name: str):
+    if name in _project.CONFIG:
+        if _project.current("project") is not None:
+            return _project.values()[_project.CONFIG[name]]
+        if name in ("APP_LINK_PROVIDER_NAME","SMTP_FROM_NAME","UNISENDER_FROM_NAME"):
+            return _project.brand()
+        if name == "REFERRAL_URL_TEMPLATE":
+            return _hot_cabinet_base_url()+"/?ref={user_short}"
+        if name == "SUB_WEB_PAGE_URL":
+            return _hot_cabinet_base_url()
+        if name != "CABINET_BASE_URL":
+            return _env(name,"")
     if name in _SERVICE_FIELDS:
         from core.services import setting
         return setting(name)

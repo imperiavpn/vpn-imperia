@@ -509,6 +509,10 @@ def _methods_path() -> str:
 
 def load_methods(*, only_enabled: bool = True) -> list[dict[str, Any]]:
     """Реестр из `core/payment_methods.json` (кэш по mtime). Файла нет → .example."""
+    from stores import project_settings
+    if project_settings.revision():
+        return [dict(row) for row in project_settings.current("payments")["methods"]
+                if not only_enabled or row["enabled"]]
     path = _methods_path()
     try:
         st = os.stat(path)
@@ -527,9 +531,9 @@ def load_methods(*, only_enabled: bool = True) -> list[dict[str, Any]]:
     return parse_methods(cached.get("data"), only_enabled=only_enabled)
 
 
-def enabled_methods() -> list[dict[str, Any]]:
+def enabled_methods(channel="site") -> list[dict[str, Any]]:
     """Включённые способы оплаты (боевой путь зовёт именно её)."""
-    return load_methods(only_enabled=True)
+    return [row for row in load_methods(only_enabled=True) if row.get(channel,True)]
 
 
 # Подсказка для редактора в админке: какие коды способов понимает провайдер.
@@ -622,7 +626,7 @@ def lava_invoice_payload(*, user_id: int, amount: float, shop_id: str,
         "successUrl": success_url,
         "failUrl": fail_url,
         "customFields": f"user:{int(user_id)}",
-        "comment": comment or f"Пополнение SihaVPN UserId:{int(user_id)}",
+        "comment": comment or f"Подписка {config.APP_LINK_PROVIDER_NAME}",
     }
     if expire_min > 0:
         # Срок жизни счёта. Дефолт LAVA — 5 часов, а наш авто-реконсайл
@@ -879,7 +883,7 @@ def _prepare_invoice(*, user_id: int, amount: float, description: str | None,
                 "amount": round(float(amount), 2),
                 "currency": "RUB",
             },
-            "description": description or f"Пополнение SihaVPN UserId:{user_id}",
+            "description": description or f"Подписка {config.APP_LINK_PROVIDER_NAME}",
             "return": config.PLATEGA_RETURN_URL,
             "failedUrl": config.PLATEGA_FAILED_URL,
             "payload": payload or f"user:{user_id}",

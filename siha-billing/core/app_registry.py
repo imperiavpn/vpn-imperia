@@ -68,7 +68,7 @@ def _normalize_os(os_name: str | None) -> str:
     if s.startswith("win"):
         return "Windows"
     # Точное совпадение по ключам (кастомная ОС в apps.json) — иначе фолбэк.
-    return os_name if os_name in DEFAULT_OS_LAYOUT else _FALLBACK_OS
+    return os_name if os_name in _load()[1] else _FALLBACK_OS
 
 
 # Кэш разбора apps.json по (путь, mtime_ns, size): /sub дёргает реестр (link_slots,
@@ -81,6 +81,10 @@ def _load() -> tuple[dict, dict]:
     """Читает apps.json → (apps, os_layout) с mtime-кэшем. Fail-soft: любая ошибка
     (нет файла / битый JSON / неверная структура) → встроенные дефолты."""
     try:
+        from stores import project_settings
+        active=project_settings.current("apps")
+        if active is not None:
+            return active["apps"],active["os_layout"]
         st = os.stat(_APPS_JSON)
     except OSError:
         return DEFAULT_APPS, DEFAULT_OS_LAYOUT
@@ -149,7 +153,7 @@ def os_layout(os_name: str | None) -> list[dict]:
     entries = (
         layout.get(key)
         or layout.get(_FALLBACK_OS)
-        or DEFAULT_OS_LAYOUT[_FALLBACK_OS]
+        or []
     )
     out: list[dict] = []
     for e in entries:

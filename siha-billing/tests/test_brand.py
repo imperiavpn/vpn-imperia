@@ -58,7 +58,7 @@ def test_logo_html_layers_and_size():
     assert re.findall(r'class="sb-(\w+)"', h) == ["main", "tr", "bl", "blx", "bl", "sec"]
     assert '<span class="sb-blx"><img class="sb-bl" src="/api/brand/logo-bl-ext.webp?v=' in h
     assert "--sb-h:44px;--sb-hs:52px" in h
-    assert 'role="img" aria-label="SihaVPN"' in h
+    assert f'role="img" aria-label="{w.project.brand()}"' in h
     assert 'class="siha-brand"' in h          # анимированный по умолчанию
     assert 'width="62" height="44"' in h      # 44 × (243/173) ≈ 62
 

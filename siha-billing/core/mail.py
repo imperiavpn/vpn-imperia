@@ -10,6 +10,7 @@
 """
 
 import logging
+from stores import project_settings
 from email.message import EmailMessage
 
 import aiosmtplib
@@ -190,13 +191,13 @@ async def _send_via_unisender(to_email: str, subject: str, body: str) -> None:
 
 
 async def send_verification_code(to_email: str, code: str) -> None:
-    subject = "Код подтверждения SihaVPN"
+    subject = f"Код подтверждения {project_settings.brand()}"
     body = (
         f"Здравствуйте!\n\n"
         f"Ваш код подтверждения: {code}\n\n"
         f"Введите его на странице регистрации в течение 15 минут.\n"
         f"Если вы не регистрировались — просто проигнорируйте это письмо.\n\n"
-        f"— Команда SihaVPN"
+        f"— Команда {project_settings.brand()}"
     )
     _check_configured()
     backend = active_backend()
@@ -219,13 +220,13 @@ async def send_node_token_pw_confirm(to_email: str, link: str, kind: str) -> Non
         "reset": "сброс пароля токена заведения ноды",
         "remove": "СНЯТИЕ пароля с токена заведения ноды",
     }.get(kind, "смену пароля токена заведения ноды")
-    subject = "SihaVPN — подтверждение пароля токена заведения ноды"
+    subject = f"{project_settings.brand()} — подтверждение пароля токена заведения ноды"
     body = (
         f"Запрошено подтверждение: {what}.\n\n"
         f"Чтобы подтвердить, откройте ссылку (действует 24 часа):\n"
         f"{link}\n\n"
         f"Если это были не вы — просто проигнорируйте письмо, действие не применится.\n\n"
-        f"— SihaVPN admin"
+        f"— {project_settings.brand()} admin"
     )
     _check_configured()
     backend = active_backend()
@@ -240,7 +241,7 @@ async def send_node_token_pw_confirm(to_email: str, link: str, kind: str) -> Non
 
 
 async def send_admin_login_code(to_email: str, code: str, ip: str) -> None:
-    subject = "VPN Imperia • подтверждение входа"
+    subject = f"{project_settings.brand()} • подтверждение входа"
     body = (f"Код подтверждения — {code}. Срок действия — 5 минут.\n"
             f"IP входа — {ip}. Если это не вы, смените пароль администратора.")
     _check_configured()

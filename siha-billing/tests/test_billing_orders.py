@@ -278,7 +278,7 @@ class Commercial(unittest.IsolatedAsyncioTestCase):
                     LAVA_WEBHOOK_SECRET="test-sign",LAVA_BASE_URL="https://qa.invalid")
                 with patch.multiple(config,**options),patch.object(b,"providers_enabled",return_value=True),\
                      patch.object(http_client,"get_external_client",AsyncMock(return_value=client)),\
-                     patch.object(b.payments,"enabled_methods",return_value=[dict(id="qa",provider=provider,code="2")]),\
+                     patch.object(b,"available_methods",AsyncMock(return_value=[dict(id="qa",provider=provider,code="sbp" if provider=="lava" else "2")])),\
                      patch.object(b.payments,"journal_webhook",AsyncMock()):
                     order=await self.make(send=None,method="qa")
                     self.assertEqual(sent,[str(order["id"])])

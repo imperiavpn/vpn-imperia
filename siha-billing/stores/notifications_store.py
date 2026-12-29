@@ -31,6 +31,9 @@ log = logging.getLogger(__name__)
 
 
 # ─────────────── Публичный API (для web.py — ЛК) ───────────────
+from stores.project_settings import expand
+
+
 async def get_inbox(conn, user_id: int, limit: int = 20) -> list[dict]:
     """Список непрочитанных уведомлений для юзера. Правила фильтрации:
       • is_active = TRUE
@@ -79,8 +82,8 @@ async def get_inbox(conn, user_id: int, limit: int = 20) -> list[dict]:
         {
             "id":         int(r["id"]),
             "kind":       r["kind"],
-            "title":      r["title"],
-            "body":       r["body"] or "",
+            "title":      expand(r["title"]),
+            "body":       expand(r["body"] or ""),
             "created_at": r["created_at"].isoformat() if r["created_at"] else None,
             "is_read":    bool(r["is_read"]),
         }
@@ -357,8 +360,8 @@ async def list_public_ads(conn, limit: int = 5) -> list[dict]:
     return [
         {
             "id":    int(r["id"]),
-            "title": r["title"],
-            "body":  r["body"] or "",
+            "title": expand(r["title"]),
+            "body":  expand(r["body"] or ""),
         }
         for r in rows
     ]

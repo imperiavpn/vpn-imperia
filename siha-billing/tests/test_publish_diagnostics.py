@@ -105,6 +105,8 @@ async def test_failure_isolation_and_audit(monkeypatch,caplog):
         app=SimpleNamespace(state=SimpleNamespace(db=SimpleNamespace(acquire=acquire))),
         json=AsyncMock(return_value={"pull":True}))
     monkeypatch.setattr(api, "_scan_fs_tokens", lambda base: tokens)
+    from stores import project_settings
+    monkeypatch.setattr(project_settings,"publish_base",AsyncMock(return_value="https://test.invalid/appaz-deploy"))
     monkeypatch.setattr(api.nt, "list_db", AsyncMock(return_value=[]))
     monkeypatch.setattr(api.nt, "publish_script", lambda repo: __file__)
     monkeypatch.setattr(api.nt, "publish_env", lambda *a,**kw: {"PULL":"1"})

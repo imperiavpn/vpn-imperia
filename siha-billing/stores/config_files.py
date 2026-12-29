@@ -192,12 +192,16 @@ def _safe_path(name):
     return path
 
 
+from stores import project_settings as _project
+
+
 def list_files():
     out = []
     for name, meta in EDITABLE.items():
         path = os.path.join(REPO_ROOT, meta["path"])
         out.append({
             "name": name,
+            "form": _project.FILES.get(name),
             "label": meta["label"],
             "kind": meta["kind"],
             "restart": meta["restart"],
@@ -230,13 +234,18 @@ def read_file(name):
 
 
 def save_file(name, content):
+    if name in _project.FILES:
+        raise ValueError("Этот раздел редактируется только в форме проекта.")
     path = _safe_path(name)
     meta = EDITABLE[name]
 
     # Валидация JSON перед записью — чтобы не сломать routing.json
     if meta["kind"] == "json":
         try:
-            json.loads(content)
+            obj = json.loads(content)
+            if name=="business_settings.json" and isinstance(obj,dict):
+                if _project.RESERVED.intersection(obj):
+                    raise ValueError("Связанные поля доступны только в настройках проекта.")
         except Exception as e:
             raise ValueError(f"Невалидный JSON: {e}") from e
 

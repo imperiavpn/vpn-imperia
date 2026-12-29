@@ -1,5 +1,5 @@
 {
-  "_comment": "SihaVPN — бизнес-настройки (бонусы, лимиты, комиссии, URL'ы). Редактируется через /admin → Файлы → business_settings.json. ГОРЯЧАЯ ПЕРЕЗАГРУЗКА (без рестарта): ключи из списка _HOT_KEYS в core/config.py применяются сразу после сохранения (Redis pub/sub) — сюда входят бонусы/CPA/рефералка, лимиты (SUB_MAX_UNIQUE_IPS, SUB_IP_*, SUB_EXEMPT_IPS, SUB_PROFILE_UPDATE_INTERVAL), URL'ы (SUPPORT_URL/BOT_URL/CABINET_BASE_URL/…), PRICE_PER_DEVICE, DEFAULT_DEVICE_IP_LIMIT, APP_*, и все SUB_JSON_* (BALANCER_STRATEGY, LOGLEVEL, DECOY_REALITY, XHTTP_KEEPALIVE, POLICY_RELAX/UPLINK_ONLY/DOWNLINK_ONLY, OBSERVATORY_INTERVAL[_HAPP]). РЕСТАРТ (systemctl restart sihaweb sihabot sihaadmin sihaworker@1 sihaworker@2) нужен только для СТАТИЧЕСКИХ ключей — тех, которых НЕТ в _HOT_KEYS (читаются один раз при старте), либо в редком случае, если правка hot-ключа не подхватилась. При сомнении сверься со списком _HOT_KEYS в core/config.py или просто рестартни (безопасно всегда). Пустая строка ('' или null) для любого ключа = fallback на .env / default в core/config.py. Реальный файл на проде — /opt/vpn_billing/backend/business_settings.json (в git не коммитить: он в .gitignore). Бизнес-настройки живут ТОЛЬКО здесь — в .env их дублировать не нужно.",
+  "_comment": "Технические настройки. Бренд, контакты, боты и адреса редактируются в разделе «Настройка проекта».",
 
   "_comment_mode": "Режим выдачи бонуса. BONUS_MODE (cpa|revshare|sub_trial) вытеснил старый булев PROMO_MODE — PROMO_MODE больше НЕ задаём (он производный). sub_trial требует MODE3_TRIAL_SINCE (дата go-live, YYYY-MM-DD).",
   "BONUS_MODE": "cpa",
@@ -47,7 +47,7 @@
   "_comment_sub_rotate_inplace": "«Обновить ключ»: как ротировать ключ на нодах. false (дефолт) — delete+recreate клиента (сбрасывает счётчик трафика — БАГ: клиент мог обнулять квоту ротацией). true — in-place update кред через clients/update: меняет UUID+password+auth (старый ключ мёртв по всем протоколам), но СОХРАНЯЕТ потраченный трафик и totalGB (сброс только месячным биллингом). При провале update/непропагации в инбаунды — авто-фолбэк на delete+recreate. Rollout: включить, проверить на 1 ноде (старый UUID отвергается, новый работает, трафик не обнулился), потом оставить включённым. hot-reload.",
   "SUB_ROTATE_INPLACE": false,
   "LIFELINE_CONTAINER_NAME": "✈️ Телеграм",
-  "LIFELINE_ALLOW_DOMAINS": "geosite:telegram,platega.io,lava.top,lava.ru,sihavpn.site",
+  "LIFELINE_ALLOW_DOMAINS": "",
   "LIFELINE_ALLOW_IPS": "geoip:telegram",
 
   "_comment_node_deploy": "URL раздачи appaz-vpn тарбола с мастера — для кнопки «Обновить агент» (вкладка Серверы): бэкенд шлёт его нодам глаголом update-agent, нода сама тянет свежий тарбол. Гейтит только appaz-vpn/ (утечка безвредна), поэтому тоже тут. Возьми из /etc/appaz/node-deploy-secrets.env (BASE_URL). SSH-порт нод — в карточке сервера (единый источник истины), не тут.",
@@ -77,13 +77,5 @@
   "SESSION_TTL_DAYS": 30,
   "ENTRY_TOKEN_TTL_DAYS": 90,
 
-  "ENABLE_PROMO_EMAILS": false,
-
-  "CABINET_BASE_URL": "https://sihavpn.site",
-  "FALLBACK_CABINET_URL": "https://backup.sihavpn.ru/cabinet",
-  "SUB_WEB_PAGE_URL": "https://sihavpn.site",
-  "CHANNEL_URL": "https://t.me/SihaVPN_news",
-  "SUPPORT_URL": "https://t.me/sihasupport_bot",
-  "SUPPORT_EMAIL": "support@sihavpn.site",
-  "BOT_URL": "https://t.me/sihavpn_bot"
+  "ENABLE_PROMO_EMAILS": false
 }

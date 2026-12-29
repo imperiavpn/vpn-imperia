@@ -2302,16 +2302,21 @@ async def _create_schema(conn) -> None:
     await migrate_slots(conn)
     from stores.subscription_policy import migrate as migrate_policy
     await migrate_policy(conn)
+    from stores.project_settings import migrate as migrate_project
+    await migrate_project(conn)
     for stmt in INDEXES:
         await conn.execute(stmt)
     log.info("Схема, индексы и mviews созданы")
 
 
-async def main(*, utc_only=False, subscriptions_only=False, billing_only=False, merge_only=False, slots_only=False, policy_only=False) -> None:
+async def main(*, utc_only=False, subscriptions_only=False, billing_only=False, merge_only=False, slots_only=False, policy_only=False, project_only=False) -> None:
     log.info("Подключение к %s@%s/%s", config.DB_USER, config.DB_HOST, config.DB_NAME)
     conn = await db.connect()
     try:
-        if policy_only:
+        if project_only:
+            from stores.project_settings import migrate
+            await migrate(conn)
+        elif policy_only:
             from stores.subscription_policy import migrate
             await migrate(conn)
         elif slots_only:
@@ -2340,6 +2345,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--utc-only", action="store_true")
+    group.add_argument("--project-only", action="store_true")
     group.add_argument("--policy-only", action="store_true")
     group.add_argument("--slots-only", action="store_true")
     group.add_argument("--merge-only", action="store_true")

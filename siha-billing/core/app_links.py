@@ -220,6 +220,15 @@ def _plain(app_id,sub_url):
     return AppLink(None,sub_url,False,"plain")
 
 
+def _import_format(app_id: str) -> str:
+    """Resolve the current app registry before choosing a supported import format."""
+    from stores import project_settings
+    catalog = project_settings.current("apps")
+    if catalog is None:
+        return app_id
+    return catalog["apps"].get(app_id, {}).get("encoder", "plain")
+
+
 async def build_app_link(app_id: str, sub_url: str, os: str | None = None,
                          crypto: bool | None = None) -> AppLink:
     """Строит ссылку/QR под приложение. Никогда не бросает — при любой ошибке
@@ -227,6 +236,7 @@ async def build_app_link(app_id: str, sub_url: str, os: str | None = None,
 
     crypto: None → как в бизнес-флагах APP_LINK_*_ENABLED (боевое поведение);
     True/False → форсировать крипто/обычную ссылку (для debug-превью в админке)."""
+    app_id = _import_format(app_id)
     if crypto is False or not await _beta():
         return _plain(app_id,sub_url)
     try:
@@ -252,15 +262,17 @@ async def build_app_link_cached(device_id: str, app_id: str, sub_url: str,
     HAPP transient-фолбэк (method='plain' — API был недоступен) НЕ кэшируем,
     чтобы при следующем показе повторить попытку к API. Никогда не бросает."""
     if not await _beta():
-        return _plain(app_id,sub_url)
+        return _plain(_import_format(app_id),sub_url)
     try:
-        from stores import sub_cache
+        from stores import sub_cache, project_settings
 
         if sub_url.rsplit("/",1)[-1].startswith("s") and "." in sub_url.rsplit("/",1)[-1]:
             import hashlib
             app_id_cache=app_id+"-"+hashlib.sha256(sub_url.encode()).hexdigest()[:24]
         else:
             app_id_cache=app_id
+        if project_settings.revision():
+            app_id_cache += f"-{_import_format(app_id)}-{project_settings.revision()}"
         cached = await sub_cache.get_cached_applink(device_id, app_id_cache)
         if cached:
             try:

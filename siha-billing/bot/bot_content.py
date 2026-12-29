@@ -127,7 +127,7 @@ DEFAULT_MESSAGES = {
         "text": (
             "Ассаламу 1алайкум — если это приветствие вам близко. "
             "И в любом случае — мир вашему дому и добро пожаловать "
-            "в <b>SihaVPN</b>, {full_name}! 🛡️\n\n"
+            "в <b>{brand_name}</b>, {full_name}! 🛡️\n\n"
             "🚀 Высокая скорость без ограничений\n"
             "🔓 Полный доступ ко всем сайтам\n\n"
             "👇 Выбери действие в меню ниже:"
@@ -151,7 +151,7 @@ DEFAULT_MESSAGES = {
         "text": (
             "Ассаламу 1алайкум — если это приветствие вам близко. "
             "И в любом случае — мир вашему дому и добро пожаловать "
-            "в <b>SihaVPN</b>, {full_name}! 🛡️\n\n"
+            "в <b>{brand_name}</b>, {full_name}! 🛡️\n\n"
             "Перед началом работы примите наши условия:\n"
             "📄 <a href=\"{terms_url}\">Пользовательское соглашение</a>\n"
             "🔒 <a href=\"{privacy_url}\">Политика конфиденциальности</a>\n\n"
@@ -203,27 +203,16 @@ DEFAULT_MESSAGES = {
             "скорость без потерь.\n\n"
             "🎁 <b>Дарим {bonus_subscribe} бонусных рублей на баланс!</b>\n"
             "Подпишись на канал, чтобы забрать их:\n"
-            "📣 <a href='{channel_url}'>SihaVPN_news</a>"
+            "📣 <a href='{channel_url}'>{brand_name}</a>"
         ),
     },
     "rules": {
         "title": "Правила",
         "placeholders": "{channel_url}",
         "text": (
-            "<b>🎁 Как получить бесплатный период</b>\n\n"
-            "<b>Бонус {bonus_subscribe}₽</b>\n"
-            "Подпишитесь на канал <a href='{channel_url}'>SihaVPN_news</a> "
-            "и нажмите «🎁 Бонус».\n\n"
-            "<b>🤝 Реферальная программа</b>\n\n"
-            "Приглашайте друзей и получайте бонус!\n"
-            "▫️ Менее 3 дней — <i>0 дней</i>\n"
-            "▫️ Менее 1 недели — <b>1 день</b>\n"
-            "▫️ Менее 1 месяца — <b>3 дня</b>\n"
-            "▫️ Менее 1 года — <b>7 дней</b>\n"
-            "▫️ Более 1 года — <b>15 дней</b>\n\n"
-            "🔥 <b>СУПЕР-БОНУС:</b> Если друг пополнит баланс более чем на 50₽ — вы получите <b>15 дней</b>!\n"
-            "💸 <b>ПАССИВНЫЙ ДОХОД:</b> <b>3%</b> от каждого пополнения ваших рефералов навсегда!\n\n"
-            "<i>*1 день = 3.33₽</i>\n\n"
+            "<b>{brand_name}</b>\n\n"
+            "Актуальные сроки, цены и лимиты устройств доступны в разделе «Тарифы». "
+            "Условия приглашений и начисления смотрите в разделе «Бонусы».\n\n"
             "[[🏠 Главное меню|cmd:main_menu]]"
         ),
     },
@@ -238,7 +227,7 @@ DEFAULT_MESSAGES = {
         "text": (
             "Чаще всего проблема решается <b>обновлением подписки</b>!\n\n"
             "1. Зайдите в приложение HAPP (или V2Box).\n"
-            "2. Нажмите 'Обновить' на профиле SihaVPN.\n"
+            "2. Нажмите 'Обновить' на профиле {brand_name}.\n"
             "3. Переподключитесь.\n\n"
             "Если не помогло — обратитесь в поддержку.\n\n"
             "[[🏠 Главное меню|cmd:main_menu]]"
@@ -327,7 +316,7 @@ DEFAULT_MESSAGES = {
     "pending_activate_hours_subj": {
         "title": "Подписка не активирована (часы) — тема письма",
         "placeholders": "{device_short} {age} {hours}",
-        "text": "SihaVPN: подписка {device_short} ждёт подключения",
+        "text": "{brand_name}: подписка {device_short} ждёт подключения",
     },
     # Свободные места в подписке на НЕСКОЛЬКИХ (24/36/72 ч после активации,
     # тот же почасовой воркер, ТОЛЬКО бот v2). Плейсхолдеры: {device_short},
@@ -346,7 +335,7 @@ DEFAULT_MESSAGES = {
     "free_slots_subj": {
         "title": "Свободные места в подписке — тема письма",
         "placeholders": "{device_short} {used} {cap} {free} {free_phrase}",
-        "text": "SihaVPN: в подписке {device_short} есть {free_phrase}",
+        "text": "{brand_name}: в подписке {device_short} есть {free_phrase}",
     },
     # Добавление подписки: сперва предлагаем СУЩЕСТВУЮЩУЮ (бот v2,
     # BOT_ADD_SUGGEST_EXISTING). Плейсхолдеры: {plan_name}, {device_short},
@@ -373,7 +362,7 @@ DEFAULT_MESSAGES = {
             "до конца месяца.\nОтдельная новая подписка — <b>{new_price}₽</b> за месяц."
         ),
     },
-    "about":     {"title": "Об этом боте",   "placeholders": "",              "text": "Это информационный бот сервиса <b>SihaVPN</b>.\nВсе услуги и ключи — в Личном кабинете.\n\n[[🏠 Главное меню|cmd:main_menu]]"},
+    "about":     {"title": "Об этом боте",   "placeholders": "",              "text": "Это информационный бот сервиса <b>{brand_name}</b>.\nВсе услуги и ключи — в Личном кабинете.\n\n[[🏠 Главное меню|cmd:main_menu]]"},
     "not_found": {"title": "Не нашёл ответ", "placeholders": "",              "text": "Ничего страшного! Наша поддержка готова помочь.\n\n[[📞 Поддержка|cmd:support_contacts]]\n[[🏠 Главное меню|cmd:main_menu]]"},
     "support":   {"title": "Чат поддержки",  "placeholders": "{support_url}", "text": "Напишите нашему специалисту: {support_url}\n\n[[🏠 Главное меню|cmd:main_menu]]"},
     # Ответ на сообщение, которое бот не ожидал (свободный текст вне меню/флоу):
@@ -397,7 +386,7 @@ DEFAULT_MESSAGES = {
         "text": (
             "🙃 <b>Это не лучшая идея</b>\n\n"
             "Реферальная программа — для друзей, не для себя. "
-            "Отправь ссылку кому-нибудь, кто ещё не пользуется SihaVPN, "
+            "Отправь ссылку кому-нибудь, кто ещё не пользуется {brand_name}, "
             "и получи бонус за него."
         ),
     },
@@ -508,10 +497,7 @@ DEFAULT_MESSAGES = {
         "title": "Описание в подписке (announce)",
         "placeholders": "",
         "text": (
-            "                Спасибо что выбрали SihaVPN 🛡️!\\\n\n"
-            "            👉Пригласи друга и получи 50₽ на баланс 👈\n"
-            "       🎁Когда друг пополнит баланс на 50₽ или больше 🎁\n"
-            "мы зачислим вам 50₽ бонусом Дальше — 3% с каждого его пополнения"
+            "Спасибо, что выбрали {brand_name}! Срок действия и устройства доступны в кабинете."
         ),
     },
     # ─── Partial billing: устройство приостановлено ───
@@ -582,7 +568,7 @@ DEFAULT_MESSAGES = {
         "title": "Nudge: есть баланс, нет устройств — TG-текст",
         "placeholders": "{balance}, {days}, {min_price}",
         "text": (
-            "👋 <b>Так и не попробовал SihaVPN?</b>\n\n"
+            "👋 <b>Так и не попробовал {brand_name}?</b>\n\n"
             "На балансе <b>{balance}₽</b> — этого хватит на {days} дней "
             "работы самого дешёвого тарифа ({min_price}₽/день).\n\n"
             "Добавь первую подписку кнопкой ниже — займёт минуту."
@@ -591,13 +577,13 @@ DEFAULT_MESSAGES = {
     "nudge_has_balance_subj": {
         "title": "Nudge: есть баланс, нет устройств — тема email",
         "placeholders": "",
-        "text": "SihaVPN: попробуй, у тебя уже есть баланс",
+        "text": "{brand_name}: попробуй, у тебя уже есть баланс",
     },
     "nudge_no_balance_tg": {
         "title": "Nudge: нет баланса, нет устройств — TG-текст",
         "placeholders": "{ref_bonus}, {ref_percent}",
         "text": (
-            "🎁 <b>Хочешь попробовать SihaVPN бесплатно?</b>\n\n"
+            "🎁 <b>Хочешь попробовать {brand_name} бесплатно?</b>\n\n"
             "Позови друга по своей реферальной ссылке. За его первое "
             "пополнение тебе начислится бонус <b>{ref_bonus}₽</b>, "
             "плюс {ref_percent}% с каждого его пополнения — навсегда.\n\n"
@@ -607,7 +593,7 @@ DEFAULT_MESSAGES = {
     "nudge_no_balance_subj": {
         "title": "Nudge: нет баланса, нет устройств — тема email",
         "placeholders": "",
-        "text": "SihaVPN: получи бонус за друга или пополни баланс",
+        "text": "{brand_name}: получи бонус за друга или пополни баланс",
     },
     "nudge_stopped_tg": {
         "title": "Nudge: подписка остановлена — TG-текст",
@@ -623,13 +609,13 @@ DEFAULT_MESSAGES = {
     "nudge_stopped_subj": {
         "title": "Nudge: подписка остановлена — тема email",
         "placeholders": "",
-        "text": "SihaVPN: подписка на паузе",
+        "text": "{brand_name}: подписка на паузе",
     },
     "support_contacts": {
         "title": "Контакты поддержки",
         "placeholders": "{support_url}, {support_email}",
         "text": (
-            "<b>📞 Поддержка SihaVPN</b>\n\n"
+            "<b>📞 Поддержка {brand_name}</b>\n\n"
             "По всем вопросам — оплата, технические проблемы, возврат средств — "
             "обращайтесь любым удобным способом:\n\n"
             "▫️ Telegram: {support_url}\n"
@@ -800,7 +786,7 @@ DEFAULT_BUTTONS = [
     # (раздельное версионирование), поэтому в `bot_buttons` её не сеем, а
     # дописываем синтетически при показе меню — `with_instruction_rows`.
     ("main", "plans",            "🏷 Тарифы",          2, 0),
-    ("main", "bonus_subscribe",  "🎁 Бонус 25₽",      2, 1),
+    ("main", "bonus_subscribe",  "🎁 Бонусы",      2, 1),
     ("main", "rules",            "📋 Правила",         3, 0),
     ("main", "help",             "🆘 Помощь",          3, 1),
     ("main", "privacy_policy",   "📄 Политика",        4, 0),
@@ -858,9 +844,8 @@ async def get_message(key: str, conn=None) -> str:
         except Exception as e:
             log.warning("get_message cache refresh failed: %s — fallback на DEFAULT", e)
             # Не обновляем _CACHE_LOADED_AT — на следующем вызове попробуем снова.
-    if key in _MESSAGES_CACHE:
-        return _MESSAGES_CACHE[key]
-    return _default_message(key)
+    from stores import project_settings
+    return project_settings.expand(_MESSAGES_CACHE.get(key,_default_message(key)))
 
 
 def invalidate_messages_cache() -> None:
@@ -1268,6 +1253,9 @@ def banner_url(raw: str | None, base: str | None, version: str = "") -> str:
         return v
     b = (base or "").strip().rstrip("/")
     if not b:
+        return ""
+    from stores import project_settings
+    if project_settings.revision():
         return ""
     ver = (version or "").strip()
     return f"{b}/api/brand/bot-banner.mp4" + (f"?v={ver}" if ver else "")
@@ -1850,27 +1838,5 @@ _HOWTO_CACHE: dict = {"mtime": None, "cfg": {}}
 
 
 def load_howto() -> dict:
-    """Разобранный `core/howto.json` с кэшем по mtime (как `apps.json`).
-
-    Файла нет / битый JSON → `{}` → мастер работает на `DEFAULT_HOWTO_STEPS`
-    (fail-soft: экран инструкции важнее редактируемых карточек).
-    """
-    import os as _os
-    path = _os.path.join(_os.path.dirname(_os.path.dirname(
-        _os.path.abspath(__file__))), "core", "howto.json")
-    try:
-        mtime = _os.path.getmtime(path)
-    except OSError:
-        _HOWTO_CACHE.update(mtime=None, cfg={})
-        return {}
-    if _HOWTO_CACHE["mtime"] == mtime:
-        return _HOWTO_CACHE["cfg"]
-    try:
-        with open(path, encoding="utf-8") as f:
-            cfg = json.load(f)
-        cfg = cfg if isinstance(cfg, dict) else {}
-    except Exception as e:
-        log.warning("howto.json не прочитан: %s", e)
-        cfg = {}
-    _HOWTO_CACHE.update(mtime=mtime, cfg=cfg)
-    return cfg
+    from stores import project_settings
+    return project_settings.render(project_settings.current("howto") or {})

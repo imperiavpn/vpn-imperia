@@ -390,6 +390,8 @@ async def notify_user(
 
     Возвращает {"status": "ok"|"skipped"|"failed", "channel": str|None, "error": str}
     """
+    from stores.project_settings import expand
+    tg_text,email_subject,email_body=map(expand,(tg_text,email_subject,email_body))
     pool = await db.get_pool()
     async with pool.acquire() as conn:
         if not force and await already_sent(conn, user_id, kind, ref_key):
@@ -658,28 +660,28 @@ async def notify_balance_low(user_id: int, days_left: int, balance: float,
             f"следующего списания ({_fmt_money(daily_cost)}/день).\n\n"
             "Пополните баланс кнопкой ниже, чтобы возобновить доступ."
         )
-        email_subject = "SihaVPN: подписка остановлена"
+        email_subject = "{brand_name}: подписка остановлена"
     elif days_left == 1:
         tg_text = (
             f"🚨 <b>Подписка закончится завтра</b>\n\n"
             f"Остаток: {_fmt_money(balance)} (≈ {days_left} день).\n"
             "Пополните кнопкой ниже сегодня, чтобы не остаться без VPN."
         )
-        email_subject = "SihaVPN: подписка закончится завтра"
+        email_subject = "{brand_name}: подписка закончится завтра"
     elif days_left == 3:
         tg_text = (
             f"⚠️ <b>До конца подписки осталось 3 дня</b>\n\n"
             f"Остаток: {_fmt_money(balance)}.\n"
             "Рекомендуем пополнить баланс заранее — кнопкой ниже."
         )
-        email_subject = "SihaVPN: осталось 3 дня"
+        email_subject = "{brand_name}: осталось 3 дня"
     else:  # 7
         tg_text = (
             f"📅 <b>До конца подписки 7 дней</b>\n\n"
             f"Остаток: {_fmt_money(balance)}. Когда удобно — "
             "пополните кнопкой ниже."
         )
-        email_subject = "SihaVPN: осталось 7 дней"
+        email_subject = "{brand_name}: осталось 7 дней"
 
     email_body = (
         f"{email_subject}.\n\n"
@@ -687,7 +689,7 @@ async def notify_balance_low(user_id: int, days_left: int, balance: float,
         f"Стоимость дня: {daily_cost:.2f}₽\n"
         f"Дней до конца: {days_left}\n\n"
         f"Личный кабинет: {config.CABINET_BASE_URL}\n\n"
-        f"— SihaVPN"
+        f"— {{brand_name}}"
     )
     # Колокольчик в ЛК заводится тем же вызовом (notify_personal): заголовки
     # совпадают с прежним notify_balance_low_inapp — дедуп по title сохранён.
@@ -730,12 +732,12 @@ async def notify_devices_paused(user_id: int, n_paused: int,
         "Пополните баланс кнопкой ниже — приостановленные подписки "
         "возобновятся автоматически."
     )
-    email_subject = "SihaVPN: часть подписок приостановлена"
+    email_subject = "{brand_name}: часть подписок приостановлена"
     email_body = (
         f"{n} {plural} на паузе — на балансе недостаточно средств, "
         f"чтобы оплатить все подписки.\n\n"
         f"Пополните баланс, и приостановленные подписки возобновятся "
-        f"автоматически:\n{config.CABINET_BASE_URL}\n\n— SihaVPN"
+        f"автоматически:\n{config.CABINET_BASE_URL}\n\n— {{brand_name}}"
     )
     return await notify_personal(
         user_id, kind="devices_paused", ref_key=ref_key,
@@ -758,13 +760,13 @@ async def notify_ref_registered(inviter_id: int, referral_id: int) -> dict:
     """Сценарий 1: реферал успешно зарегистрировался."""
     tg_text = (
         "👤 <b>Пользователь принял ваше приглашение</b>\n\n"
-        "Спасибо что делитесь SihaVPN!"
+        "Спасибо что делитесь {brand_name}!"
     )
-    email_subject = "SihaVPN: новый пользователь по вашей ссылке"
+    email_subject = "{brand_name}: новый пользователь по вашей ссылке"
     email_body = (
         f"Пользователь принял ваше приглашение и зарегистрировался.\n\n"
         f"Личный кабинет: {config.CABINET_BASE_URL}\n\n"
-        f"— SihaVPN"
+        f"— {{brand_name}}"
     )
     return await notify_user(
         inviter_id, "ref_registered", ref_key=str(int(referral_id)),
@@ -797,13 +799,13 @@ async def notify_ref_activated(inviter_id: int, referral_id: int,
         f"С каждого его пополнения вам будет начисляться "
         f"<b>{config.REFERRAL_REVSHARE_PERCENT:.0f}%</b> бонусом."
     )
-    email_subject = f"SihaVPN: {subj_plain.lower()} начал пользоваться сервисом"
+    email_subject = f"{{brand_name}}: {subj_plain.lower()} начал пользоваться сервисом"
     email_body = (
-        f"{subj_plain}, пришедший по вашей ссылке, начал пользоваться SihaVPN.\n\n"
+        f"{subj_plain}, пришедший по вашей ссылке, начал пользоваться {{brand_name}}.\n\n"
         f"С каждого его пополнения вам начисляется "
         f"{config.REFERRAL_REVSHARE_PERCENT:.0f}% бонусом.\n\n"
         f"Личный кабинет: {config.CABINET_BASE_URL}\n\n"
-        f"— SihaVPN"
+        f"— {{brand_name}}"
     )
     return await notify_user(
         inviter_id, "ref_activated", ref_key=str(int(referral_id)),
@@ -825,12 +827,12 @@ async def notify_ref_cpa(inviter_id: int, referral_id: int,
     subj_html, subj_plain = _ref_subject_word(display_name)
     if kind == "first_device":
         head = f"📱 <b>{subj_html} добавил подписку</b>"
-        email_subject = "SihaVPN: бонус за реферала"
+        email_subject = "{brand_name}: бонус за реферала"
         body_lead = f"{subj_plain} добавил первую подписку."
         log_kind = "ref_cpa_device"
     elif kind == "first_topup":
         head = f"💰 <b>{subj_html} пополнил баланс</b>"
-        email_subject = "SihaVPN: бонус за реферала"
+        email_subject = "{brand_name}: бонус за реферала"
         body_lead = f"{subj_plain} пополнил баланс на пороговую сумму."
         log_kind = "ref_cpa_topup"
     else:
@@ -845,7 +847,7 @@ async def notify_ref_cpa(inviter_id: int, referral_id: int,
         f"{body_lead}\n\n"
         f"Вам начислен бонус {amount:.0f}₽ в баланс.\n\n"
         f"Личный кабинет: {config.CABINET_BASE_URL}\n\n"
-        f"— SihaVPN"
+        f"— {{brand_name}}"
     )
     return await notify_user(
         inviter_id, log_kind, ref_key=str(int(referral_id)),
@@ -867,12 +869,12 @@ async def notify_ref_revshare(inviter_id: int, referral_id: int,
         f"💵 <b>{subj_html} пополнил баланс</b>\n\n"
         f"Вам начислено <b>{amount:.2f}₽</b> ({percent:.0f}% бонусом)."
     )
-    email_subject = f"SihaVPN: бонус {amount:.2f}₽ от реферала"
+    email_subject = f"{{brand_name}}: бонус {amount:.2f}₽ от реферала"
     email_body = (
         f"{subj_plain} пополнил баланс — вам начислено {amount:.2f}₽ "
         f"({percent:.0f}% бонусом).\n\n"
         f"Личный кабинет: {config.CABINET_BASE_URL}\n\n"
-        f"— SihaVPN"
+        f"— {{brand_name}}"
     )
     return await notify_user(
         inviter_id, "ref_revshare", ref_key=str(payment_ref),
@@ -902,21 +904,21 @@ async def notify_ref_revshare(inviter_id: int, referral_id: int,
 
 
 _NUDGE_HAS_BALANCE_TG = (
-    "👋 <b>Так и не попробовал SihaVPN?</b>\n\n"
+    "👋 <b>Так и не попробовал {brand_name}?</b>\n\n"
     "На балансе <b>{balance}₽</b> — этого хватит на {days} дней работы "
     "самого дешёвого тарифа ({min_price}₽/день).\n\n"
     "Добавь первую подписку кнопкой ниже — займёт минуту."
 )
-_NUDGE_HAS_BALANCE_SUBJ = "SihaVPN: попробуй, у тебя уже есть баланс"
+_NUDGE_HAS_BALANCE_SUBJ = "{brand_name}: попробуй, у тебя уже есть баланс"
 
 _NUDGE_NO_BALANCE_TG = (
-    "🎁 <b>Хочешь попробовать SihaVPN бесплатно?</b>\n\n"
+    "🎁 <b>Хочешь попробовать {brand_name} бесплатно?</b>\n\n"
     "Позови друга по своей реферальной ссылке. За его первое пополнение "
     "тебе начислится бонус <b>{ref_bonus}₽</b>, плюс {ref_percent}% с "
     "каждого его пополнения — навсегда.\n\n"
     "Или пополни баланс кнопкой ниже."
 )
-_NUDGE_NO_BALANCE_SUBJ = "SihaVPN: получи бонус за друга или пополни баланс"
+_NUDGE_NO_BALANCE_SUBJ = "{brand_name}: получи бонус за друга или пополни баланс"
 
 _NUDGE_STOPPED_TG = (
     "💤 <b>Подписка на паузе</b>\n\n"
@@ -925,7 +927,7 @@ _NUDGE_STOPPED_TG = (
     "Пополни баланс, и подключение восстановится автоматически — "
     "ключ переустанавливать не нужно."
 )
-_NUDGE_STOPPED_SUBJ = "SihaVPN: подписка на паузе"
+_NUDGE_STOPPED_SUBJ = "{brand_name}: подписка на паузе"
 
 
 async def _get_bot_message(key: str, fallback: str) -> str:
@@ -934,10 +936,12 @@ async def _get_bot_message(key: str, fallback: str) -> str:
     try:
         from bot import bot_content
         text = await bot_content.get_message(key)
-        return text or fallback
+        from stores.project_settings import expand
+        return expand(text or fallback)
     except Exception as e:
         log.debug("_get_bot_message(%s) fail: %s — fallback", key, e)
-        return fallback
+        from stores.project_settings import expand
+        return expand(fallback)
 
 
 # ── Приветствие для push-уведомлений юзерам, которые уже с нами ─────────
@@ -1031,7 +1035,7 @@ async def notify_nudge_has_balance(
         f"самого дешёвого тарифа ({min_price:.2f}₽/день).\n\n"
         f"Добавь первую подписку одной кнопкой:\n"
         f"{config.CABINET_BASE_URL}\n\n"
-        f"— SihaVPN"
+        f"— {{brand_name}}"
     )
     return await notify_user(
         user_id, "nudge_has_balance", ref_key=ref_key, greet=True,
@@ -1103,15 +1107,15 @@ async def notify_nudge_no_balance(user_id: int, ref_key: str,
         f"на балансе. " if min_price > 0 else ""
     )
     tg_text = (
-        f"🎁 <b>Хочешь попробовать SihaVPN?</b>\n\n"
+        f"🎁 <b>Хочешь попробовать {{brand_name}}?</b>\n\n"
         f"{min_line_html}Пополни баланс кнопкой ниже 👇\n\n"
         f"<b>Или получи бонус за друга:</b>\n{offer_html}"
     )
-    email_subject = "SihaVPN: пополни баланс или получи бонус за друга"
+    email_subject = "{brand_name}: пополни баланс или получи бонус за друга"
     email_body = (
         f"{min_line_plain}Пополни баланс: {config.CABINET_BASE_URL}\n\n"
         f"Или получи бонус за друга:\n{offer_plain}\n\n"
-        f"— SihaVPN"
+        f"— {{brand_name}}"
     )
     return await notify_user(
         user_id, "nudge_no_balance", ref_key=ref_key, greet=True,
@@ -1143,7 +1147,7 @@ async def notify_nudge_stopped(
         f"стоимость {daily_cost:.2f}₽/день.\n\n"
         f"Пополни, и подключение восстановится автоматически:\n"
         f"{config.CABINET_BASE_URL}\n\n"
-        f"— SihaVPN"
+        f"— {{brand_name}}"
     )
     return await notify_user(
         user_id, "nudge_stopped", ref_key=ref_key, greet=True,
@@ -1172,21 +1176,21 @@ _AUTO_DEV_WARN_TG = (
     "придётся заводить заново.\n\n"
     "Пополни баланс, чтобы сохранить подписки."
 )
-_AUTO_DEV_WARN_SUBJ = "SihaVPN: подписки будут удалены через {hours}ч"
+_AUTO_DEV_WARN_SUBJ = "{brand_name}: подписки будут удалены через {hours}ч"
 
 _AUTO_USER_WARN_TG = (
     "⏳ <b>Через {hours} часов аккаунт будет удалён</b>\n\n"
     "Бот заблокирован и ЛК остановлен более {days} дней, баланс 0.\n"
     "Если хочешь сохранить аккаунт — пополни баланс или разблокируй бота."
 )
-_AUTO_USER_WARN_SUBJ = "SihaVPN: аккаунт будет удалён через {hours}ч"
+_AUTO_USER_WARN_SUBJ = "{brand_name}: аккаунт будет удалён через {hours}ч"
 
 _AUTO_DEV_UNUSED_TG = (
     "💤 <b>Подписка {device} не в сети</b>\n\n"
     "Давно не подключается, но за неё списывается {price}₽/день. "
     "Если не нужна — удали кнопкой ниже."
 )
-_AUTO_DEV_UNUSED_SUBJ = "SihaVPN: подписка {device_short} простаивает"
+_AUTO_DEV_UNUSED_SUBJ = "{brand_name}: подписка {device_short} простаивает"
 
 # Месячная (обход/СВОБОДА) простаивает: списание РАЗ В МЕСЯЦ, «{price}₽/день» неверно
 # (price_per_day у месячной = 0 → «0₽/день» вводил в заблуждение). Говорим про
@@ -1197,7 +1201,7 @@ _AUTO_DEV_UNUSED_MONTH_TG = (
     "Вы давно не подключались. Если подписка больше не нужна — отключите "
     "автопродление, чтобы деньги не списались за следующий месяц."
 )
-_AUTO_DEV_UNUSED_MONTH_SUBJ = "SihaVPN: подписка {device_short} не используется"
+_AUTO_DEV_UNUSED_MONTH_SUBJ = "{brand_name}: подписка {device_short} не используется"
 
 # «Пополнил, но устройство не подключается» — отдельное уведомление ПО-
 # УСТРОЙСТВЕННО (см. stores/topup_idle.py). {device_short} — короткий id
@@ -1209,7 +1213,7 @@ _TOPUP_IDLE_TG = (
     "Если она вам не нужна — удалите её кнопкой ниже. Не получается "
     "подключиться? Напишите в поддержку."
 )
-_TOPUP_IDLE_SUBJ = "SihaVPN: подписка {device_short} не подключается"
+_TOPUP_IDLE_SUBJ = "{brand_name}: подписка {device_short} не подключается"
 
 # Напоминание о НЕАКТИВИРОВАННОЙ подписке (создана, но приложение её ни разу не
 # запрашивало). {device_short} — короткий id, {days} — сколько дней назад создана,
@@ -1222,7 +1226,7 @@ _PENDING_ACTIVATE_TG = (
     "Если что-то не получается, напишите в поддержку, поможем.\n\n"
     "Через {days_left} дн. неиспользованная подписка удалится автоматически."
 )
-_PENDING_ACTIVATE_SUBJ = "SihaVPN: подписка {device_short} ещё не активирована"
+_PENDING_ACTIVATE_SUBJ = "{brand_name}: подписка {device_short} ещё не активирована"
 
 # ЧАСОВАЯ дорожка (бот v2): первое напоминание через пару часов, пока человек
 # помнит, зачем оформлял подписку. Про авто-удаление тут не пишем — рано.
@@ -1233,7 +1237,7 @@ _PENDING_ACTIVATE_HOURS_TG = (
     "Нажмите «📖 Инструкция по подключению» — покажем по шагам. "
     "Если что-то не получается, напишите в поддержку, поможем."
 )
-_PENDING_ACTIVATE_HOURS_SUBJ = "SihaVPN: подписка {device_short} ждёт подключения"
+_PENDING_ACTIVATE_HOURS_SUBJ = "{brand_name}: подписка {device_short} ждёт подключения"
 
 # Свободные места в подписке на НЕСКОЛЬКИХ (24/36/72 ч после активации).
 # {free_phrase} — «2 свободных места», {used}/{cap} — занято/всего.
@@ -1243,7 +1247,7 @@ _FREE_SLOTS_TG = (
     "или другому своему устройству — отдельная подписка для этого не нужна.\n\n"
     "Нажмите «📖 Инструкция по подключению» — покажем, как добавить."
 )
-_FREE_SLOTS_SUBJ = "SihaVPN: в подписке {device_short} есть {free_phrase}"
+_FREE_SLOTS_SUBJ = "{brand_name}: в подписке {device_short} есть {free_phrase}"
 
 # Подключение устройства к подписке (fire-and-forget на /sub). {device_short} —
 # короткий id подписки, {device} — «приложение · модель · ОС · версия»
@@ -1411,7 +1415,7 @@ async def notify_devices_deletion_warning(
         f"Через {hours_left} часов {n_devices} подписок будут удалены с "
         f"VPN-панелей.\n\n"
         f"Пополни баланс: {config.CABINET_BASE_URL}\n\n"
-        f"— SihaVPN"
+        f"— {{brand_name}}"
     )
     return await notify_user(
         user_id, "auto_dev_warn", ref_key=ref_key, greet=True,
@@ -1445,7 +1449,7 @@ async def notify_user_deletion_warning(
         f"Если хочешь сохранить аккаунт — открой личный кабинет или "
         f"разблокируй бота:\n"
         f"{config.CABINET_BASE_URL}\n\n"
-        f"— SihaVPN"
+        f"— {{brand_name}}"
     )
     return await notify_user(
         user_id, "auto_user_warn", ref_key=ref_key, greet=True,
@@ -1488,7 +1492,7 @@ async def notify_device_unused(
             f"Подписка {device_label} давно не используется.\n"
             f"Если она больше не нужна — отключите автопродление в личном "
             f"кабинете, чтобы деньги не списались за следующий месяц.\n\n"
-            f"{config.CABINET_BASE_URL}\n\n— SihaVPN"
+            f"{config.CABINET_BASE_URL}\n\n— {{brand_name}}"
         )
         kb = unused_month_keyboard(device_id) if device_id else None
     else:
@@ -1500,7 +1504,7 @@ async def notify_device_unused(
             f"Если больше не нужно — удали его в личном кабинете, чтобы не "
             f"списывались деньги ({price_per_day:.2f}₽/день).\n\n"
             f"{config.CABINET_BASE_URL}\n\n"
-            f"— SihaVPN"
+            f"— {{brand_name}}"
         )
         kb = topup_idle.topup_idle_keyboard(device_id) if device_id else None
     tg_text = tg_tmpl.format(**ctx)
@@ -1547,7 +1551,7 @@ async def notify_pending_activation(
             f"Откройте личный кабинет, выберите приложение и подключитесь:\n"
             f"{config.CABINET_BASE_URL}\n\n"
             f"Если не получается — напишите в поддержку, поможем.\n\n"
-            f"— SihaVPN"
+            f"— {{brand_name}}"
         )
     else:
         tg_tmpl = await _get_bot_message("pending_activate_tg", _PENDING_ACTIVATE_TG)
@@ -1560,7 +1564,7 @@ async def notify_pending_activation(
             f"{config.CABINET_BASE_URL}\n\n"
             f"Если не получается — напишите в поддержку, поможем.\n"
             f"Через {days_left} дн. неиспользованная подписка удалится автоматически.\n\n"
-            f"— SihaVPN"
+            f"— {{brand_name}}"
         )
     return await notify_user(
         user_id, "pending_activate", ref_key=ref_key, greet=True,
@@ -1601,7 +1605,7 @@ async def notify_free_slots(
         f"{ctx['free_phrase']}.\n\n"
         "Свободные места можно отдать близким или другому своему устройству, "
         "отдельная подписка для этого не нужна. Как добавить — в личном "
-        f"кабинете:\n{config.CABINET_BASE_URL}\n\n— SihaVPN"
+        f"кабинете:\n{config.CABINET_BASE_URL}\n\n— {{brand_name}}"
     )
     return await notify_user(
         user_id, "free_slots", ref_key=ref_key, greet=True,
@@ -1631,7 +1635,7 @@ async def notify_device_topup_idle(
         "выходила в сеть — деньги за неё всё равно списываются.\n\n"
         "Если она вам не нужна — удалите её в личном кабинете. Если не "
         "получается подключиться — напишите в поддержку.\n\n"
-        f"{config.CABINET_BASE_URL}\n\n— SihaVPN"
+        f"{config.CABINET_BASE_URL}\n\n— {{brand_name}}"
     )
     return await notify_user(
         user_id, "topup_idle", ref_key=ref_key, greet=True,
@@ -1664,7 +1668,7 @@ async def notify_bonus_expiry(
         f"После него подписка перейдёт на тариф «{plan_name}» "
         f"({price:.2f}₽/{period}).\n"
         f"Чтобы она не отключилась — пополни баланс на {need:.2f}₽:\n\n"
-        f"{config.CABINET_BASE_URL}\n\n— SihaVPN"
+        f"{config.CABINET_BASE_URL}\n\n— {{brand_name}}"
     )
     return await notify_user(
         user_id, "bonus_expiry", ref_key=ref_key, greet=True,
@@ -1698,11 +1702,11 @@ async def notify_bonus_paused(
         f"Подписка переведена на тариф «{plan_name}» и приостановлена.\n"
         f"{tail}"
     )
-    email_subject = f"SihaVPN: подписка {device_short} приостановлена"
+    email_subject = f"{{brand_name}}: подписка {device_short} приостановлена"
     email_body = (
         f"Бонусный период на подписке {device_short} закончился.\n"
         f"Подписка переведена на тариф «{plan_name}» и приостановлена.\n\n"
-        f"{email_tail}\n\n{config.CABINET_BASE_URL}\n\n— SihaVPN"
+        f"{email_tail}\n\n{config.CABINET_BASE_URL}\n\n— {{brand_name}}"
     )
     return await notify_user(
         user_id, "bonus_paused", ref_key=ref_key, greet=True,
@@ -1746,7 +1750,7 @@ async def notify_bonus_reminder(
         "скорость без потерь.\n\n"
         "🎁 <b>Дарим {bonus_subscribe} бонусных рублей на баланс!</b>\n"
         "Подпишись на канал, чтобы забрать их:\n"
-        "📣 <a href='{channel_url}'>SihaVPN_news</a>",
+        "📣 <a href='{channel_url}'>{brand_name}</a>",
     )
     ctx = {
         "full_name": html.escape(full_name or "друг"),
@@ -1786,13 +1790,13 @@ async def notify_payment_received(user_id: int, amount: float,
         f"Новый баланс: <b>{new_balance:.2f}₽</b>\n\n"
         "Спасибо за пополнение!"
     )
-    email_subject = f"SihaVPN: пополнение на {amount:.2f}₽"
+    email_subject = f"{{brand_name}}: пополнение на {amount:.2f}₽"
     email_body = (
         f"Спасибо за пополнение!\n\n"
         f"Зачислено: {amount:.2f}₽\n"
         f"Новый баланс: {new_balance:.2f}₽\n\n"
         f"Личный кабинет: {config.CABINET_BASE_URL}\n\n"
-        f"— SihaVPN"
+        f"— {{brand_name}}"
     )
     return await notify_user(
         user_id, "payment_received", ref_key=payment_ref,
@@ -1826,11 +1830,11 @@ async def notify_refund(user_id: int, refund_amount: float, deduct_amount: float
     email_lines.append(f"Баланс ЛК: {new_balance:.2f}₽")
     if comment:
         email_lines += ["", comment]
-    email_lines += ["", f"Личный кабинет: {config.CABINET_BASE_URL}", "", "— SihaVPN"]
+    email_lines += ["", f"Личный кабинет: {config.CABINET_BASE_URL}", "", "— {{brand_name}}"]
     return await notify_user(
         user_id, "refund", ref_key=ref_key or f"refund-{user_id}",
         tg_text=tg_text,
-        email_subject="SihaVPN: возврат средств",
+        email_subject="{brand_name}: возврат средств",
         email_body="\n".join(email_lines),
         category="transactional",
     )
@@ -1851,12 +1855,12 @@ async def notify_dispute_frozen(user_id: int, payment_ref: str) -> dict:
         "По одному из ваших платежей открыт спор. На время рассмотрения доступ к "
         "VPN и действия в кабинете приостановлены; при завершении спора в нашу "
         f"пользу доступ восстановится автоматически.\n\n"
-        f"Личный кабинет: {config.CABINET_BASE_URL}\n\n— SihaVPN"
+        f"Личный кабинет: {config.CABINET_BASE_URL}\n\n— {{brand_name}}"
     )
     return await notify_user(
         user_id, "dispute_frozen", ref_key=f"dispute-frozen-{payment_ref}",
         tg_text=tg_text,
-        email_subject="SihaVPN: доступ временно заморожен (спор по платежу)",
+        email_subject="{brand_name}: доступ временно заморожен (спор по платежу)",
         email_body=email_body,
         category="transactional",
     )
@@ -1871,12 +1875,12 @@ async def notify_dispute_unfrozen(user_id: int, payment_ref: str) -> dict:
     )
     email_body = (
         "Спор по платежу завершён в нашу пользу — заморозка снята, доступ "
-        f"восстановлен.\n\nЛичный кабинет: {config.CABINET_BASE_URL}\n\n— SihaVPN"
+        f"восстановлен.\n\nЛичный кабинет: {config.CABINET_BASE_URL}\n\n— {{brand_name}}"
     )
     return await notify_user(
         user_id, "dispute_unfrozen", ref_key=f"dispute-unfrozen-{payment_ref}",
         tg_text=tg_text,
-        email_subject="SihaVPN: доступ восстановлен",
+        email_subject="{brand_name}: доступ восстановлен",
         email_body=email_body,
         category="transactional",
     )

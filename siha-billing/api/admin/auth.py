@@ -4,6 +4,7 @@ import ipaddress
 import re
 
 from fastapi import APIRouter, Request
+from stores import project_settings as project
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from core import config, owner, services, ratelimit, security_utils, mail, git_account
@@ -83,7 +84,7 @@ async def access(request, call_next):
         if not agent:
             return reauth(request, 403, "Для входа нужен User-Agent.")
         if bridge and request.method == "GET":
-            return HTMLResponse(LOGIN_HTML, headers={"Cache-Control": "no-store"})
+            return HTMLResponse(project.admin_html(LOGIN_HTML), headers={"Cache-Control": "no-store"})
         if not ip or not owner.permitted(c, ip):
             return reauth(request, 403, "IP не разрешён или ссылка истекла. Проверьте доступ и войдите заново.")
         if bridge:
@@ -108,7 +109,7 @@ async def access(request, call_next):
 @router.get("")
 @router.get("/")
 async def home(request: Request):
-    return HTMLResponse(DASHBOARD_HTML)
+    return HTMLResponse(project.admin_html(DASHBOARD_HTML))
 
 
 @router.get("/login")
@@ -117,7 +118,7 @@ async def home(request: Request):
 async def login_page(request: Request):
     if _is_authed(request):
         return RedirectResponse("/admin", 302)
-    return HTMLResponse(LOGIN_HTML)
+    return HTMLResponse(project.admin_html(LOGIN_HTML))
 
 
 async def limited(ip, name="admin_login"):
@@ -214,6 +215,7 @@ async def overview(request: Request):
     with owner.db() as c:
         return success(cf_warning=proxies.routes.CF_WARNING,proxies=nodes,extra_routes=proxies.settings(c),ip=request.state.owner_ip, networks=owner.networks(c),
                        email=owner.current(c)["email"], catalog={**services.CATALOG, "custom": services.CUSTOM},
+                       linked_names={k:project.values()[k] for k in ("bot_username","support_bot_username")},
                        services=services.public(c))
 
 

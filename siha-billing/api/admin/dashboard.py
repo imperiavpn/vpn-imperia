@@ -582,8 +582,16 @@ async def api_config_files(request: Request):
 async def api_config_file_read(request: Request, name: str):
     if not _is_authed(request):
         return _need_login_json()
+    from stores import project_settings as project
+    if name in project.FILES:
+        return {"status":"error","form":project.FILES[name],"msg":"Откройте связанную форму."}
     try:
-        return {"status": "ok", "content": config_files.read_file(name)}
+        import asyncio, json
+        raw = await asyncio.to_thread(config_files.read_file,name)
+        if name=="business_settings.json" and raw:
+            raw=json.dumps({k:v for k,v in json.loads(raw).items() if k not in project.RESERVED},
+                           ensure_ascii=False,indent=2)
+        return {"status":"ok","content":raw}
     except Exception as e:
         return {"status": "error", "msg": str(e)}
 

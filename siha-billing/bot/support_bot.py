@@ -1,4 +1,4 @@
-"""Бот поддержки SihaVPN (sihasupport) — клиент ↔ форум-топики ↔ операторы.
+"""Бот поддержки проекта (sihasupport) — клиент ↔ форум-топики ↔ операторы.
 
 Отдельный Telegram-бот (НЕ основной `sihabot`, НЕ сторонний LivegramBot). Админ в
 форум-супергруппе владельца (`SUPPORT_FORUM_CHAT_ID`, Topics ON, право Manage Topics).
@@ -27,6 +27,7 @@ import asyncio
 import base64
 import json
 import logging
+from stores import project_settings
 from datetime import UTC, datetime, timedelta
 
 from aiogram import Bot, Dispatcher, F
@@ -282,7 +283,7 @@ async def _open_thread(bot: Bot, conn, message) -> dict | None:
 async def on_start(message):
     await _safe_call(
         message.answer,
-        "👋 Это поддержка SihaVPN. Опишите ваш вопрос одним сообщением — "
+        f"👋 Это поддержка {project_settings.brand()}. Опишите ваш вопрос одним сообщением — "
         "ответ придёт сюда же.",
     )
     # Клиент открыл/разблокировал бот поддержки → он видит чат (сброс анти-спама
@@ -746,7 +747,7 @@ async def _operator_register(message) -> None:
 
 
 # ─────────── Нудж клиенту: «вам ответили» / «обращение закрыто» ───────────
-_SUP_REPLY_TG = ("📩 <b>Вам ответили в поддержке SihaVPN</b>\n\n"
+_SUP_REPLY_TG = ("📩 <b>Вам ответили в поддержке {brand_name}</b>\n\n"
                  "Откройте чат поддержки, чтобы прочитать ответ 👇")
 _SUP_CLOSED_TG = ("✅ <b>Ваше обращение в поддержку закрыто</b>\n\n"
                   "Если вопрос остался — просто напишите снова.")
@@ -819,7 +820,7 @@ async def _notify_client_new_reply(bot: Bot, conn, thread: dict, *,
                            client_read_at=read_at, last_other_at=last_other):
             res = await notif.notify_user(
                 int(uid), "support_reply", ref_key=f"supreply:{thread['id']}",
-                tg_text=_SUP_REPLY_TG, tg_reply_markup=_support_open_kb(), force=True)
+                tg_text=project_settings.expand(_SUP_REPLY_TG), tg_reply_markup=_support_open_kb(), force=True)
             if res.get("status") == "ok":
                 await ss.mark_tg_nudge(conn, thread["id"])
     except Exception as e:                           # noqa: BLE001
@@ -1109,7 +1110,7 @@ async def main():
     if not config.SUPPORT_FORUM_CHAT_ID:
         log.error("SUPPORT_FORUM_CHAT_ID=0 — форум поддержки не настроен, не запускаюсь.")
         return
-    await db.get_pool()
+    project_task = await project_settings.start(await db.get_pool())
     # Прокси-нода из пула + сторож переключения (см. bot/tg_session.py).
     from bot import tg_session
     bot = await tg_session.make_bot(token, kind="support")
@@ -1118,7 +1119,7 @@ async def main():
     # вебхуке). drop_pending_updates=False — НЕ терять сообщения клиентов, присланные
     # во время рестарта/переключения. No-op, если вебхука нет.
     await _safe_call(bot.delete_webhook, drop_pending_updates=False)
-    log.info("Бот поддержки SihaVPN запущен (форум=%s)", config.SUPPORT_FORUM_CHAT_ID)
+    log.info("Бот поддержки проекта запущен (форум=%s)", config.SUPPORT_FORUM_CHAT_ID)
 
     # Веб-livechat (Ф2): фоновая подписка на support.to_forum — постинг сообщений
     # из веб-виджета в топики форума. Запускается ПАРАЛЛЕЛЬНО polling'у; гейт
@@ -1150,6 +1151,8 @@ async def main():
                     await _t
                 except asyncio.CancelledError:
                     pass
+        project_task.cancel()
+        await asyncio.gather(project_task,return_exceptions=True)
         await db.close_pool()
 
 

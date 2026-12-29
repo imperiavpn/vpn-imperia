@@ -41,16 +41,16 @@ DEFAULTS: dict[str, dict[str, str]] = {
     "landing.hero.title": {
         "title": "Заголовок лендинга",
         "placeholders": "",
-        "ru": "SihaVPN — личный кабинет",
-        "en": "SihaVPN — personal cabinet",
+        "ru": "{brand_name} — личный кабинет",
+        "en": "{brand_name} — personal cabinet",
     },
     "landing.hero.tagline": {
         "title": "Подзаголовок лендинга (описание)",
         "placeholders": "",
-        "ru": ("SihaVPN — личный кабинет управления VPN-подпиской. "
+        "ru": ("{brand_name} — личный кабинет управления VPN-подпиской. "
                "Здесь можно добавить подписки, пополнить баланс и получить "
                "ссылку для подключения."),
-        "en": ("SihaVPN — personal cabinet for managing your VPN subscription. "
+        "en": ("{brand_name} — personal cabinet for managing your VPN subscription. "
                "Add devices, top up balance, and get connection links."),
     },
     "landing.button.tg_login": {
@@ -106,8 +106,8 @@ DEFAULTS: dict[str, dict[str, str]] = {
     "footer.copyright": {
         "title": "Подпись в футере",
         "placeholders": "",
-        "ru": "© SihaVPN",
-        "en": "© SihaVPN",
+        "ru": "© {brand_name}",
+        "en": "© {brand_name}",
     },
     "nav.privacy": {
         "title": "Ссылка «Политика»",
@@ -221,6 +221,8 @@ async def t(key: str, lang: str = DEFAULT_LANG, **params) -> str:
         value = _CACHE.get((key, DEFAULT_LANG))
     if value is None:
         value = _default_value(key, lang)
+    from stores import project_settings
+    value=project_settings.expand(value)
     if not params:
         return value
     try:
@@ -327,6 +329,8 @@ async def update_content(conn, key: str, lang: str, value: str,
         raise ValueError(f"unknown content key: {key!r}")
     if lang not in SUPPORTED_LANGS:
         raise ValueError(f"unsupported lang: {lang!r}")
+    from stores.project_settings import text_field
+    text_field(value, 65536)
     d = DEFAULTS[key]
     await conn.execute(
         """INSERT INTO site_content (key, lang, value, title, placeholders,

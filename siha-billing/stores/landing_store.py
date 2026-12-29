@@ -36,7 +36,7 @@ def _example_defaults() -> dict:
             return data
     except Exception as e:
         log.warning("landing defaults read failed: %s", e)
-    return {"hero": {"visible": True, "title_line1": "SihaVPN",
+    return {"hero": {"visible": True, "title_line1": "{brand_name}",
                      "title_line2": "", "subtitle": "", "marquee": [],
                      "cta_primary": "Подключиться", "cta_secondary": ""}}
 
@@ -54,6 +54,9 @@ def _deep_merge(base: dict, over: dict) -> dict:
 
 
 def load() -> dict:
+    from stores import project_settings as project
+    if project.revision():
+        return project.render(project.current("landing"))
     """Полный конфиг лендинга: значения из landing.json поверх дефолтов.
     Никогда не бросает — при ошибке отдаёт дефолты (лендинг всегда рендерится)."""
     defaults = _example_defaults()
