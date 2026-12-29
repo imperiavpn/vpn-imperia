@@ -11,7 +11,7 @@ const TAB_TITLES = {
   payments:'Платежи', events:'События', promo:'Промокоды',
   servers:'Серверы', pools:'Пулы серверов', domains:'Домены', cdnfronts:'CDN-фронты', edgedomains:'Домены доступа', nodetokens:'Токены нод', conntemplates:'Шаблоны подключений', inbounds:'Inbounds',
   xrayretry:'Xray Retry', files:'Файлы', bot:'Бот',
-  'sub-settings':'Подписка', landing:'Лендинг', content:'Контент сайта', system:'Система',
+  'sub-settings':'Настройки подписок', landing:'Лендинг', content:'Контент сайта', system:'Система',
   errors:'Журнал', audit:'Аудит', antifraud:'Антифрод',
   telemetry:'Исследование логов', debugkeys:'Debug-ключи',
 };
@@ -50,7 +50,7 @@ function switchTab(t){
   if(t==='inbounds') loadInbounds();
   if(t==='files') loadFilesList();
   if(t==='bot') switchBot(botSub);
-  if(t==='sub-settings') loadSubSettings();
+  if(t==='sub-settings'){SubscriptionPolicy.open();loadSubSettings()}else document.getElementById('slot-settings').open=false;
   if(t==='system'){ loadOwner(); loadSystem(); loadProdVersion(); loadRollback(); }
   if(t==='errors') loadErrors();
   if(t==='telemetry') tmSetMode(tmMode);
@@ -670,7 +670,7 @@ async function loadSubSettings(){
            class="flex-1 bg-black/60 border border-gray-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500"/>`;
     const layoutClass=isArea?'flex flex-col gap-2':'flex gap-2';
     return `<div class="bg-gray-800 rounded-2xl p-4 border border-gray-700">
-      <label class="font-semibold block mb-1">${esc(it.title)}</label>
+      <label class="font-semibold mb-1" for="ss-${esc(it.key)}">${esc(it.title)}</label>
       <div class="text-xs text-gray-500 mb-2"><code>${esc(it.key)}</code> · ${defLabel}</div>
       <div class="${layoutClass}">
         ${field}
@@ -681,6 +681,10 @@ async function loadSubSettings(){
       </div>
     </div>`;
   }).join('');
+  for (const [i,it] of items.entries()){
+    const field=box.children[i];
+    if(field)AdminHelp.mount(field,(it.description||it.title)+' · При пустом значении используется исходная настройка.');
+  }
 }
 
 async function saveSubSetting(key){

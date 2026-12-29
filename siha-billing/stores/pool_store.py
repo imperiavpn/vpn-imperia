@@ -160,8 +160,48 @@ async def get_lifeline_pool(conn) -> dict | None:
         """SELECT pc.id, pc.server_id, pc.conn_type, pc.conn_type2, pc.sort_order
              FROM pool_connections pc
              JOIN servers s ON s.id = pc.server_id
-            WHERE pc.pool_id = $1 AND s.is_active
+             JOIN lifeline_endpoints e ON e.server_id=s.id AND e.ready
+             JOIN billing_settings b ON b.id=1 AND b.lifeline_domains=e.applied_domains
+            WHERE pc.pool_id = $1 AND s.is_active AND e.checked_at>now()-interval '10 minutes'
             ORDER BY pc.sort_order, pc.id""",
         int(row["id"]),
     )
     return {"pool": dict(row), "connections": [dict(c) for c in conns]}
+
+
+async def lifeline_record(c, sid, expected, verified=None, error=None):
+    """Only maintain the dedicated pool. Never remove an endpoint on a transport error."""
+    import json
+    async with c.transaction():
+        await c.execute("SELECT pg_advisory_xact_lock(520052)")
+        current=await c.fetchval("SELECT lifeline_domains FROM billing_settings WHERE id=1 FOR SHARE")
+        if expected!=current:
+            return False
+        active=await c.fetchval("SELECT is_active FROM servers WHERE id=$1 FOR SHARE",sid)
+        if active is None:
+            return False
+        if not active:
+            error,verified="inactive",None
+        pool=await c.fetchval("SELECT id FROM server_pools WHERE pool_kind='lifeline' ORDER BY id LIMIT 1")
+        if verified:
+            if pool is None:
+                pool=await c.fetchval("""INSERT INTO server_pools(name,pool_kind)
+                  VALUES('Lifeline','lifeline') RETURNING id""")
+            await c.execute("""INSERT INTO pool_connections(pool_id,server_id,conn_type)
+                SELECT $1,$2,'vless-ws' WHERE NOT EXISTS(SELECT FROM pool_connections
+                    WHERE pool_id=$1 AND server_id=$2)""",pool,sid)
+            await c.execute("""UPDATE lifeline_endpoints SET inbound_id=$2,tag=$3,
+                outbound=$4::jsonb,applied_domains=$5,checked_at=now(),ready=true,error=NULL,
+                next_check=now()+interval '5 minutes' WHERE server_id=$1""",
+                sid,verified[0],verified[1],json.dumps(verified[2]),expected)
+        else:
+            await c.execute("""UPDATE lifeline_endpoints SET ready=false,error=$2,checked_at=now(),
+                next_check=now()+CASE WHEN $2='missing' THEN interval '5 minutes'
+                                      ELSE interval '1 minute' END WHERE server_id=$1""",sid,error)
+            if error in ('inactive','missing','ambiguous','unsafe_inbound','unexpected_path',
+                         'bad_outbound','shared_tag','rules_mismatch','route_mismatch'):
+                if pool:
+                    await c.execute("DELETE FROM pool_connections WHERE pool_id=$1 AND server_id=$2",pool,sid)
+                await c.execute("""UPDATE lifeline_clients SET retiring=true,ready=false,
+                    due_at=now(),ticket=ticket+1 WHERE server_id=$1 AND NOT retiring""",sid)
+    return bool(verified)

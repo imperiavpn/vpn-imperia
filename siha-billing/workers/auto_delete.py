@@ -159,6 +159,9 @@ async def _delete_user_devices(sem, uid: int, n_devices: int) -> dict:
         pool = await db.get_pool()
         try:
             async with pool.acquire() as conn:
+                from stores.subscription_policy import protected
+                if await protected(conn,uid):
+                    return {"status":"skipped","_uid":uid}
                 user_short = await conn.fetchval(
                     "SELECT user_short FROM users WHERE user_id = $1", uid,
                 )
@@ -320,6 +323,9 @@ async def _soft_delete_user(sem, uid: int) -> dict:
         pool = await db.get_pool()
         try:
             async with pool.acquire() as conn:
+                from stores.subscription_policy import protected
+                if await protected(conn,uid):
+                    return {"status":"skipped","_uid":uid}
                 user_short = await conn.fetchval(
                     "SELECT user_short FROM users WHERE user_id = $1", uid,
                 )

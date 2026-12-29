@@ -61,7 +61,7 @@
       <div class="navsection">Система</div>
       <button id="tab-files"        onclick="switchTab('files')"        class="navbtn"><i class="fa-solid fa-file-code"></i> <span>Файлы</span></button>
       <button id="tab-bot"          onclick="switchTab('bot')"          class="navbtn"><i class="fa-solid fa-robot"></i> <span>Бот</span></button>
-      <button id="tab-sub-settings" onclick="switchTab('sub-settings')" class="navbtn"><i class="fa-solid fa-mobile-screen"></i> <span>Подписка</span></button>
+      <button id="tab-sub-settings" onclick="switchTab('sub-settings')" class="navbtn"><i class="fa-solid fa-mobile-screen"></i> <span>Настройки подписок</span></button>
       <button id="tab-landing"      onclick="switchTab('landing')"      class="navbtn"><i class="fa-solid fa-house-laptop"></i> <span>Лендинг</span></button>
       <button id="tab-content"      onclick="switchTab('content')"      class="navbtn"><i class="fa-solid fa-language"></i> <span>Контент сайта</span></button>
       <button id="tab-notifications" onclick="switchTab('notifications')" class="navbtn"><i class="fa-regular fa-bell"></i> <span>Уведомления</span></button>
@@ -330,20 +330,7 @@
           <div id="tf-access-notice" role="status" aria-live="polite"></div>
           <div id="tf-access-list"></div>
         </details>
-        <details id="slot-settings">
-          <summary>Устройства и ключи подписок</summary>
-          <p class="tf-explainer">У каждого устройства свой ключ. Смена ключа сохраняет срок и ссылку подписки. Трафик учитывается без списаний и блокировок.</p>
-          <div id="slot-health" role="status"></div>
-          <form id="slot-form">
-            <div class="tf-pair" id="slot-fields"></div>
-            <div class="tf-actions">
-              <button type="button" id="slot-refresh">Обновить шаблоны с нод</button>
-              <button type="submit" class="tf-primary" disabled>Сохранить</button>
-            </div>
-          </form>
-          <p id="slot-message" role="status"></p>
-          <div id="slot-nodes"></div>
-        </details>
+        <button type="button" class="tf-primary" onclick="switchTab('sub-settings');document.getElementById('slot-settings').open=true">Настройки устройств и ключей →</button>
         <details id="tf-settings">
           <summary>Настройки биллинга</summary>
           <form id="tf-billing">
@@ -985,9 +972,79 @@
 
   <!-- ВКЛАДКА: ПОДПИСКА (/sub headers) -->
   <div id="view-sub-settings" class="hidden">
-    <h2 class="text-lg font-bold mb-1">Настройки подписки</h2>
-    <p class="text-xs text-gray-500 mb-5">Эти значения отдаются в HTTP-заголовках <code>/sub</code> и показываются в VPN-клиентах (HAPP, V2Box, Hiddify, V2RayTun). Изменения подхватываются мгновенно — без рестарта sihaweb. Пустое поле = брать дефолт (из .env или хардкода).</p>
-    <div id="sub-settings-list" class="space-y-4 max-w-3xl"><div class="text-gray-500 text-center py-8">Загрузка...</div></div>
+    <section class="sp-page" aria-labelledby="sp-title">
+      <h2 id="sp-title">Настройки подписок</h2>
+      <p class="sp-note">Параметры выдачи профиля и доступа после окончания подписки</p>
+      <div id="sp-beta" class="sp-warning" role="alert" hidden>Шифрованные ссылки включены · бета-тест. Возможны сбои при импорте и получении QR.</div>
+      <p id="sp-message" role="status" aria-live="polite"></p>
+      <form id="sp-form" hidden>
+        <section>
+          <h3>Доступ после окончания подписки · Lifeline</h3>
+          <div class="sp-grid" id="sp-life"></div>
+          <div id="sp-domains"></div>
+          <p id="sp-domain-warning" class="sp-warning" role="status" hidden>
+            <strong>Без префикса Xray ищет подстроку.</strong>
+            Например, <code>lava.top</code> разрешит и чужие домены <code>prolava.top</code> и <code>lava.top.example.com</code>.
+            Для безопасности Lifeline используйте <code>domain:lava.top</code> для домена и его поддоменов или <code>full:lava.top</code> для точного совпадения.
+          </p>
+          <p id="sp-domain-error" class="sp-alert" role="alert"></p>
+          <div id="sp-suggestions" class="sp-actions"></div>
+          <p class="sp-note">Разделяйте записи запятыми или переносами строк. <code>lava.top</code> — подстрока в любом домене. <code>domain:lava.top</code> — домен и его поддомены. <code>full:lava.top</code> — точное совпадение. <code>geosite:telegram</code> — категория GeoSite. Правила IP действуют отдельно.</p>
+          <div id="sp-nodes" aria-live="polite"></div>
+          <p id="sp-apply-reason" role="status" class="sp-note"></p>
+          <button type="button" aria-describedby="sp-apply-reason" id="sp-apply">Проверить и применить список на нодах</button>
+        </section>
+        <details open>
+          <summary>Ссылки и защита от злоупотреблений</summary>
+          <div id="sp-links"></div>
+        </details>
+        <details>
+          <summary>Файлы Geo</summary>
+          <div id="sp-geo"></div>
+          <p class="sp-note">Указывайте HTTPS-ссылку на файл или каталог релиза с {file} вместо имени. Первый по приоритету исправный источник используется на мастере.</p>
+          <div id="sp-sources"></div>
+          <button type="button" id="sp-add">+ Добавить источник</button>
+          <div id="sp-geo-health"></div>
+          <button type="button" id="sp-check">Проверить Geo и входы Lifeline</button>
+        </details>
+        <details>
+          <summary>Маршрутизация клиента</summary>
+          <p class="sp-note">Приоритет по порядку строк. Правила действуют в полном профиле до правил пула.</p>
+          <div id="sp-rules"></div>
+          <button type="button" id="sp-rule">+ Добавить правило</button>
+        </details>
+        <div class="sp-actions">
+          <button class="sp-primary" type="submit">Сохранить настройки</button>
+          <button id="sp-reload" type="button">Загрузить сохранённые</button>
+        </div>
+      </form>
+        <details id="slot-settings">
+          <summary>Устройства и ключи подписок</summary>
+          <p class="tf-explainer">У каждого устройства свой ключ. Смена ключа сохраняет срок и ссылку подписки. Трафик учитывается без списаний и блокировок.</p>
+          <div id="slot-health" role="status"></div>
+          <form id="slot-form">
+            <div class="tf-pair" id="slot-fields"></div>
+            <div class="tf-actions">
+              <button type="button" id="slot-refresh">Обновить шаблоны с нод</button>
+              <button type="submit" class="tf-primary" disabled>Сохранить</button>
+            </div>
+          </form>
+          <p id="slot-message" role="status"></p>
+          <div id="slot-nodes"></div>
+        </details>
+      <details>
+        <summary>Заголовки и параметры приложений</summary>
+        <div id="sub-settings-list" class="space-y-4 max-w-3xl"></div>
+      </details>
+      <dialog id="sp-confirm" aria-labelledby="sp-question" aria-describedby="sp-explain">
+        <h3 id="sp-question"></h3>
+        <p id="sp-explain"></p>
+        <form method="dialog" class="sp-actions">
+          <button value="cancel" autofocus>Отмена</button>
+          <button value="yes" class="sp-primary">Подтвердить</button>
+        </form>
+      </dialog>
+    </section>
   </div>
 
   <!-- ВКЛАДКА: СИСТЕМА -->
@@ -1864,12 +1921,14 @@
 <script src="/admin/static/time.js?v=1" defer></script>
 <script src="/admin/static/admin_help.js?v=1" defer></script>
 <script src="/admin/static/tariffs.js?v=terms41h" defer></script>
+<link rel="stylesheet" href="/admin/static/subscription_policy.css?v=52b">
 <link rel="stylesheet" href="/admin/static/owner.css?v=6">
 <script src="/admin/static/owner.js?v=8" defer></script>
-<link rel="stylesheet" href="/admin/static/node_presets.css?v=5">
-<script src="/admin/static/node_presets.js?v=9" defer></script>
+<link rel="stylesheet" href="/admin/static/node_presets.css?v=6">
+<script src="/admin/static/node_presets.js?v=10" defer></script>
 <link rel="stylesheet" href="/admin/static/raffles.css?v=billing42">
 <script src="/admin/static/raffles.js?v=billing42" defer></script>
 <script src="/admin/static/slots.js?v=51" defer></script>
-<script src="/admin/static/admin_dashboard.js?v=slots51" defer></script>
+<script src="/admin/static/subscription_policy.js?v=52c" defer></script>
+<script src="/admin/static/admin_dashboard.js?v=policy52" defer></script>
 </body></html>

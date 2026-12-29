@@ -148,7 +148,7 @@ UFW_WINDOW = 32
 _IDLE_SECONDS = 50
 _EDGE = {"edge-route", "set-edge-site"}
 _SHARED = _EDGE | {
-    "ping", "status", "audit-ssh", "harden-ssh", "net-stabilize", "update-agent",
+    "make-lifeline", "ping", "status", "audit-ssh", "harden-ssh", "net-stabilize", "update-agent",
     "install-egress-key", "egress-setup-bek", "net-stabilize-bek", "update-agent-bek",
 }
 _sessions = {}

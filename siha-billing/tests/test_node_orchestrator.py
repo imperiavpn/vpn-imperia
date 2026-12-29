@@ -795,3 +795,32 @@ def test_net_stabilize_spec():
     # accept_ra по умолчанию НЕ трогаем (IPv6 жив); меняется только явным флагом
     assert no.net_stabilize_spec(dry_run=False, accept_ra_off=True)["accept_ra_off"] is True
     assert no.net_stabilize_spec(swap_enable=False)["swap_enable"] is False
+
+
+def test_lifeline_matchers_round_trip_without_implicit_prefixes():
+    from stores.subscription_policy import domains
+    raw=" GeoSite:TELEGRAM, FULL:PlateGa.io , LAVA.TOP \r\ndomain:lava.TOP,\nfull:shop.example.org, geosite:category-x_2@cn"
+    expected=["geosite:telegram","full:platega.io","lava.top","domain:lava.top",
+              "full:shop.example.org","geosite:category-x_2@cn"]
+    assert domains("lava.top, lava.top")==["lava.top","lava.top"]
+    assert domains(raw)==domains([raw])==domains(expected)==expected
+    assert domains(" \n,,")==[]
+    plan=no.make_lifeline_plan({},allow_domains=raw,allow_ips=["geoip:telegram"],
+                               port=10007,path="/test",socket="/run/xray/test.sock")
+    rules=json.loads(base64.b64decode(plan[0].args[0]))["routing"]
+    assert rules[0]["domain"]==expected and rules[0]["outboundTag"]=="direct"
+    assert rules[1]["ip"]==["geoip:telegram"] and rules[1]["outboundTag"]=="direct"
+    assert rules[2]["outboundTag"]=="block"
+    assert all(r["inboundTag"]==["in-10007-ws"] for r in rules)
+
+
+@pytest.mark.parametrize("bad",["geosite:","geosite:@telegram","geosite:-telegram","geosite:a;b",
+    "geosite:x$(whoami)","geosite:foo bar","geosite:hello.world","geosite:xx/zz","domain:",
+    "domain:*.example.org","full:domain:a.org","full:example.org:443","https://example.org",
+    "regexp:.*","two.example three.example","127.0.0.1","bad\x00value","domain: example.org"])
+def test_lifeline_invalid_matcher_position(bad):
+    from stores.subscription_policy import DomainListError,domains
+    with pytest.raises(DomainListError) as err:
+        domains(["ok.example", "first.example, "+bad])
+    assert (err.value.line,err.value.position)==(2,2)
+    assert "Строка 2" in str(err.value)

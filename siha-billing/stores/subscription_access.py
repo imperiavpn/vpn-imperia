@@ -18,12 +18,10 @@ async def _prepare(conn, sid):
             SELECT s.slot_mode,s.revision,s.id,s.device_id,s.plan_id,s.sync_attempts,s.sync_state,
                    d.panel_email,d.client_uuid,d.assigned_server_ids,d.synced_server_ids,
                    u.user_short,d.device_short,p.terms,p.ends_at,
-                   (statement_timestamp()>=p.starts_at AND statement_timestamp()<p.ends_at AND NOT coalesce(d.is_paused,false)
-                     AND NOT d.term_blocked AND NOT coalesce(u.is_deleted,false)
-                     AND NOT u.is_frozen AND NOT u.subscription_stopped
-                     AND NOT u.is_chargeback_banned) enabled
+                   (r.access='FULL') enabled
               FROM subscriptions s JOIN subscription_periods p ON p.id=s.active_period_id
               JOIN devices d ON d.id=s.device_id JOIN users u ON u.user_id=d.user_id
+              JOIN subscription_rights r ON r.id=s.id
              WHERE s.id=$1 AND s.sync_at<=now() FOR UPDATE OF s,d SKIP LOCKED
         """,sid)
         if not row:

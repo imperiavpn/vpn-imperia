@@ -8,8 +8,10 @@
 #install-presets label{display:block;margin-bottom:12px;min-width:0}
 #install-presets input:not([type=checkbox]),#install-presets textarea{display:block;width:100%;margin-top:5px;border:1px solid #405068;background:#0a1322;color:#edf5ff;border-radius:7px;padding:8px;font-size:14px}
 #install-presets textarea{font:13px/1.6 monospace;resize:vertical}
-#install-presets button{border-radius:8px;padding:8px 13px;background:#273a53;cursor:pointer}
-#install-presets button:hover{background:#335078}
+#np-subscription [data-admin-help]{margin-bottom:12px;min-width:0}
+#install-presets #np-subscription [data-admin-help]>label{display:inline;margin:0}
+#install-presets button:where(:not(.admin-help-button)){border-radius:8px;padding:8px 13px;background:#273a53;cursor:pointer}
+#install-presets button:where(:not(.admin-help-button)):hover{background:#335078}
 #install-presets .np-save{background:#2469ce;font-weight:bold}
 #install-presets [role=status]{color:#a5daff}
 #install-presets details{padding-top:10px;border-top:1px solid #35445a;cursor:pointer}

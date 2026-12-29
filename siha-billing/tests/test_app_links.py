@@ -15,6 +15,18 @@ import pytest
 
 from core import app_links, config
 
+@pytest.fixture(autouse=True)
+def links_on(monkeypatch):
+    from core import service_routes
+    async def on(): return True
+    async def route(kind,*args,**kwargs):
+        assert kind=="happ"
+        return None
+    monkeypatch.setattr(app_links,"_beta",on)
+    monkeypatch.setattr(service_routes,"select",route)
+    monkeypatch.setattr(config,"HAPP_CRYPTO_API_URL","https://crypto.example.invalid/request")
+
+
 URL = "https://sihavpn.site/sub/17f06500-f5e8-4143-8a70-2a4a62fc83e6"
 
 
@@ -136,7 +148,9 @@ def _fake_client(response_text=None, raise_exc=None):
         async def __aexit__(self, *a):
             return False
 
-        async def post(self, url, json=None):
+        async def request(self, method, url, json=None):
+            assert method=="POST" and url==config.HAPP_CRYPTO_API_URL
+            assert json=={"url":URL}
             if raise_exc:
                 raise raise_exc
             return _FakeResp(response_text)
@@ -332,3 +346,23 @@ async def test_crypto_override_none_uses_flag(monkeypatch):
     link = await app_links.build_app_link("v2raytun", URL, "iOS", crypto=None)
     assert link.encrypted is False
     assert link.deeplink.startswith("v2raytun://import/")
+
+
+@pytest.mark.asyncio
+async def test_beta_off_including_preview_and_cached_links(monkeypatch):
+    from stores import sub_cache
+    from unittest.mock import AsyncMock
+    flag=AsyncMock(return_value=False)
+    read=AsyncMock(return_value={"method":"crypt5","encrypted":True,"qr_payload":"old","deeplink":"old"})
+    send=AsyncMock()
+    monkeypatch.setattr(app_links,"_beta",flag)
+    monkeypatch.setattr(app_links,"_happ_crypt5",send)
+    monkeypatch.setattr(sub_cache,"get_cached_applink",read)
+    for app in ("happ","incy","v2raytun"):
+        for link in (await app_links.build_app_link(app,URL,crypto=True),
+                     await app_links.build_app_link_cached("dev",app,URL)):
+            assert not link.encrypted and link.qr_payload!="old"
+            if app=="happ":
+                assert link.qr_payload==URL and link.deeplink is None
+    read.assert_not_called()
+    send.assert_not_called()

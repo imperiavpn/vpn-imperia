@@ -338,7 +338,8 @@ async def deliver_slots(pool,adapter,node,jobs):
        SELECT n.slot_id,n.ticket,z.subscription_id,z.panel_email,z.generation,z.sealed,b.slot_ip_limit,y.revision,
          least(p.ends_at,z.rotated_at+make_interval(hours=>b.slot_force_hours)) expiry,
          (z.revoked_at IS NOT NULL OR NOT coalesce(x.id=ANY(d.assigned_server_ids),false) OR coalesce(u.is_deleted,false) OR u.is_chargeback_banned) retired,
-         (z.revoked_at IS NULL AND x.is_active AND x.id=ANY(d.assigned_server_ids)
+         (EXISTS(SELECT FROM slot_rights rights WHERE rights.id=z.id AND rights.access='FULL')
+          AND z.revoked_at IS NULL AND x.is_active AND x.id=ANY(d.assigned_server_ids)
           AND s.sync_state IN ('ready','partial','pending') AND NOT coalesce(d.is_paused,false)
           AND NOT u.is_chargeback_banned AND NOT u.is_frozen AND NOT u.subscription_stopped
           AND NOT coalesce(u.is_deleted,false) AND p.starts_at<=now() AND p.ends_at>now()

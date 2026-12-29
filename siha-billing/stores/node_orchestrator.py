@@ -339,11 +339,8 @@ def _lifeline_inbound_spec(*, port: int, path: str, socket: str = "",
     listen — unix-сокет (`/run/xray/lifeline.sock,0666`), nginx проксирует <path> →
     сокет; пусто → 127.0.0.1 (легаси-фолбэк на TCP-порт). Выделенный (свой tag) — чтобы
     серверный block-routing по его inboundTag не задел обычных клиентов ноды.
-    `clients=[]`: общий LIFELINE_UUID вешает `make_lifeline` через 3x-ui API
-    (`add_bridge_client`, как make_exit) — так клиент попадает и в `settings.clients`,
-    и в реестр `client_traffics` (панель им управляет). remark несёт маркер lifeline —
-    по нему инбаунд исключается из ОБЫЧНЫХ device-подписок, отдаётся только через
-    lifeline-пул под LIFELINE_UUID. Клиент подключается к https://<домен>:443<path>."""
+    Вход создаётся без клиентов. Индивидуальные ключи появляются только
+    для активных прав Lifeline и отзываются отдельными заданиями."""
     p = int(port)
     listen = f"{socket},0666" if socket else "127.0.0.1"
     return {
@@ -378,10 +375,11 @@ def _lifeline_routing_rules(inbound_tag: str, *, allow_domains, allow_ips=None) 
     остальное → block. ВСЕ правила scoped по `inboundTag` — чтобы не задеть другие
     инбаунды ноды (иначе catch-all block уронил бы весь трафик). Порядок: whitelist
     РАНЬШЕ catch-all block (xray = первое совпадение). allow_domains — xray domain-
-    выражения (geosite:telegram, platega.io, sihavpn.site…); allow_ips — ip-
+    выражения (geosite:telegram, domain:example.org, full:auth.example.org). allow_ips — ip-
     выражения (geoip:telegram). Приходят из config.lifeline_allow_domains/ips."""
     t = str(inbound_tag)
-    doms = [d for d in (allow_domains or []) if d]
+    from stores.subscription_policy import domains
+    doms = domains(allow_domains or [])
     ips = [p for p in (allow_ips or []) if p]
     rules: list[dict] = []
     if doms:
@@ -419,12 +417,8 @@ def make_lifeline_plan(server: dict, *, allow_domains, allow_ips, port: int,
                        client_uuid: str = "", email: str = "lifeline") -> list[Step]:
     """Чистый план «сделать lifeline»: ОДИН глагол make-lifeline со спекой
     {inbound (VLESS+WS на unix-сокете, clients=[]), outbounds (direct+block),
-    routing (whitelist, scoped по inboundTag), path, socket, lifeline_uuid,
-    lifeline_email}. Общий LIFELINE_UUID вешает make_lifeline через 3x-ui API
-    (`add_bridge_client`, как make_exit) — так клиент попадает и в settings.clients, и
-    в реестр client_traffics. `lifeline_uuid`/`lifeline_email` в спеке — НЕ для записи
-    клиента (инбаунд остаётся clients=[]), а чтобы node-agent мог САМО-ПОЧИСТИТЬ наш
-    lifeline с ЧУЖИХ инбаундов перед API-add (иначе «email already in use»). Тестируемо."""
+    routing (whitelist, scoped по inboundTag), path, socket}. Параметры прежней
+    схемы агента сохранены для совместимости. Общий ключ не назначается."""
     inbound = _lifeline_inbound_spec(port=int(port), path=path, socket=socket, remark=remark)
     tag = inbound["tag"]
     spec = {
@@ -614,73 +608,67 @@ async def _make_exit_locked(server_id, *, dry_run: bool = False, actor: str = "a
             "cloned": template is not None, "steps": results}
 
 
-async def make_lifeline(server_id, *, dry_run: bool = False, actor: str = "admin") -> dict:
+async def make_lifeline(server_id, *, dry_run: bool = False, actor: str = "admin", intended=None) -> dict:
     """Обёртка: гард от параллельных ЖИВЫХ прогонов на одну ноду (dry_run — read-only,
     не гардим), затем `_make_lifeline_locked`; слот освобождается в finally."""
     if not dry_run and not _try_acquire_provision(server_id):
         return {"ok": False, "server_id": int(server_id),
                 "error": "провижн уже идёт на этой ноде — дождитесь завершения"}
     try:
-        return await _make_lifeline_locked(server_id, dry_run=dry_run, actor=actor)
+        return await _make_lifeline_locked(server_id, dry_run=dry_run, actor=actor, intended=intended)
     finally:
         if not dry_run:
             _release_provision(server_id)
 
 
-async def _make_lifeline_locked(server_id, *, dry_run: bool = False, actor: str = "admin") -> dict:
-    """Поднять на ноде ВЫДЕЛЕННЫЙ lifeline-инбаунд (VLESS+WS за nginx на :443) +
-    серверный whitelist-routing (Telegram+платёжки+сайт → direct, остальное → block,
-    scoped по inboundTag) + повесить общий LIFELINE_UUID через 3x-ui API. Whitelist —
-    из config.lifeline_allow_domains/ips (business_settings). Идемпотентно (повторный
-    прогон обновит routing/whitelist). dry_run → только план.
-
-    Возврат: {ok, server_id, steps:[…]} или {ok:False, error}."""
-    if not config.LIFELINE_UUID and not dry_run:
-        return {"ok": False, "error": "LIFELINE_UUID не задан (config/.env)"}
-    pool = await db.get_pool()
-    async with pool.acquire() as conn:
-        srv = await server_store.get_server(conn, server_id)
-    if not srv:
-        return {"ok": False, "error": f"сервер #{server_id} не найден"}
-
-    port = int(config.NODE_LIFELINE_PORT)
-    plan = make_lifeline_plan(
-        srv, allow_domains=config.lifeline_allow_domains(),
-        allow_ips=config.lifeline_allow_ips(), port=port,
-        socket=config.NODE_LIFELINE_SOCKET, path=config.NODE_LIFELINE_PATH,
-        client_uuid=config.LIFELINE_UUID, email=config.LIFELINE_EMAIL)
+async def _make_lifeline_locked(server_id, *, dry_run=False, actor="admin", intended=None):
+    """The existing agent owns the isolated inbound and its inboundTag rules.
+    A successful command is insufficient until the active router confirms both paths.
+    """
+    import httpx
+    from panel import xray_api
+    from panel.slot_adapter import XUI, PanelError
+    from stores import pool_store
+    pool=await db.get_pool()
+    async with pool.acquire() as c:
+        srv=await server_store.get_server(c,server_id)
+        domains=await c.fetchval("SELECT lifeline_domains FROM billing_settings WHERE id=1")
+    if not srv or not srv.get("is_active",True):
+        return {"ok":False,"error":"Нода недоступна"}
+    if intended is not None and intended!=domains:
+        return {"ok":False,"error":"Список доменов изменён. Обновите предпросмотр."}
+    plan=make_lifeline_plan(srv,allow_domains=domains,
+        allow_ips=config.lifeline_allow_ips(),port=config.NODE_LIFELINE_PORT,
+        socket=config.NODE_LIFELINE_SOCKET,path=config.NODE_LIFELINE_PATH)
     if dry_run:
-        return {"ok": True, "dry_run": True, "server_id": int(server_id),
-                "steps": [{"verb": s.verb, "args": s.args} for s in plan]}
-
-    results: list[dict] = []
-    for s in plan:
-        res = await node_ssh.run(srv, s.verb, *s.args)
-        msg = (res.data or {}).get("msg")
-        results.append({"verb": s.verb, "ok": res.ok, "msg": msg, "error": res.error})
-        log.info("make_lifeline srv=%s actor=%s step=%s ok=%s msg=%s err=%s",
-                 server_id, actor, s.verb, res.ok, msg, res.error)
-        if not res.ok:
-            return {"ok": False, "error": f"шаг «{s.verb}» не прошёл: {res.error or msg}",
-                    "server_id": int(server_id), "steps": results}
-
-    # lifeline-инбаунд создан (clients=[]) → повесить общий LIFELINE_UUID через 3x-ui API
-    # (как make_exit → add_bridge_client): клиент попадает и в settings.clients, и в реестр
-    # client_traffics (панель им управляет). add_bridge_client само-чинит рассинхрон:
-    # settings-only клиент от прошлых версий он снимет и добавит начисто. flow="" (WS,
-    # не Vision). Резолв по номинальному порту с ретраем (панель за nginx после рестарта).
-    from panel import xray_api  # локальный импорт — не тянуть panel в чистый тест-путь
-    lc_ok, lc_msg = await xray_api.add_bridge_client(
-        srv, port=port, uuid=config.LIFELINE_UUID, email=config.LIFELINE_EMAIL, flow="")
-    results.append({"verb": "add-lifeline-client", "ok": lc_ok, "msg": lc_msg,
-                    "error": None if lc_ok else lc_msg})
-    log.info("make_lifeline srv=%s actor=%s step=add-lifeline-client ok=%s msg=%s",
-             server_id, actor, lc_ok, lc_msg)
-    if not lc_ok:
-        return {"ok": False, "error": f"lifeline-клиент не добавлен через API: {lc_msg}",
-                "server_id": int(server_id), "steps": results}
-
-    return {"ok": True, "server_id": int(server_id), "steps": results}
+        return {"ok":True,"dry_run":True,"server_id":server_id,
+                "steps":[{"verb":s.verb,"args":s.args} for s in plan]}
+    error=None
+    verified=None
+    try:
+        async with asyncio.timeout(65),httpx.AsyncClient(trust_env=False,timeout=8) as client:
+            panel=XUI(srv,client)
+            exists=await xray_api.inspect_lifeline(panel,domains,preflight=True)
+            if intended is not None and not exists:
+                raise PanelError("missing")
+            result=await node_ssh.run(srv,plan[0].verb,*plan[0].args)
+            if not result.ok:
+                raise PanelError("agent_failed")
+            for n in range(5):
+                try:
+                    verified=await xray_api.inspect_lifeline(panel,domains)
+                    break
+                except (httpx.HTTPError,PanelError):
+                    if n==4:
+                        raise
+                    await asyncio.sleep(1+n)
+    except Exception as exc:
+        error=str(exc) if isinstance(exc,PanelError) else type(exc).__name__
+        log.error("Lifeline node=%s verification=%s",server_id,error)
+    async with pool.acquire() as c:
+        ok=await pool_store.lifeline_record(c,server_id,domains,verified,error)
+    return {"ok":ok,"server_id":server_id,"steps":[{"verb":"make-lifeline","ok":ok}],
+            "error":None if ok else error or "settings_changed"}
 
 
 def _agent_target_name(s: dict) -> str:

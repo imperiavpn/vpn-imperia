@@ -2218,67 +2218,8 @@ async def _serve_cached_entry(entry: dict, request: Request, device_id: str) -> 
 
 
 async def _lifeline_sub(device, request, *, notice_remarks=None):
-    """Пулы v2 / M4: lifeline для остановленных/на паузе JSON-подписок. Отдаёт
-    TG-only контейнер (Telegram→proxy, остальное→direct) через ОБЩИЙ
-    LIFELINE_UUID (не глушится bulkDisable) с наименее нагруженного сервера
-    lifeline-пула. Возвращает (kind, json_body) или None (флаг off / нет пула /
-    нет LIFELINE_UUID / не собралось → вызывающий отдаёт обычный stub).
-
-    ⚠ Реальная защита от абуза — СЕРВЕРНЫЙ routing lifeline-инбаунда на ноде
-    (только TG, остальное block); клиентский TG-only routing — лишь UX."""
-    if not config.SUB_LIFELINE_ENABLED or not config.LIFELINE_UUID:
-        return None
-    if (device["sub_format"] or "plain") != "json":
-        return None      # lifeline только для JSON (plain так не порулить)
-    from core import db as _lldb
-    from stores import pool_overrides, pool_store
-    from stores import server_store as _ss
-    # ВАЖНО: общий db.get_pool(), НЕ app.state.db — зовётся и из sihaweb (/sub), и из
-    # sihaadmin (превью подписки), где web-app.state.db не поднят (был AttributeError,
-    # маскировался в превью под «stub»).
-    pool = await _lldb.get_pool()
-    async with pool.acquire() as conn:
-        lp = await pool_store.get_lifeline_pool(conn)
-    if not lp or not lp["connections"]:
-        return None
-    load_map = await _ss.server_load_map_cached()
-    chosen = pool_overrides.resolve_pool_connection(lp["connections"], load_map)
-    if not chosen:
-        return None
-    # READ-ONLY ссылки lifeline-клиента ПРЯМО из lifeline-инбаунда (без провижна и без
-    # исключающего `_eligible_inbounds`-фильтра — иначе для самого lifeline-клиента пусто,
-    # боевой регресс). Гарантированно только lifeline-инбаунд → не утечёт обычный доступ.
-    srv, uris = await xray_api.get_lifeline_links(int(chosen["server_id"]))
-    if not uris:
-        return None
-    uri = pool_overrides.pick_uri_for_conn(uris, chosen.get("conn_type", ""))
-    if uri is None:
-        uri = uris[0] if uris else None
-    if not uri:
-        return None
-    kind = xray_json.client_kind_from_ua(request.headers.get("user-agent", ""))
-    ov = pool_overrides.resolve_pool_overrides(lp["pool"], _pool_global_defaults())
-    hr = xray_json.load_routing_config(ov.get("routing_ref"))
-    # Имя контейнера — фиксированное «Телеграм» (config, не имя ноды): юзер должен
-    # видеть, что это TG-канал, а не «NL Нидерланды», и не переименовывать вручную.
-    prof = xray_json.build_connection_profile(
-        (config.LIFELINE_CONTAINER_NAME or "").strip() or xray_json.server_shown_name(srv),
-        uri, kind, happ_routing=hr, overrides=ov, telegram_only=True,
-        user_agent=request.headers.get("user-agent", ""),
-    )
-    if not prof:
-        return None
-    # Фейковые «пополните баланс» контейнеры ПОД TG-каналом (blackhole, не работают)
-    # — чтобы paused/expired юзер точно заметил, что на паузе, а не думал что всё ок.
-    profiles = [prof]
-    for rm in (notice_remarks or []):
-        try:
-            np = xray_json.build_notice_profile(rm, kind)
-            if np:
-                profiles.append(np)
-        except Exception:
-            pass
-    return kind, json.dumps(profiles, ensure_ascii=False)
+    """Only signed slot subscriptions may request an individual rescue profile."""
+    return None
 
 
 def _lifeline_diag_reason(*, enabled: bool, has_uuid: bool, sub_format: str,
@@ -2309,41 +2250,7 @@ def _lifeline_diag_reason(*, enabled: bool, has_uuid: bool, sub_format: str,
 
 
 async def _lifeline_diag(device) -> str:
-    """Read-only диагностика для админ-превью: собирает факты по шагам `_lifeline_sub`
-    и зовёт чистую `_lifeline_diag_reason`. Ничего не провижит. '' → lifeline должен
-    строиться (значит проблема глубже — в самой ссылке/роутинге инбаунда)."""
-    enabled = bool(config.SUB_LIFELINE_ENABLED)
-    has_uuid = bool(config.LIFELINE_UUID)
-    sub_format = (device.get("sub_format") or "plain")
-    marker = getattr(config, "NODE_LIFELINE_INBOUND_MARKER", "lifeline") or "lifeline"
-    if not (enabled and has_uuid and sub_format == "json"):
-        return _lifeline_diag_reason(
-            enabled=enabled, has_uuid=has_uuid, sub_format=sub_format,
-            has_pool=False, has_conns=False, has_chosen=False,
-            uris_count=0, marker=marker)
-    from core import db as _lldb
-    from stores import pool_overrides, pool_store
-    from stores import server_store as _ss
-    pool = await _lldb.get_pool()   # общий пул: работает и в sihaadmin (превью)
-    async with pool.acquire() as conn:
-        lp = await pool_store.get_lifeline_pool(conn)
-    has_conns = bool(lp and lp["connections"])
-    chosen = None
-    if has_conns:
-        load_map = await _ss.server_load_map_cached()
-        chosen = pool_overrides.resolve_pool_connection(lp["connections"], load_map)
-    sid = int(chosen["server_id"]) if chosen else None
-    uris_count = 0
-    if chosen:
-        try:
-            _srv, uris = await xray_api.get_lifeline_links(sid)
-            uris_count = len(uris or [])
-        except Exception as e:
-            return f"get_lifeline_links(server_id={sid}) упал: {type(e).__name__}: {e}"
-    return _lifeline_diag_reason(
-        enabled=enabled, has_uuid=has_uuid, sub_format=sub_format,
-        has_pool=bool(lp), has_conns=has_conns, has_chosen=bool(chosen),
-        uris_count=uris_count, sid=sid, marker=marker)
+    return "Lifeline выдаётся индивидуально по действующей ссылке и известному HWID."
 
 
 @app.get("/sub/{device_id}")
@@ -3209,16 +3116,15 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
     # None и HAPP тоже терял routing). Схема ссылки клиентом игнорируется.
     happ_routing = None
     try:
-        with open(ROUTING_PATH, encoding="utf-8") as f:
-            routing_json = json.load(f)
-        # LastUpdated = mtime гео-баз на мастере: по нему клиент решает,
-        # перекачивать ли geoip/geosite. Метка меняется РОВНО когда базы
-        # реально обновились (скрипт не трогает файл с тем же хешем), поэтому
-        # лишних закачек 12-16 МБ не будет. Профиль владельца со своим
-        # LastUpdated не перетираем (см. routing_with_last_updated).
-        if getattr(config, "SUB_GEO_LASTUPDATED_ENABLED", True):
-            routing_json = xray_json.routing_with_last_updated(
-                routing_json, _geo_last_updated())
+        from stores import geo_files
+        routing_json=await asyncio.to_thread(xray_json.load_routing_config)
+        geo=await request.app.state.db.fetchrow("""SELECT b.geo_mode,(SELECT jsonb_object_agg(k,jsonb_build_array(
+       (SELECT url FROM geo_sources WHERE name=k AND enabled ORDER BY priority,id LIMIT 1),
+       a.sha256,extract(epoch from a.updated_at)))
+     FROM unnest(ARRAY['geosite.dat','geoip.dat']) k LEFT JOIN geo_artifacts a ON a.name=k) releases
+            FROM billing_settings b WHERE b.id=1""")
+        routing_json=geo_files.routing(routing_json,geo["geo_mode"],json.loads(geo["releases"]),
+                                       "https://"+config.MAIN_DOMAIN if config.MAIN_DOMAIN else "")
         routing_b64 = base64.b64encode(json.dumps(routing_json).encode("utf-8")).decode("utf-8")
         happ_routing = f"happ://routing/onadd/{routing_b64}"
     except FileNotFoundError:
@@ -3259,161 +3165,43 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
     )
 
 
-# ─── /geo/{name} — раздача geoip.dat/geosite.dat со своего домена ─────────────
-# Рвём «замкнутый круг»: клиент на чистой ОС не может скачать гео-файлы с
-# github (блок), а без них ломается routing внутри VPN. Отдаём их со СВОЕГО
-# домена (клиент его достаёт и так — за подпиской). Self-host + fallback:
-# файлы кладёт scripts/update_geo_files.sh по таймеру; если файла ещё нет —
-# sihaweb сам подтянет с зеркала (сервер до fastly/jsdelivr достаёт) и
-# закеширует. Публичный роут (как /sub), без авторизации.
-_GEO_ALLOWED = {"geoip.dat", "geosite.dat"}
-_GEO_DIR = Path(config.GEO_FILES_DIR)
-_GEO_FETCH_LOCK = asyncio.Lock()
+# Only the Geo service writes the cache or makes external requests.
+_GEO_DIR=Path(config.GEO_FILES_DIR)
 
 
-def _geo_last_updated() -> int:
-    """Unix-время последнего ОБНОВЛЕНИЯ гео-баз = max(mtime) файлов на диске.
-
-    Едет клиенту как `LastUpdated` профиля маршрутизации. Скрипт обновления
-    НЕ перезаписывает файл с тем же содержимым, поэтому mtime (и значит метка)
-    меняется только при реальной смене баз. Файлов нет → 0 (поле не ставим)."""
-    newest = 0
-    for n in _GEO_ALLOWED:
-        try:
-            newest = max(newest, int((_GEO_DIR / n).stat().st_mtime))
-        except OSError:
-            continue
-    return newest
-
-
-async def _ensure_geo_file(name: str, path: Path) -> bool:
-    """Скачивает geo-файл с GEO_MIRROR_BASE в GEO_FILES_DIR (атомарно, с
-    проверкой TLS — это публичный CDN, не self-signed xray). Fail-soft:
-    любая ошибка → False, роут отдаст редирект на зеркало."""
-    url = f"{config.GEO_MIRROR_BASE.rstrip('/')}/{name}"
-    try:
-        async with _GEO_FETCH_LOCK:
-            if path.exists():  # другой запрос успел скачать, пока мы ждали лок
-                return True
-            import httpx
-            _GEO_DIR.mkdir(parents=True, exist_ok=True)
-            # proxy=None → напрямую; иначе через наш заграничный узел (сервер в
-            # РФ может не доставать github/зеркало сам).
-            from core.http_client import RoutedClient
-            async with RoutedClient("geo",
-                timeout=30.0, follow_redirects=True,
-            ) as cl:
-                resp = await cl.get(url)
-                resp.raise_for_status()
-                data = resp.content
-            if not data or len(data) < 1024:  # sanity: гео-базы — килобайты+
-                log.warning("geo %s с зеркала подозрительно мал (%d b)", name, len(data or b""))
-                return False
-            tmp = path.with_suffix(path.suffix + ".tmp")
-            tmp.write_bytes(data)
-            tmp.replace(path)
-            # Хеш пишем сразу: это ETag ответа и файл <name>.sha256 для INCY.
-            try:
-                sha_p = path.with_name(path.name + ".sha256")
-                sha_t = sha_p.with_suffix(sha_p.suffix + ".tmp")
-                sha_t.write_text(hashlib.sha256(data).hexdigest() + "\n", encoding="utf-8")
-                sha_t.replace(sha_p)
-            except Exception as e:               # noqa: BLE001 — посчитаем позже
-                log.debug("geo %s: .sha256 не записан: %s", name, e)
-            log.info("geo %s скачан с зеркала (%d b)", name, len(data))
-            return True
-    except Exception as e:
-        log.warning("geo %s: не удалось подтянуть с зеркала (%s): %s", name, url, e)
-        return False
-
-
-async def _geo_sha256(path: Path) -> str:
-    """SHA-256 гео-файла в hex. Берём из соседнего `<file>.sha256` (его пишет
-    scripts/update_geo_files.sh), а если его ещё нет — считаем ОДИН раз и
-    сохраняем рядом. Хеш 16-мегабайтного файла — это ~50 мс чтения с диска,
-    на каждый запрос такое считать нельзя (клиентов десятки тысяч).
-    Fail-soft: любая ошибка → "" (вызывающий просто не отдаст ETag/304)."""
-    sha_path = path.with_name(path.name + ".sha256")
-    try:
-        if sha_path.exists():
-            v = sha_path.read_text(encoding="utf-8").split()[0].strip().lower()
-            if len(v) == 64 and all(c in "0123456789abcdef" for c in v):
-                return v
-    except Exception as e:                       # noqa: BLE001 — пересчитаем
-        log.debug("geo: %s нечитаем (%s), пересчитываю", sha_path.name, e)
-    try:
-        async with _GEO_FETCH_LOCK:              # не считаем параллельно N раз
-            if sha_path.exists():                # другой запрос успел
-                v = sha_path.read_text(encoding="utf-8").split()[0].strip().lower()
-                if len(v) == 64:
-                    return v
-            h = await asyncio.to_thread(_sha256_of_file, path)
-            tmp = sha_path.with_suffix(sha_path.suffix + ".tmp")
-            tmp.write_text(h + "\n", encoding="utf-8")
-            tmp.replace(sha_path)
-            log.info("geo: посчитал %s = %s", sha_path.name, h)
-            return h
-    except Exception as e:                       # noqa: BLE001 — без ETag
-        log.warning("geo: не посчитал sha256 для %s: %s", path.name, e)
-        return ""
-
-
-def _sha256_of_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-# HEAD тоже: FastAPI (в отличие от голой Starlette) его сам не добавляет, и
-# `curl -I` на гео-файл отвечал 405 — диагностика «кто раздаёт /geo, nginx
-# или приложение» не работала (дек-2026). FileResponse на HEAD тело НЕ шлёт.
-@app.api_route("/geo/{name}", methods=["GET", "HEAD"])
+@app.api_route("/geo/{name}", methods=["GET","HEAD"])
 async def geo_file(name: str, request: Request):
-    """Раздача geoip.dat/geosite.dat + их `<file>.sha256`.
-
-    Экономия трафика с ДВУХ сторон:
-      • `<file>.sha256` — INCY качает его первым (несколько байт) и при
-        совпадении хеша полный файл НЕ тянет (docs/apps/incy/routing.md);
-      • `ETag` + `If-None-Match` → **304 без тела**: клиент/CDN, уже имеющий
-        этот файл, не качает 12-16 МБ, а мастер не читает их с диска.
-    ETag = тот же sha256 (меняется ровно при смене содержимого; mtime после
-    ежедневного прогона скрипта НЕ меняется, если базы те же)."""
-    base = name[:-7] if name.endswith(".sha256") else name
-    if base not in _GEO_ALLOWED:
-        return Response(content="Not found", status_code=404)
-    path = _GEO_DIR / base
-    if not path.exists() and not await _ensure_geo_file(base, path):
-        # Последний шанс: редирект на зеркало (вдруг клиент до него достаёт).
-        # У .sha256 зеркала нет — отдаём 404, клиент откатится на LastUpdated.
-        if name.endswith(".sha256"):
-            return Response(content="Not found", status_code=404)
-        return RedirectResponse(
-            url=f"{config.GEO_MIRROR_BASE.rstrip('/')}/{name}", status_code=307,
-        )
-
-    digest = await _geo_sha256(path)
-    if name.endswith(".sha256"):
-        if not digest:
-            return Response(content="Not found", status_code=404)
-        # Короткий max-age: это сигнал «обновились ли базы», он должен доходить
-        # быстро — сам файл крошечный (65 байт).
-        return Response(
-            content=digest + "\n", media_type="text/plain",
-            headers={"Cache-Control": "public, max-age=300"},
-        )
-
-    etag = f'"{digest}"' if digest else ""
-    if etag and request.headers.get("if-none-match", "").find(digest) >= 0:
-        return Response(status_code=304, headers={
-            "ETag": etag, "Cache-Control": "public, max-age=86400",
-        })
-    headers = {"Cache-Control": "public, max-age=86400"}
-    if etag:
-        headers["ETag"] = etag
-    return FileResponse(str(path), media_type="application/octet-stream",
-                        headers=headers)
+    from stores import geo_files
+    base=name.removesuffix(".sha256")
+    if base not in geo_files.NAMES:
+        return Response(status_code=404)
+    try:
+        row=await geo_files.metadata(request.app.state.db,base)
+        if row["geo_mode"]=="direct":
+            if not row["url"]:
+                return Response(status_code=404)
+            if name==base:
+                return RedirectResponse(geo_files.source_url(row["url"],base),307,
+                                        headers={"Cache-Control":"no-store"})
+            digest=row["expected"]
+        else:
+            digest=row["sha256"]
+            if not digest:
+                return Response(status_code=404)
+            path=geo_files.artifact(_GEO_DIR,base,digest)
+            stat=await asyncio.to_thread(path.stat,follow_symlinks=False)
+            import stat as mode
+            if not mode.S_ISREG(stat.st_mode) or stat.st_size!=row["size_bytes"]:
+                raise ValueError("geo_invalid_file")
+        headers={"Cache-Control":"public, max-age=300","ETag":'"'+digest+'"'}
+        if headers["ETag"] in request.headers.get("if-none-match","").split(","):
+            return Response(status_code=304,headers=headers)
+        if name!=base:
+            return Response(digest+"\n",media_type="text/plain",headers=headers)
+        return FileResponse(str(path),media_type="application/octet-stream",headers=headers,stat_result=stat)
+    except Exception as exc:
+        log.error("Geo read %s failed: %s",base,type(exc).__name__)
+        return Response(status_code=503,headers={"Cache-Control":"no-store"})
 
 
 # ─── API кабинета ───

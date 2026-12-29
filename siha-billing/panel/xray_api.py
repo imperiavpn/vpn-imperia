@@ -534,12 +534,8 @@ def _lifeline_inbound_marker() -> str:
 
 
 def _is_lifeline_inbound(inb: dict) -> bool:
-    """True — это ВЫДЕЛЕННЫЙ lifeline-инбаунд (TG-only канал для paused/expired).
-    Несёт ТОЛЬКО общий LIFELINE_UUID и серверный whitelist-routing (не-whitelist →
-    block), поэтому обычным устройствам его отдавать нельзя: их UUID там нет, а аттач
-    посадил бы клиента под block. Отдаётся отдельным путём (`web._lifeline_sub` по
-    LIFELINE_UUID). Матч по МАРКЕРУ В REMARK (не по протоколу — WS-инбаунд без маркера
-    остаётся клиентским)."""
+    """Exclude marked inbounds from paid profiles. Eligibility additionally
+    requires the dedicated listener, template rules and live route checks."""
     marker = _lifeline_inbound_marker()
     remark = (inb.get("remark") or "").lower()
     return bool(marker) and marker in remark
@@ -3819,3 +3815,86 @@ async def test_servers_parallel(servers: list[dict]) -> list[dict]:
             ok, msg = r
         out.append({"id": s.get("id"), "ok": ok, "msg": msg})
     return out
+
+
+# Read the scoped template AND test the running router. Neither endpoint writes
+# settings. No probe with a permanent credential and no global routing update.
+async def inspect_lifeline(panel, domains, *, preflight=False):
+    from core import config
+    from stores.node_orchestrator import _lifeline_routing_rules
+    from panel.slot_adapter import PanelError, _validate_result
+    port=config.NODE_LIFELINE_PORT
+    tag=f"in-{port}-ws"
+    path=config.NODE_LIFELINE_PATH
+    sock=config.NODE_LIFELINE_SOCKET
+    opts=await panel.request("/panel/api/inbounds/options")
+    candidates=[i for i in opts if i["port"]==port or i.get("tag")==tag or
+                (i.get("listen") or "").split(",")[0]==sock]
+    if not candidates and not preflight:
+        raise PanelError("missing")
+    if candidates:
+        if len(candidates)!=1:
+            raise PanelError("ambiguous")
+        r=candidates[0]
+        if not (_is_lifeline_inbound(r) and r.get("enable") is True
+                and r.get("protocol")=="vless" and r["port"]==port and r.get("tag")==tag
+                and r.get("network")=="ws" and r.get("security") in ("none","")
+                and r.get("listen","").split(",")[0]==sock):
+            raise PanelError("unsafe_inbound")
+        detail=await panel.request("/panel/api/inbounds/get/"+str(int(r["id"])))
+        stream=detail["streamSettings"]
+        if isinstance(stream,str):
+            stream=json.loads(stream)
+        if stream.get("wsSettings",{}).get("path")!=path or detail.get("tag")!=tag:
+            raise PanelError("unexpected_path")
+    obj=await panel.request("/panel/api/xray/",{})
+    if isinstance(obj,str):
+        obj=json.loads(obj)
+    root=obj["xraySetting"]
+    if isinstance(root,str):
+        root=json.loads(root)
+    rules=root["routing"]["rules"]
+    out={o.get("tag"):o.get("protocol") for o in root["outbounds"]}
+    for key,protocol in (("direct","freedom"),("block","blackhole")):
+        if out.get(key,protocol if preflight else None)!=protocol:
+            raise PanelError("bad_outbound")
+    scoped=[rule for rule in rules if tag in (rule.get("inboundTag") or [])]
+    if any(rule.get("inboundTag")!=[tag] for rule in scoped) or (not candidates and scoped):
+        raise PanelError("shared_tag")
+    if preflight:
+        # A non-existent GeoSite would prevent Xray from starting after the agent writes the rules.
+        groups=[v[8:] for v in domains if v.startswith("geosite:")]
+        if groups:
+            inventory=await panel.request("/panel/api/xray/geodata/categories",params={"file":"geosite.dat"})
+            available={entry["code"].lower() for entry in inventory["items"]}
+            if any(name.split("@",1)[0] not in available for name in groups):
+                raise PanelError("geosite_missing")
+        return bool(candidates)
+    expected=_lifeline_routing_rules(tag,allow_domains=domains,
+                                       allow_ips=config.lifeline_allow_ips())
+    if rules[:len(expected)]!=expected or scoped!=expected:
+        raise PanelError("rules_mismatch")
+    headers,cookie=await panel.authenticate()
+    tests=[("lifeline-deny.invalid","block")]
+    # routeTest simulates routing, never connects to these hosts. A matcher is not a DNS name.
+    matchers=expected[0].get("domain",[])
+    if "geosite:telegram" in matchers:
+        tests.append(("t.me","direct"))
+    for value in matchers:
+        kind,_,name=value.partition(":")
+        if kind in ("domain","full"):
+            tests.append((name,"direct"))
+            if kind=="domain" and len(name)<248:
+                tests.append(("check."+name,"direct"))
+            break
+    for host,outbound in tests:
+        reply=await panel._send("POST",panel.base+"/panel/api/xray/routeTest",
+            headers=headers,session=cookie,data={"domain":host,"port":"443","network":"tcp","inboundTag":tag})
+        route=_validate_result(reply.json())
+        if not route or route.get("outboundTag")!=outbound:
+            raise PanelError("route_mismatch")
+    host=panel.host
+    return r["id"],tag,{"protocol":"vless","settings":{"vnext":[{"address":host,"port":443,
+        "users":[{"id":"{uuid}","encryption":"none"}]}]},
+        "streamSettings":{"network":"ws","security":"tls","tlsSettings":{"serverName":host},
+        "wsSettings":{"path":path,"headers":{"Host":host}}}}

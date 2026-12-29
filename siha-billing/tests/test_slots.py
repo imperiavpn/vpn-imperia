@@ -235,3 +235,118 @@ class Slots(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await xray_retry.deliver_slot(self.p,self.adapter,self.node,idx,new))
         self.assertTrue(self.adapter.applied[-1][-1])
         self.assertEqual((await self.response("single")).status_code,403)
+
+
+    async def test_policy_window_and_blocks(self):
+        from stores import subscription_policy as policy
+        from stores import sub_swr
+        idx,_=await self.ready("policy-"+str(self.uid))
+        hw="policy-"+str(self.uid)
+        async with self.p.acquire() as c:
+            t=c.transaction()
+            await t.start()
+            try:
+                access="SELECT access FROM slot_rights WHERE id=$1"
+                self.assertEqual(await c.fetchval(access,idx),policy.FULL)
+                await c.execute("UPDATE billing_settings SET lifeline_mode='days',lifeline_days=2")
+                end=await c.fetchval("SELECT now()-interval '25 hours'")
+                await c.execute("UPDATE subscription_periods SET starts_at=$2::timestamptz-interval '7 days',ends_at=$2 WHERE subscription_id=$1",self.sid,end)
+                await c.execute("UPDATE subscriptions SET paid_until=$2,transition_at=$2 WHERE id=$1",self.sid,end)
+                await c.execute("UPDATE devices SET expires_at=$2 WHERE id=$1",self.did,end)
+                await subscriptions.advance(c,self.sid,datetime.now(timezone.utc))
+                self.assertEqual(await c.fetchval(access,idx),policy.LIFELINE)
+                self.assertTrue(await policy.protected(c,self.uid))
+                self.assertFalse(await c.fetchval("SELECT EXISTS(SELECT FROM lifeline_clients WHERE slot_id=$1)",idx))
+                self.assertEqual((await slots.admit(c,self.sid,self.token,{"hwid":"unknown"}))[0],0)
+                for zone in ('Asia/Almaty','Europe/Moscow','UTC'):
+                    await c.execute("SELECT set_config('TimeZone',$1,true)",zone)
+                    self.assertEqual((await c.fetchval("SELECT until_at FROM slot_rights WHERE id=$1",idx)-end).total_seconds(),172800)
+                await c.execute("UPDATE billing_settings SET lifeline_days=1")
+                self.assertEqual(await c.fetchval(access,idx),policy.DENIED)
+                await c.execute("UPDATE billing_settings SET lifeline_mode='unlimited'")
+                self.assertEqual(await c.fetchval(access,idx),policy.LIFELINE)
+                await c.execute("UPDATE subscriptions SET lifeline_denied=true WHERE id=$1",self.sid)
+                self.assertEqual(await c.fetchval(access,idx),policy.DENIED)
+                await c.execute("UPDATE subscriptions SET lifeline_denied=false WHERE id=$1",self.sid)
+                for flag in ('is_deleted','is_frozen','subscription_stopped','is_chargeback_banned'):
+                    await c.execute(f"UPDATE users SET {flag}=true WHERE user_id=$1",self.uid)
+                    self.assertEqual(await c.fetchval(access,idx),policy.DENIED)
+                    await c.execute(f"UPDATE users SET {flag}=false WHERE user_id=$1",self.uid)
+                await c.execute("INSERT INTO device_hwid_blocks(device_id,hwid,permanent) VALUES($1,$2,true)",self.did,hw)
+                self.assertEqual(await c.fetchval(access,idx),policy.DECOY)
+                self.assertEqual((await slots.admit(c,self.sid,self.token,{"hwid":hw}))[0],0)
+                await c.execute("DELETE FROM device_hwid_blocks WHERE device_id=$1",self.did)
+                await c.execute("INSERT INTO hwid_blacklist(hwid) VALUES($1)",hw)
+                self.assertEqual(await c.fetchval(access,idx),policy.DECOY)
+                await c.execute("UPDATE billing_settings SET lifeline_mode='disabled'")
+                self.assertEqual(await c.fetchval(access,idx),policy.DENIED)
+                self.assertEqual(sub_swr.swr_state(dict(access=policy.LIFELINE,stale=True),0,100),"miss")
+            finally:
+                await t.rollback()
+
+    async def test_policy_admin_access_and_replay(self):
+        from api.admin import subscription_settings as api
+        from stores import subscription_policy
+        async with self.p.acquire() as c:
+            t=c.transaction()
+            await t.start()
+            try:
+                req=SimpleNamespace(state=SimpleNamespace(owner_authenticated=False))
+                self.assertNotEqual(getattr(await api.state(req),"status_code",403),200)
+                await c.execute("UPDATE billing_settings SET links_beta=false")
+                old=await api.overview(c)
+                data=dict(policy_revision=old["policy_revision"],lifeline_mode="disabled",
+                          lifeline_days=3,lifeline_domains=[],links_beta=True,geo_mode="server",sources=[],rules=[],sub_decoy="")
+                p=api.Settings(**data)
+                await api.validate(p)
+                with self.assertRaisesRegex(ValueError,"beta"):
+                    await api.save(c,p,"qa")
+                p.confirm_beta=True
+                await api.save(c,p,"qa")
+                with self.assertRaisesRegex(ValueError,"revision"):
+                    await api.save(c,p,"qa")
+                await subscription_policy.migrate(c)
+                self.assertEqual(await c.fetchval("SELECT lifeline_domains FROM billing_settings"),[])
+                self.assertEqual(await c.fetchval("SELECT sub_decoy FROM billing_settings"),"")
+                data.update(policy_revision=(await api.overview(c))["policy_revision"],links_beta=False,
+                            lifeline_domains="GeoSite:Telegram, full:PLATEGA.io, LaVa.top\ndomain:lava.top")
+                updated=api.Settings(**data)
+                await api.validate(updated)
+                await api.save(c,updated,"qa")
+                rules=["geosite:telegram","full:platega.io","lava.top","domain:lava.top"]
+                self.assertEqual(await c.fetchval("SELECT lifeline_domains FROM billing_settings"),rules)
+                self.assertEqual((await api.overview(c))["lifeline_domains"],rules)
+                self.assertTrue(await c.fetchval("SELECT EXISTS(SELECT FROM audit_log WHERE action='subscription.policy')"))
+                for d in ("*","*.example.com","http://example.com","example.com:443","127.0.0.1","bad value"):
+                    with self.assertRaises(ValueError):
+                        subscription_policy.domain(d)
+                with self.assertRaises(ValueError):
+                    subscription_policy.decoy("not-a-subscription")
+            finally:
+                await t.rollback()
+
+    async def test_lifeline_inventory_rejects_normal_inbound_and_tolerates_outage(self):
+        from stores import pool_store
+        from panel import xray_api
+        from panel.slot_adapter import PanelError
+        from core import config
+        fake=SimpleNamespace(request=AsyncMock(return_value=[dict(port=config.NODE_LIFELINE_PORT,
+            remark="lifeline",tag="ordinary",enable=True,protocol="vless",network="ws")]))
+        with self.assertRaisesRegex(PanelError,"unsafe_inbound"):
+            await xray_api.inspect_lifeline(fake,[])
+        async with self.p.acquire() as c:
+            t=c.transaction()
+            await t.start()
+            try:
+                domains=await c.fetchval("SELECT lifeline_domains FROM billing_settings")
+                await pool_store.lifeline_record(c,self.node,domains,(4,"dedicated",{"protocol":"vless"}))
+                await pool_store.lifeline_record(c,self.node,domains,error="TimeoutError")
+                r=await c.fetchrow("SELECT ready,error,inbound_id FROM lifeline_endpoints WHERE server_id=$1",self.node)
+                self.assertEqual(tuple(r),(False,"TimeoutError",4))
+                self.assertTrue(await c.fetchval("""SELECT EXISTS(SELECT FROM pool_connections pc JOIN server_pools sp
+                    ON sp.id=pc.pool_id WHERE pc.server_id=$1 AND sp.pool_kind='lifeline')""",self.node))
+                await pool_store.lifeline_record(c,self.node,domains,error="missing")
+                self.assertFalse(await c.fetchval("""SELECT EXISTS(SELECT FROM pool_connections pc JOIN server_pools sp
+                    ON sp.id=pc.pool_id WHERE pc.server_id=$1 AND sp.pool_kind='lifeline')""",self.node))
+            finally:
+                await t.rollback()

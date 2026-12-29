@@ -10,7 +10,7 @@ import httpx
 from core import db
 from panel import xray_api, xray_retry
 from panel.slot_adapter import XUI, PanelError
-from stores import slots, server_store, conn_templates
+from stores import lifeline, slots, server_store, conn_templates
 from workers.traffic_collector import collect_slots
 
 log=logging.getLogger(__name__)
@@ -85,13 +85,20 @@ async def traffic(pool,sid,samples,at):
 async def service_node(pool,server,client,adapter=XUI):
     sid=server["id"]
     panel=adapter(server,client)
+    if not server.get("is_active",True):
+        await lifeline.deliver(pool,panel,sid)
+        return
     state=await pool.fetchrow("""
       SELECT y.requested_at,y.structure_revision,y.probe_email,
+        EXISTS(SELECT FROM lifeline_endpoints e WHERE e.server_id=y.server_id AND e.next_check<=now()) discover,
         y.requested_at IS NOT NULL OR y.checked_at IS NULL OR
         y.checked_at<now()-make_interval(mins=>CASE WHEN y.error IS NULL THEN b.template_minutes ELSE 1 END) templates,
         y.traffic_at IS NULL OR y.traffic_at<=now()-make_interval(secs=>b.traffic_seconds) stats
       FROM subscription_node_sync y JOIN billing_settings b ON b.id=1 WHERE server_id=$1
     """,sid)
+    if state.get("discover") or state["requested_at"]:
+        await lifeline.discover(pool,panel,sid)
+    await lifeline.deliver(pool,panel,sid)
     if state["templates"] or state["stats"]:
         stage="snapshot"
         try:
@@ -102,6 +109,9 @@ async def service_node(pool,server,client,adapter=XUI):
                 stage="snapshot"
                 at=await pool.fetchval("SELECT clock_timestamp()")
                 observed=await panel.snapshot(state["structure_revision"])
+                if (observed.revision!=state["structure_revision"] and
+                        not state.get("discover") and not state["requested_at"]):
+                    await lifeline.discover(pool,panel,sid)
                 stage="traffic"
                 await traffic(pool,sid,observed.samples,at)
                 stage="templates"
@@ -114,6 +124,9 @@ async def service_node(pool,server,client,adapter=XUI):
         except Exception as exc:
             code=cause(exc)
             log.error("node=%s %s failed: %s",sid,stage,code)
+            if stage in ("snapshot","cleanup"):
+                await pool.execute("""UPDATE lifeline_endpoints SET ready=false,error=$2,
+                    next_check=now()+interval '1 minute' WHERE server_id=$1""",sid,code)
             if stage!="traffic":
                 await pool.execute("""UPDATE subscription_node_sync SET error=$2,checked_at=now(),
                     requested_at=CASE WHEN requested_at IS NOT DISTINCT FROM $3 THEN NULL ELSE requested_at END,
@@ -148,7 +161,7 @@ async def run():
     running={}
     gate=asyncio.Semaphore(8)
     async def one(srv):
-        async with gate,asyncio.timeout(75):
+        async with gate,asyncio.timeout(120):
             await service_node(pool,srv,client)
     # A dedicated connection holds the singleton lease, never an open transaction.
     async with client, pool.acquire() as lease:
@@ -166,6 +179,7 @@ async def run():
                                 error="node:"+str(sid)
                                 log.error("node=%s task failed: %s",sid,"cancelled" if task.cancelled() else type(task.exception()).__name__)
                     await lease.execute("UPDATE subscription_worker_heartbeat SET updated_at=now(),last_error=$1 WHERE id=1",error)
+                    await lifeline.retire(pool)
                     if time.monotonic()-last>4:
                         await slots.rotate_due(pool)
                         await pool.execute("""INSERT INTO subscription_node_sync(server_id)
@@ -173,11 +187,14 @@ async def run():
                         last=time.monotonic()
                     due=await pool.fetch("""
                       SELECT x.* FROM servers x JOIN subscription_node_sync y ON y.server_id=x.id
-                      JOIN billing_settings b ON b.id=1 WHERE x.is_active AND NOT(x.id=ANY($1::int[]))
-                      AND (y.requested_at IS NOT NULL OR y.checked_at IS NULL OR y.traffic_at IS NULL
+                      JOIN billing_settings b ON b.id=1 WHERE NOT(x.id=ANY($1::int[]))
+                      AND (EXISTS(SELECT FROM lifeline_clients l WHERE l.server_id=x.id AND l.due_at<=now())
+                      OR (x.is_active
+                      AND (EXISTS(SELECT FROM lifeline_endpoints e WHERE e.server_id=x.id AND e.next_check<=now())
+                      OR y.requested_at IS NOT NULL OR y.checked_at IS NULL OR y.traffic_at IS NULL
                       OR y.checked_at<now()-make_interval(mins=>CASE WHEN y.error IS NULL THEN b.template_minutes ELSE 1 END)
                       OR y.traffic_at<now()-make_interval(secs=>b.traffic_seconds)
-                      OR EXISTS (SELECT FROM subscription_slot_nodes n WHERE n.server_id=x.id AND n.due_at<=now()))
+                      OR EXISTS (SELECT FROM subscription_slot_nodes n WHERE n.server_id=x.id AND n.due_at<=now()))))
                       ORDER BY y.requested_at NULLS LAST,y.traffic_at NULLS FIRST,x.id LIMIT 64
                     """,list(running))
                     for r in due:

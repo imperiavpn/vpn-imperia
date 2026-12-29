@@ -443,27 +443,8 @@ SUB_TELEMETRY_ENABLED = _env_bool("SUB_TELEMETRY_ENABLED", True)
 SUB_TELEMETRY_MAX_ROWS = _env_int("SUB_TELEMETRY_MAX_ROWS", 50_000)
 
 # ──────────── Гео-файлы для клиентов (bootstrap geoip/geosite) ────────────
-# Клиент на чистой ОС не может скачать geoip.dat/geosite.dat с github (блок в
-# РФ) → routing внутри VPN-конфига ломается («узел github.com не найден»).
-# Раздаём эти файлы со СВОЕГО домена подписки: GET /geo/geoip.dat,
-# /geo/geosite.dat (клиент этот домен и так достаёт без VPN — за /sub).
-#
-# GEO_FILES_DIR — где sihaweb ищет .dat (обновляются scripts/update_geo_files.sh
-# по systemd-timer). Если файла ещё нет — sihaweb сам подтянет его с
-# GEO_MIRROR_BASE (fastly/jsdelivr — до него сервер достаёт) и закеширует.
-GEO_FILES_DIR = _env("GEO_FILES_DIR") or str(BASE_DIR.parent / "geo")
-GEO_MIRROR_BASE = _env(
-    "GEO_MIRROR_BASE",
-    "https://fastly.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release",
-)
-# ВАЖНО: мастер-сервер в РФ может НЕ доставать github/зеркало напрямую. Тогда
-# тянем гео через заграничный узел. ЕДИНЫЙ ИСТОЧНИК ИСТИНЫ — PROXY_URL (бот-прокси):
-# по умолчанию GEO_FETCH_PROXY ПАДАЕТ на него, отдельно задавать НЕ нужно (меняешь
-# прокси в одном месте — PROXY_URL). Задавай GEO_FETCH_PROXY ТОЛЬКО если для гео
-# нужен ДРУГОЙ прокси, чем для бота. Оба пусты → качаем напрямую. (Тот же fallback
-# на стороне скрипта — update_geo_files.sh читает .env.) Используется sihaweb
-# (fetch-on-miss) и скриптом sihageo-update.
-GEO_FETCH_PROXY = _env("GEO_FETCH_PROXY") or PROXY_URL
+# Only the isolated worker fetches and verifies files. No built-in mirror or direct fallback.
+GEO_FILES_DIR = _env("GEO_FILES_DIR") or "/var/lib/imperia-geo"
 
 # ──────────── HWID-привязка подписки к устройству ────────────
 # Клиенты (v2raytun и др.) шлют x-hwid — стабильный аппаратный ID. Замыкаем

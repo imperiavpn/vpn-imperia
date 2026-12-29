@@ -160,12 +160,10 @@ async def term_access(pool, device_id):
     async with asyncio.timeout(3):
         return await pool.fetchrow("""
             SELECT s.revision,p.ends_at,p.tier,s.slot_mode,
-              (p.starts_at<=statement_timestamp() AND statement_timestamp()<p.ends_at AND NOT coalesce(d.is_paused,false)
-               AND NOT d.term_blocked AND NOT coalesce(u.is_deleted,false)
-               AND NOT u.subscription_stopped AND NOT u.is_frozen AND NOT u.is_chargeback_banned
-               AND s.sync_state IN ('ready','partial')) AS allowed
+              (r.access='FULL' AND s.sync_state IN ('ready','partial')) AS allowed
             FROM subscriptions s JOIN subscription_periods p ON p.id=s.active_period_id
               JOIN devices d ON d.id=s.device_id JOIN users u ON u.user_id=d.user_id
+              JOIN subscription_rights r ON r.id=s.id
             WHERE s.device_id=$1
         """,device_id)
 

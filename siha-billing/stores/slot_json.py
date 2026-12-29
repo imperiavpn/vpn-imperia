@@ -20,8 +20,12 @@ _TOKEN=re.compile(r"s([1-9][0-9]{0,17})\.[0-9a-f]{64}")
 # Resolve eligibility and the cache identity in one statement, including membership and routing.
 STATE="""
  SELECT s.id,s.device_id,s.user_id,s.revision,s.link_version,p.id period,p.ends_at,
-   z.generation,b.slot_revision,b.slot_profile_hours,
-   least(p.ends_at,z.rotated_at+make_interval(hours=>b.slot_force_hours)) deadline,
+   z.generation,b.slot_revision,b.slot_profile_hours,b.policy_revision,b.sub_decoy,b.geo_mode,
+   (SELECT jsonb_object_agg(k,jsonb_build_array(
+       (SELECT url FROM geo_sources WHERE name=k AND enabled ORDER BY priority,id LIMIT 1),
+       a.sha256,extract(epoch from a.updated_at)))
+     FROM unnest(ARRAY['geosite.dat','geoip.dat']) k LEFT JOIN geo_artifacts a ON a.name=k) releases,
+   least(p.ends_at,d.expires_at,s.paid_until,z.rotated_at+make_interval(hours=>b.slot_force_hours)) deadline,
    (SELECT jsonb_agg(jsonb_build_array(x.id,y.revision,x.name,x.display_name,x.sort_order, (SELECT array_agg(pc.conn_type ORDER BY pc.id) FROM pool_connections pc JOIN subscription_period_pools pp ON pp.pool_id=pc.pool_id JOIN server_pools sp ON sp.id=pc.pool_id WHERE pp.period_id=p.id AND pc.server_id=x.id AND sp.pool_kind IN ('connection','split')))
             ORDER BY x.sort_order,x.id)
     FROM subscription_slot_nodes n JOIN servers x ON x.id=n.server_id
@@ -39,6 +43,7 @@ STATE="""
  JOIN devices d ON s.device_id=d.id JOIN users u ON u.user_id=d.user_id
  JOIN subscription_periods p ON p.id=s.active_period_id JOIN billing_settings b ON b.id=1
  WHERE z.id=$1 AND s.link_version=$2 AND z.revoked_at IS NULL
+ AND EXISTS(SELECT FROM slot_rights r WHERE r.id=z.id AND r.access='FULL')
  AND s.slot_mode AND s.sync_state IN ('ready','partial')
  AND NOT coalesce(d.is_paused,false) AND NOT coalesce(u.is_deleted,false)
  AND NOT u.is_frozen AND NOT u.subscription_stopped AND NOT u.is_chargeback_banned
@@ -94,7 +99,7 @@ def render(state, rows, kind, ua):
         if ref not in routes:
             routes[ref]=xray_json.load_routing_config(ref)
         profile=xray_json.build_profile(name,[],kind,happ_routing=routes[ref],
-            user_agent=ua,overrides=options,prepared=proxies)
+            user_agent=ua,overrides=options,prepared=proxies,decoy_uri=state['sub_decoy'])
         if not profile:
             continue
         extra=[]
@@ -117,9 +122,17 @@ async def serve(pool, token, fp, ua, variant):
         return Response(status_code=404,headers=_HEADERS)
     async with pool.acquire() as c:
         code, identity=await slots.admit(c,int(match[1]),token,fp)
+    if code==202:
+        from stores import lifeline
+        return await lifeline.serve(pool,*identity,xray_json.client_kind_from_ua(ua),ua)
     if code==0:
-        body=json.dumps([xray_json.build_notice_profile("Проверьте устройство и свободные места",
-                         xray_json.client_kind_from_ua(ua))],ensure_ascii=False)
+        uri=await pool.fetchval("SELECT sub_decoy FROM billing_settings WHERE id=1")
+        profile=xray_json.build_notice_profile("Проверьте устройство и свободные места",
+                         xray_json.client_kind_from_ua(ua))
+        if uri:
+            # Cosmetic only. Even a supplied outbound is never selected by the routing rule.
+            profile["outbounds"].append(xray_json._build_decoy("notice",uri))
+        body=json.dumps([profile],ensure_ascii=False)
         return Response(body,media_type="application/json",headers=_HEADERS)
     if code!=200:
         return Response(status_code=code,headers=_HEADERS)
@@ -152,6 +165,21 @@ async def serve(pool, token, fp, ua, variant):
             await sub_cache.slot_put(key,body,state["deadline"].timestamp())
     if state!=await current() or state["deadline"].timestamp()<=time.time():
         return Response(status_code=503,headers=_HEADERS)
-    return Response(body,media_type="application/json",headers={**_HEADERS,
+    extra={}
+    if xray_json.client_supports_routing_header(ua):
+        import base64
+        from core import config
+        from stores import geo_files
+        releases=json.loads(state["releases"])
+        if any(v[0] or v[1] for v in releases.values()):
+            profile=await asyncio.to_thread(xray_json.load_routing_config)
+            profile=geo_files.routing(profile,state["geo_mode"],releases,
+                "https://"+config.MAIN_DOMAIN if config.MAIN_DOMAIN else "")
+            raw=base64.b64encode(json.dumps(profile).encode()).decode()
+            if len(raw)<7600:
+                extra["routing"]="happ://routing/onadd/"+raw
+            else:
+                log.error("Routing header exceeds size limit")
+    return Response(body,media_type="application/json",headers={**_HEADERS,**extra,
         "profile-update-interval":str(state["slot_profile_hours"]),
         "subscription-userinfo":"expire="+str(int(state["ends_at"].timestamp()))})

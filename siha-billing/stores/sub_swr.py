@@ -19,7 +19,7 @@ def swr_state(entry: dict | None, now: float, fresh_ttl: int) -> str:
     """'miss' | 'fresh' | 'stale' для записи кэша /sub. entry — dict из
     get_cached_response (с built_at/stale) либо None. Легаси-запись без built_at
     (до Phase 3) считаем 'stale' (обновим один раз). fresh_ttl<0 → трактуем как 0."""
-    if not entry:
+    if not entry or entry.get("access") in ("DENIED","DECOY","LIFELINE"):
         return "miss"
     if entry.get("stale"):
         return "stale"

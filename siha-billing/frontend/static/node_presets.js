@@ -152,34 +152,77 @@
       <p>Порты 2083 и 2096 открывают внешний доступ к панели и подписке. Для моста они добавляются только при установке панели.</p>
       <label><input name="hopping" type="checkbox"> EXIT · Hysteria2 Port Hopping · 20000:30000/udp → 443</label>
       <button type="button" id="np-reset">Восстановить стандартные правила</button></fieldset>
-      <fieldset><legend>06 · Подписка 3x-ui</legend>
+      <fieldset id="np-subscription"><legend>06 · Подписка 3x-ui</legend>
       <div class="np-grid">
         <div>
-          <label><input name="subEnable" type="checkbox"> Включить подписку</label>
-          <label><input name="subJsonEnable" type="checkbox"> JSON-подписка</label>
-          <label><input name="subEncrypt" type="checkbox"> Кодировать</label>
-          <label>Порт подписки<input name="subPort" type="number" min="1" max="65535" required></label>
-          <label>Обновление, ч<input name="subUpdates" type="number" min="1" max="525600" required></label>
-          <label>Домен прослушивания<input name="subDomain" maxlength="253" placeholder="Авто · домен ноды"></label>
+          <div data-admin-help="Запускает встроенный сервер подписок 3x-ui на ноде. Без него мастер не сможет обновлять JSON-шаблоны. Рекомендуем включить.">
+            <label><input name="subEnable" type="checkbox"> Включить подписку</label>
+          </div>
+          <div data-admin-help="Открывает JSON-эндпоинт 3x-ui. Мастер получает с него эталонные шаблоны подключений. При выключении эта синхронизация недоступна. Рекомендуем включить.">
+            <label><input name="subJsonEnable" type="checkbox"> JSON-подписка</label>
+          </div>
+          <div data-admin-help="Кодирует обычную текстовую подписку 3x-ui в Base64. Если снять галочку, она передаётся открытым текстом. На JSON-шаблоны это не влияет.">
+            <label><input name="subEncrypt" type="checkbox"> Кодировать</label>
+          </div>
+          <div data-admin-help="Порт, на котором 3x-ui принимает запросы подписки. По умолчанию 2096. Ноль недопустим. При смене порта проверьте доступность с мастера и правила UFW.">
+            <label for="np-subPort">Порт подписки</label>
+            <input id="np-subPort" name="subPort" type="number" min="1" max="65535" required>
+          </div>
+          <div data-admin-help="Как часто 3x-ui предлагает приложениям обновлять подписку, в часах. Например, 12 — дважды в сутки. Минимум 1 час. Период сверки шаблонов мастером задаётся отдельно.">
+            <label for="np-subUpdates">Обновление, ч</label>
+            <input id="np-subUpdates" name="subUpdates" type="number" min="1" max="525600" required>
+          </div>
+          <div data-admin-help="Домен, по которому 3x-ui принимает запросы подписки. Если оставить пустым, установщик подставит домен ноды. Укажите имя без схемы, порта и пути. Оно должно соответствовать сертификату.">
+            <label for="np-subDomain">Домен прослушивания</label>
+            <input id="np-subDomain" name="subDomain" maxlength="253" placeholder="Авто · домен ноды">
+          </div>
           <p id="np-sub-port"></p>
         </div>
         <div>
-          <label><input name="subClashEnable" type="checkbox"> Подписка Clash / Mihomo</label>
-          <label><input name="subHwidRejectWithConfig" type="checkbox"> Заменять конфиги при отказе по HWID</label>
-          <label><input name="subHwidManualImportOnPage" type="checkbox"> Показывать конфиги для ручного импорта при лимите HWID</label>
-          <label><input name="subJsonAlwaysArray" type="checkbox"> Всегда возвращать массив JSON</label>
-          <label><input name="subRateLimitEnable" type="checkbox"> Ограничение частоты подписок</label>
-          <label>Запросов в минуту<input name="subRateLimit" type="number" min="1" max="1000" required></label>
+          <div data-admin-help="Включает отдельный YAML-эндпоинт 3x-ui для Clash и Mihomo. Imperia VPN он не нужен. Рекомендуем оставить выключенным.">
+            <label><input name="subClashEnable" type="checkbox"> Подписка Clash / Mihomo</label>
+          </div>
+          <div data-admin-help="При отказе по HWID сама 3x-ui подменяет конфигурацию. В Imperia VPN устройства и заглушки контролирует мастер. Рекомендуем оставить выключенным.">
+            <label><input name="subHwidRejectWithConfig" type="checkbox"> Заменять конфиги при отказе по HWID</label>
+          </div>
+          <div data-admin-help="При исчерпании лимита HWID показывает на странице подписки 3x-ui конфигурации для ручного импорта. Клиентам Imperia VPN эта страница не открывается. Рекомендуем оставить выключенным.">
+            <label><input name="subHwidManualImportOnPage" type="checkbox"> Показывать конфиги для ручного импорта при лимите HWID</label>
+          </div>
+          <div data-admin-help="При включении 3x-ui возвращает массив JSON даже для одного подключения. При выключении возможен одиночный объект. Мастер поддерживает оба формата. Рекомендуем оставить выключенным.">
+            <label><input name="subJsonAlwaysArray" type="checkbox"> Всегда возвращать массив JSON</label>
+          </div>
+          <div data-admin-help="Ограничивает число запросов с одного IP на порт подписки 3x-ui. При массовой сверке мастер может исчерпать лимит и потерять доступ к шаблонам. Рекомендуем оставить выключенным.">
+            <label><input name="subRateLimitEnable" type="checkbox"> Ограничение частоты подписок</label>
+          </div>
+          <div data-admin-help="Сколько запросов за минуту разрешено с одного IP на порт подписки 3x-ui. Допустимо от 1 до 1000, по умолчанию 60. При выключенном ограничении значение не применяется.">
+            <label for="np-subRateLimit">Запросов в минуту</label>
+            <input id="np-subRateLimit" name="subRateLimit" type="number" min="1" max="1000" required>
+          </div>
         </div>
       </div>
       <details><summary>Профиль, DNS и описание подписки</summary>
         <div class="np-grid">
-          <label>Профиль маршрутизации JSON<textarea name="subJsonRoutingRules" spellcheck="false" rows="3"></textarea></label>
-          <label>DNS-серверы JSON<textarea name="subJsonDns" spellcheck="false" rows="3"></textarea></label>
-          <label>Заголовок подписки<input name="subTitle" maxlength="256"></label>
-          <label>URL поддержки<input name="subSupportUrl" type="url" maxlength="1024"></label>
+          <div data-admin-help="Правила маршрутизации для JSON-подписки самой 3x-ui. Укажите объект или массив JSON до 16 КБ. Пустое поле оставляет профиль без дополнительных правил из пресета.">
+            <label for="np-subJsonRoutingRules">Профиль маршрутизации JSON</label>
+            <textarea id="np-subJsonRoutingRules" name="subJsonRoutingRules" spellcheck="false" rows="3"></textarea>
+          </div>
+          <div data-admin-help="DNS-серверы для JSON-подписки 3x-ui. Укажите объект или массив JSON до 16 КБ. Если оставить пустым, пресет не задаёт собственные DNS-серверы.">
+            <label for="np-subJsonDns">DNS-серверы JSON</label>
+            <textarea id="np-subJsonDns" name="subJsonDns" spellcheck="false" rows="3"></textarea>
+          </div>
+          <div data-admin-help="Название подписки 3x-ui, которое могут показывать VPN-приложения. Если оставить пустым, у подписки не будет заданного здесь заголовка.">
+            <label for="np-subTitle">Заголовок подписки</label>
+            <input id="np-subTitle" name="subTitle" maxlength="256">
+          </div>
+          <div data-admin-help="Ссылка для обращения в поддержку из совместимых приложений. Укажите полный адрес HTTP или HTTPS без логина и пароля. Пустое поле убирает ссылку из настроек подписки 3x-ui.">
+            <label for="np-subSupportUrl">URL поддержки</label>
+            <input id="np-subSupportUrl" name="subSupportUrl" type="url" maxlength="1024">
+          </div>
         </div>
-        <label>Объявление<input name="subAnnounce" maxlength="2048"></label>
+        <div data-admin-help="Короткое сообщение от 3x-ui для приложений, которые поддерживают объявления. Введите текст в одну строку. Пустое поле отключает объявление.">
+          <label for="np-subAnnounce">Объявление</label>
+          <input id="np-subAnnounce" name="subAnnounce" maxlength="2048">
+        </div>
       </details>
       <p>Пути URI и JSON URI случайны для каждой ноды. Mux, Final Mask (QUIC Params) и прямое подключение выключены.</p>
       </fieldset>
@@ -206,6 +249,7 @@
       </nav></details>
       <details><summary>Выделенные DNS-имена</summary><div id="np-dns"></div></details>`;
     const el=s=>box.querySelector(s), form=el('form'), f=form.elements, message=el('[role=status]');
+    AdminHelp.init(el('#np-subscription'));
     journalControls(el);
     el('#np-integrations').onclick=()=>switchTab('system');
     el('#np-master').textContent='Мастер · '+data.master+' · автоматически';

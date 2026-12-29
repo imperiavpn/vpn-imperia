@@ -783,8 +783,7 @@ def test_decoy_from_config_uri(monkeypatch):
     # SUB_JSON_DECOY_URI задан → decoy = реальный reality-endpoint из URI
     # (реальный адрес/ключ, не синтетический 127.0.0.1), тег = имя контейнера.
     _enable_decoy(monkeypatch)
-    monkeypatch.setattr(xray_json.config, "SUB_JSON_DECOY_URI", _VLESS_REALITY)
-    prof = xray_json.build_profile("Нидерланды", [_VLESS_WS, _HY2], "incy")
+    prof = xray_json.build_profile("Нидерланды", [_VLESS_WS, _HY2], "incy", decoy_uri=_VLESS_REALITY)
     decoy = _proxies(prof)[0]
     assert decoy["tag"] == "Нидерланды"
     assert decoy["streamSettings"]["security"] == "reality"
@@ -799,8 +798,7 @@ def test_decoy_from_config_uri(monkeypatch):
 
 def test_decoy_config_uri_bad_falls_back_to_synthetic(monkeypatch):
     _enable_decoy(monkeypatch)
-    monkeypatch.setattr(xray_json.config, "SUB_JSON_DECOY_URI", "garbage-not-a-uri")
-    prof = xray_json.build_profile("Рига", [_VLESS_WS, _HY2], "happ")
+    prof = xray_json.build_profile("Рига", [_VLESS_WS, _HY2], "happ", decoy_uri="garbage-not-a-uri")
     decoy = _proxies(prof)[0]
     assert decoy["settings"]["vnext"][0]["address"] == "127.0.0.1"   # синтетический
 

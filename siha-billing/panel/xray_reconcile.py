@@ -194,7 +194,8 @@ async def reconcile(conn) -> dict:
                   d.plan_id,
                   COALESCE(p.name, 'Standard') AS tariff,
                   d.assigned_server_ids,
-                  COALESCE(d.is_paused, FALSE)            AS is_paused,
+                  (COALESCE(d.is_paused,FALSE) OR EXISTS(SELECT FROM subscription_rights q
+                    WHERE q.device_id=d.id AND q.access<>'FULL')) AS is_paused,
                   COALESCE(u.subscription_stopped, FALSE) AS subscription_stopped,
                   COALESCE(u.is_frozen, FALSE)            AS is_frozen
            FROM devices d

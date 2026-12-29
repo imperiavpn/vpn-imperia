@@ -1351,13 +1351,13 @@ def _decoy_reality(tag: str) -> dict:
     }
 
 
-def _build_decoy(tag: str) -> dict:
+def _build_decoy(tag: str, configured=None) -> dict:
     """Decoy-outbound с тегом tag. Если задан config.SUB_JSON_DECOY_URI —
     строим из этого реального URI (реальный reality-endpoint: нода узнаёт свой
     pbk/sid → нет «received real certificate»; с рабочим uid ещё и пингуется).
     Иначе — синтетический decoy (reality на 127.0.0.1, показывается нерабочим).
     В обоих случаях decoy вне observatory/балансировщика (см. build_profile)."""
-    uri = (config.SUB_JSON_DECOY_URI or "").strip()
+    uri = (configured or "").strip()
     if uri:
         ob = uri_to_outbound(uri, tag=tag)
         if ob:
@@ -1370,7 +1370,7 @@ def build_profile(shown_name: str, uris: list[str], client_kind: str,
                   happ_routing: dict | None = None,
                   cdn_reserve: dict | None = None,
                   overrides: dict | None = None,
-                  user_agent: str = "", keep_geo: bool = False, *, prepared: list[dict] | None = None) -> dict | None:
+                  user_agent: str = "", keep_geo: bool = False, *, prepared: list[dict] | None = None, decoy_uri=None) -> dict | None:
     """Один контейнер (элемент массива подписки) для одного сервера.
     Возвращает None если не удалось собрать ни одного outbound'а.
 
@@ -1431,7 +1431,7 @@ def build_profile(shown_name: str, uris: list[str], client_kind: str,
 
     outbounds: list[dict] = list(proxies)
     if use_decoy:
-        decoy = _build_decoy(shown_name)
+        decoy = _build_decoy(shown_name,decoy_uri)
         if client_kind == "incy":       # meta.serverDescription — только INCY
             decoy["meta"] = {"serverDescription": _SERVER_SUBTITLE}
         outbounds.insert(0, decoy)      # первым — источник имени/бейджа клиента
@@ -1875,7 +1875,7 @@ def build_connection_profile(shown_name: str, uri: str, client_kind: str,
                              overrides: dict | None = None,
                              telegram_only: bool = False,
                              inbound_protocol: str | None = None,
-                             user_agent: str = "", keep_geo: bool = False) -> dict | None:
+                             user_agent: str = "", keep_geo: bool = False, *, prepared=None) -> dict | None:
     """Пулы v2: контейнер «пула подключений» — ЕДИНСТВЕННЫЙ outbound (одно
     подключение наименее нагруженного сервера пула), БЕЗ observatory/balancer/
     пинга (он не нужен на одном подключении). JSON-формат.
@@ -1887,7 +1887,7 @@ def build_connection_profile(shown_name: str, uri: str, client_kind: str,
 
     overrides (пер-пул) влияют только на policy + routing_ref (балансировщика
     тут нет). None → глобальный конфиг. Возвращает None если uri не распарсился."""
-    ob = uri_to_outbound(uri, tag="")
+    ob = copy.deepcopy(prepared) if prepared else uri_to_outbound(uri, tag="")
     if not ob:
         return None
     conn_tag = shown_name if client_kind == "incy" else (ob.get("protocol", "proxy") + "-0")

@@ -106,13 +106,11 @@ RIGHTS = """
  SELECT s.id sid, s.device_id did,s.user_id,s.revision,s.link_version,s.sync_state,
         p.id period_id,p.tier,p.ends_at,d.panel_email,d.assigned_server_ids,
         b.slot_revision,b.slot_profile_hours,b.slot_force_hours,b.slot_rotate_hours,
-        (p.starts_at<=statement_timestamp() AND statement_timestamp()<p.ends_at
-         AND NOT coalesce(d.is_paused,false) AND NOT coalesce(u.is_deleted,false)
-         AND NOT u.subscription_stopped AND NOT u.is_frozen AND NOT u.is_chargeback_banned
-         AND s.sync_state IN ('ready','partial')) allowed
+        r.access,(r.access='FULL' AND s.sync_state IN ('ready','partial')) allowed
  FROM subscriptions s JOIN subscription_periods p ON p.id=s.active_period_id
  JOIN devices d ON d.id=s.device_id JOIN users u ON u.user_id=d.user_id
  JOIN billing_settings b ON b.id=1
+ JOIN subscription_rights r ON r.id=s.id
  WHERE s.id=$1 AND s.slot_mode
 """
 
@@ -124,7 +122,7 @@ async def admit(c, sid, token, fp):
         row = await c.fetchrow(RIGHTS + " FOR UPDATE OF s,d", sid)
         if not row or not hmac.compare_digest(token, link(sid,row["link_version"])):
             return 404, None
-        if not row["allowed"]:
+        if not row["allowed"] and row["access"]!="LIFELINE":
             return 403, None
         did = row["did"]
         if not hwid or len(hwid)>64 or await c.fetchval("""
@@ -139,6 +137,13 @@ async def admit(c, sid, token, fp):
             FROM subscription_slots WHERE subscription_id=$1 AND hwid_hash=$2 AND revoked_at IS NULL
             FOR UPDATE
         """,sid,hashed,row["slot_rotate_hours"])
+        if row["access"]=="LIFELINE":
+            from stores import lifeline
+            if not item:
+                return 0,None
+            if not await lifeline.request_grant(c,item["id"]):
+                return 503,None
+            return 202,(item["id"],row["link_version"])
         if item:
             slot = item["id"]
             if item["rotate"]:

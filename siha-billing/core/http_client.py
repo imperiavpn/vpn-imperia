@@ -124,6 +124,62 @@ class RoutedClient:
                     raise httpx.ProxyError("Ошибка запроса через прокси мастера.") from None
                 previous = node
 
+    async def pinned_get(self, url, address, headers, limit):
+        """Geo only. CONNECT uses the verified IP, TLS and Host use the original DNS name.
+
+        HTTPX's HTTPS proxy transport uses the CONNECT target for SNI. Use the
+        existing TLS CONNECT channel to keep identity separate from resolution.
+        """
+        from core import proxy_transport, service_routes
+        import asyncio
+        import ipaddress
+        import ssl
+        import h11
+        if self.kind!="geo" or self.override!="master_proxy":
+            raise ValueError("geo_proxy_required")
+        u=httpx.URL(url)
+        ip=ipaddress.IPv4Address(address)
+        if not ip.is_global or ip.is_multicast or u.scheme!="https" or u.port or u.userinfo:
+            raise ValueError("geo_destination")
+        async with asyncio.timeout(self.options.get("timeout",30)):
+            node=await service_routes.select(self.kind,self.override,connection=self.connection)
+            if not node:
+                raise httpx.ProxyError("geo_proxy_unavailable")
+            reader,writer=await proxy_transport.connect(node,str(ip),443)
+            try:
+                context=await asyncio.to_thread(ssl.create_default_context)
+                await writer.start_tls(context,server_hostname=u.host,ssl_handshake_timeout=8)
+                wire=h11.Connection(h11.CLIENT,max_incomplete_event_size=32768)
+                req=h11.Request(method="GET",target=u.raw_path,headers=list({
+                    "Host":u.raw_host,"Connection":"close","Accept-Encoding":"identity",
+                    "User-Agent":"GeoSync/1",**headers}.items()))
+                writer.write(wire.send(req)+wire.send(h11.EndOfMessage()))
+                await writer.drain()
+                data=bytearray()
+                while True:
+                    event=wire.next_event()
+                    if event is h11.NEED_DATA:
+                        wire.receive_data(await reader.read(65536))
+                    elif isinstance(event,h11.Response):
+                        status=event.status_code
+                        meta=httpx.Headers(event.headers)
+                        if status!=200:
+                            return status,meta,b""
+                        if meta.get("content-encoding","identity")!="identity":
+                            raise ValueError("geo_encoding")
+                        if int(meta.get("content-length",0))>limit:
+                            raise ValueError("geo_too_large")
+                    elif isinstance(event,h11.Data):
+                        if len(data)+len(event.data)>limit:
+                            raise ValueError("geo_too_large")
+                        data.extend(event.data)
+                    elif isinstance(event,h11.EndOfMessage):
+                        return status,meta,bytes(data)
+                    elif not isinstance(event,h11.InformationalResponse):
+                        raise ValueError("geo_invalid_response")
+            finally:
+                writer.close()
+
     async def get(self,url,**kwargs):
         return await self.request("GET",url,**kwargs)
 

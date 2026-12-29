@@ -39,6 +39,8 @@ class _FakePool:
 
 
 def _set_db(monkeypatch, row):
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr(web.app_links,"_beta",AsyncMock(return_value=True))
     monkeypatch.setattr(web.app.state, "db", _FakePool(row), raising=False)
 
 

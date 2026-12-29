@@ -183,7 +183,7 @@ async def _happ_crypt5(sub_url: str) -> str | None:
             return None
         return link
     except Exception as e:
-        log.warning("happ crypt5 api fail: %s — фолбэк на сырой QR", e)
+        log.warning("happ crypt5 api fail: %s — фолбэк на сырой QR",type(e).__name__)
         return None
 
 
@@ -199,6 +199,27 @@ async def _build_happ(sub_url: str, crypto: bool | None = None) -> AppLink:
 
 
 # ──────────── публичный API ────────────
+async def _beta():
+    """Never use a stale enabled flag for an external transmission."""
+    import asyncio
+    from core import db
+    try:
+        async with asyncio.timeout(2):
+            pool=await db.get_pool()
+            return bool(await pool.fetchval("SELECT links_beta FROM billing_settings WHERE id=1"))
+    except Exception as exc:
+        log.error("Link policy unavailable: %s",type(exc).__name__)
+        return False
+
+
+def _plain(app_id,sub_url):
+    if app_id=="incy":
+        return _build_incy(sub_url,False)
+    if app_id=="v2raytun":
+        return _build_v2raytun(sub_url,False)
+    return AppLink(None,sub_url,False,"plain")
+
+
 async def build_app_link(app_id: str, sub_url: str, os: str | None = None,
                          crypto: bool | None = None) -> AppLink:
     """Строит ссылку/QR под приложение. Никогда не бросает — при любой ошибке
@@ -206,6 +227,8 @@ async def build_app_link(app_id: str, sub_url: str, os: str | None = None,
 
     crypto: None → как в бизнес-флагах APP_LINK_*_ENABLED (боевое поведение);
     True/False → форсировать крипто/обычную ссылку (для debug-превью в админке)."""
+    if crypto is False or not await _beta():
+        return _plain(app_id,sub_url)
     try:
         if app_id == "incy":
             return _build_incy(sub_url, crypto)
@@ -228,6 +251,8 @@ async def build_app_link_cached(device_id: str, app_id: str, sub_url: str,
 
     HAPP transient-фолбэк (method='plain' — API был недоступен) НЕ кэшируем,
     чтобы при следующем показе повторить попытку к API. Никогда не бросает."""
+    if not await _beta():
+        return _plain(app_id,sub_url)
     try:
         from stores import sub_cache
 
@@ -241,7 +266,7 @@ async def build_app_link_cached(device_id: str, app_id: str, sub_url: str,
             try:
                 return AppLink(**cached)
             except Exception:
-                pass  # битый/устаревший формат кэша — пересоберём
+                log.warning("Invalid cached app link")
     except Exception as e:
         log.debug("applink cache read fail (%s/%s): %s", device_id, app_id, e)
 
