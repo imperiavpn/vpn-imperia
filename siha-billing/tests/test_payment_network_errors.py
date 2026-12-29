@@ -53,7 +53,7 @@ async def test_create_payment_timeout_journals_kind_and_keeps_user_message(monke
         async def post(self, *a, **kw):
             raise httpx.ConnectTimeout("")
 
-    async def fake_client():
+    async def fake_client(kind=None):
         return _Client()
 
     async def fake_log_error(message, **kw):
@@ -81,7 +81,7 @@ async def test_journal_failure_never_breaks_payment_error(monkeypatch):
         async def post(self, *a, **kw):
             raise httpx.ConnectError("[Errno -3] Temporary failure in name resolution")
 
-    async def fake_client():
+    async def fake_client(kind=None):
         return _Client()
 
     async def broken_log_error(*a, **kw):

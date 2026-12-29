@@ -1,101 +1,87 @@
-"""Сессия aiogram через прокси-ноду + сторож переключения (ноя-2026).
-
-Зачем. `PROXY_URL` указывал на ОДНУ ноду, а aiogram держит её адрес внутри сессии на
-всю жизнь процесса: нода умерла (сняли/переустановили/ТСПУ) — бот МОЛЧА перестаёт
-получать апдейты, пока кто-то не заметит и не перезапустит юнит. Телеграм в РФ закрыт,
-так что без прокси бот не работает вовсе.
-
-Что делаем: сессию поднимаем на ноде из пула (`stores/proxy_pool`), а фоновый сторож
-раз в `BOT_PROXY_WATCH_SEC` проверяет `getMe`. Две неудачи подряд → ноду помечаем
-нерабочей (пул выберет следующую и проверит её) и ПОДМЕНЯЕМ сессию у живого `Bot` —
-без рестарта юнита и без потери polling-цикла.
-
-Стоимость: один `getMe` раз в 2 минуты на процесс (не на юзера) — в бюджете проекта.
-`BOT_PROXY_WATCH_SEC=0` или пустой `PROXY_URL` → сторож не запускается.
-Используют оба бота: `bot/bot.py` и `bot/support_bot.py`.
-"""
-from __future__ import annotations
-
+"""Native Telegram HTTPS proxy session. A generation change drains the old connector."""
 import asyncio
-import logging
-
-from core import config, http_client
-
-log = logging.getLogger(__name__)
-
-_FAILS_TO_SWITCH = 2          # подряд, чтобы одиночный сбой сети не дёргал ноду
-_tasks: set = set()
-
-
-def make_session(proxy: str):
-    """AiohttpSession через `proxy` (пусто → None: прямое подключение)."""
-    from aiogram.client.session.aiohttp import AiohttpSession
-    return AiohttpSession(proxy=proxy) if proxy else AiohttpSession()
+from contextlib import asynccontextmanager
+import aiohttp
+import httpx
+from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.exceptions import TelegramNetworkError
+from core import service_routes
+from stores import proxy_pool
 
 
-async def make_bot(token: str, *, label: str = "bot"):
-    """`Bot` на прокси-ноде из пула (или на `PROXY_URL`, если пул выключен).
-    Возвращает (bot, proxy). URL прокси НЕ логируем целиком — в нём пароль."""
+class RoutedSession(AiohttpSession):
+    def __init__(self, kind, **kwargs):
+        super().__init__(**kwargs)
+        self.kind = kind
+        self._active = None
+        self._users = {}
+        self._lock = asyncio.Lock()
+
+    @asynccontextmanager
+    async def lease(self):
+        async with self._lock:
+            try:
+                node = await service_routes.select(self.kind)
+            except Exception:
+                old = self._session
+                self._session = self._active = None
+                if old and not self._users.get(old):
+                    await old.close()
+                raise
+            if self._session is None or self._session.closed or node != self._active:
+                old = self._session
+                options = {}
+                if node:
+                    options.update(proxy=node.url, proxy_auth=aiohttp.BasicAuth(node.user,node.password))
+                self._session = aiohttp.ClientSession(trust_env=False, **options)
+                self._active = node
+                if old and not self._users.get(old):
+                    await old.close()
+            session = self._session
+            self._users[session] = self._users.get(session,0)+1
+        try:
+            yield session
+        except (aiohttp.ClientConnectionError, aiohttp.ClientHttpProxyError, TimeoutError):
+            await proxy_pool.failed(node)
+            raise
+        finally:
+            self._users[session] -= 1
+            if not self._users[session]:
+                self._users.pop(session)
+                if session is not self._session:
+                    await session.close()
+
+    async def close(self):
+        async with self._lock:
+            sessions = set(self._users)
+            if self._session:
+                sessions.add(self._session)
+            self._session = self._active = None
+            await asyncio.gather(*(s.close() for s in sessions))
+
+    async def make_request(self, bot, method, timeout=None):
+        url = self.api.api_url(token=bot.token,method=method.__api_method__)
+        try:
+            async with self.lease() as session:
+                async with session.post(url,data=self.build_form_data(bot=bot,method=method),
+                                        timeout=self.timeout if timeout is None else timeout,
+                                        allow_redirects=False) as response:
+                    body = await response.text()
+        except (aiohttp.ClientError, httpx.HTTPError, TimeoutError, OSError):
+            raise TelegramNetworkError(method=method,message="Telegram connection unavailable") from None
+        return self.check_response(bot=bot,method=method,status_code=response.status,content=body).result
+
+    async def stream_content(self,url,headers=None,timeout=30,chunk_size=65536,raise_for_status=True):
+        try:
+            async with self.lease() as session:
+                async with session.get(url,headers=headers,timeout=timeout,allow_redirects=False,
+                                       raise_for_status=raise_for_status) as response:
+                    async for chunk in response.content.iter_chunked(chunk_size):
+                        yield chunk
+        except (aiohttp.ClientError,httpx.HTTPError,TimeoutError,OSError):
+            raise aiohttp.ClientConnectionError("Telegram download unavailable") from None
+
+
+async def make_bot(token: str, *, kind="bot"):
     from aiogram import Bot
-    proxy = await http_client.resolve_proxy()
-    if proxy:
-        bot = Bot(token=token, session=make_session(proxy))
-        log.info("%s: Telegram через прокси-ноду %s", label, proxy.split("@")[-1])
-    else:
-        bot = Bot(token=token)
-        log.info("%s: прямое подключение к Telegram", label)
-    return bot, proxy
-
-
-def _interval() -> float:
-    try:
-        return float(getattr(config, "BOT_PROXY_WATCH_SEC", 120) or 0)
-    except (TypeError, ValueError):
-        return 120.0
-
-
-def start_proxy_watch(bot, proxy: str, *, label: str = "bot") -> None:
-    """Запустить сторож (no-op, если прокси не используется или интервал 0).
-    Ссылку на задачу держим — иначе GC соберёт её молча."""
-    interval = _interval()
-    if not proxy or interval <= 0:
-        return
-    task = asyncio.get_event_loop().create_task(_watch(bot, proxy, interval, label))
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
-    log.info("%s: сторож прокси-ноды каждые %.0fс", label, interval)
-
-
-async def _watch(bot, proxy: str, interval: float, label: str) -> None:
-    from stores import proxy_pool
-    fails = 0
-    while True:
-        await asyncio.sleep(interval)
-        try:
-            await bot.get_me()
-            fails = 0
-            continue
-        except Exception as e:                          # noqa: BLE001 — сторож не должен падать
-            fails += 1
-            log.warning("%s: Telegram недоступен (%s), подряд %d", label, type(e).__name__, fails)
-        if fails < _FAILS_TO_SWITCH:
-            continue
-        try:
-            await proxy_pool.mark_bad(proxy, f"{label}: getMe недоступен")
-            new = await http_client.resolve_proxy()
-            if new and new != proxy:
-                old_session = bot.session
-                bot.session = make_session(new)
-                proxy = new
-                fails = 0
-                log.warning("%s: переключился на прокси-ноду %s", label, new.split("@")[-1])
-                try:
-                    await old_session.close()
-                except Exception:                       # noqa: BLE001
-                    pass
-            else:
-                log.warning("%s: другой живой прокси-ноды нет — продолжаю на текущей", label)
-                fails = 0                               # не долбим mark_bad каждый цикл
-        except Exception as e:                          # noqa: BLE001
-            log.warning("%s: не смог переключить прокси (%r)", label, e)
-            fails = 0
+    return Bot(token=token, session=RoutedSession(kind))

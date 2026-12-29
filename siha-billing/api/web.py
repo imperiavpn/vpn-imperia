@@ -3299,8 +3299,9 @@ async def _ensure_geo_file(name: str, path: Path) -> bool:
             _GEO_DIR.mkdir(parents=True, exist_ok=True)
             # proxy=None → напрямую; иначе через наш заграничный узел (сервер в
             # РФ может не доставать github/зеркало сам).
-            async with httpx.AsyncClient(
-                timeout=30.0, follow_redirects=True, proxy=config.GEO_FETCH_PROXY,
+            from core.http_client import RoutedClient
+            async with RoutedClient("geo",
+                timeout=30.0, follow_redirects=True,
             ) as cl:
                 resp = await cl.get(url)
                 resp.raise_for_status()
@@ -6489,7 +6490,7 @@ async def node_notify_relay(request: Request):
         payload["parse_mode"] = clean["parse_mode"]
     try:
         from core import http_client
-        client = await http_client.get_external_client()
+        client = await http_client.get_external_client("install-log")
         resp = await client.post(
             f"{_TG_API_BASE}/bot{bot_token}/sendMessage",
             data=payload, timeout=15.0)
@@ -6931,9 +6932,9 @@ async def api_support_file(msg_id: int, request: Request):
         return JSONResponse({"status": "error", "msg": "processing"}, status_code=404)
     fname = _support_safe_filename(row.get("file_name"), int(msg_id))
     import httpx
-    proxy = config.PROXY_URL or None
+    from core.http_client import RoutedClient
     try:
-        async with httpx.AsyncClient(timeout=30.0, proxy=proxy) as cli:
+        async with RoutedClient('support',timeout=30.0) as cli:
             gf = await cli.get(f"https://api.telegram.org/bot{token}/getFile",
                                params={"file_id": file_id})
             j = gf.json()
@@ -6947,7 +6948,7 @@ async def api_support_file(msg_id: int, request: Request):
                                     status_code=502)
             data = fr.content
     except Exception as e:                                 # noqa: BLE001
-        log.warning("support file proxy fail (msg=%s): %s", msg_id, e)
+        log.warning("support file proxy fail (msg=%s): %s", msg_id, type(e).__name__)
         return JSONResponse({"status": "error", "msg": "fetch failed"}, status_code=502)
     headers = {"X-Content-Type-Options": "nosniff",
                "Cache-Control": "private, max-age=86400"}

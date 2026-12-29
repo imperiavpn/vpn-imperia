@@ -99,8 +99,8 @@ async def _send_one(client: httpx.AsyncClient, token: str, payload: dict) -> tup
             return False, body2.get("description", f"HTTP {r2.status_code}")
         return False, body.get("description", f"HTTP {r.status_code}")
     except Exception as e:
-        _state["last_error"] = str(e)[:200]
-        return False, f"{type(e).__name__}: {e}"
+        _state["last_error"] = type(e).__name__
+        return False, f"{type(e).__name__}: Telegram unavailable"
 
 
 async def _handle_failure(uid: int, err_desc: str) -> None:
@@ -148,7 +148,7 @@ async def _run(text: str, buttons: list[dict] | None = None) -> None:
     try:
         # Общий external-клиент (singleton, НЕ закрываем async with — его держат
         # и уведомления). api.telegram.org проксируется через PROXY_URL host-mount'ом.
-        client = await http_client.get_external_client()
+        client = await http_client.get_external_client("bot")
         for user_id, tg_id in recipients:
             payload = {
                 "chat_id": int(tg_id), "text": text,      # ⚠️ tg_id, НЕ user_id

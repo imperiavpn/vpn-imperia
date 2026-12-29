@@ -38,3 +38,12 @@
 @media(max-width:540px){#owner-panel .op-author{grid-template-columns:1fr}#owner-panel .op-git textarea{font-size:16px}}
 #owner-panel .op-secret{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:6px 0 14px;color:#a6b8ce;font-size:13px}
 #owner-panel .op-secret button{height:32px}
+
+#owner-panel .op-route { max-width:100%; min-width:0; color-scheme:dark; }
+#owner-panel .op-active-proxy { color:#4ade80; }
+#owner-panel details summary { cursor:pointer; padding:14px 0 4px; }
+#owner-panel .op-proxy-report:empty { display:none; }
+#owner-panel .op-cf-warning { padding:12px; background:#392d19; border:1px solid #846330; border-radius:9px; color:#ffe2a6; }
+#owner-panel .op-cf-warning p { margin:0; }
+#owner-panel .op-cf-warning label { display:flex; gap:9px; align-items:center; margin:10px 0 0; cursor:pointer; }
+#owner-panel .op-cf-warning input[type=checkbox] { width:17px; height:17px; margin:0; flex:none; accent-color:#d89d43; }

@@ -207,7 +207,7 @@ async def _send_telegram(tg_id: int, html_text: str,
     if reply_markup:
         payload["reply_markup"] = reply_markup
     try:
-        client = await http_client.get_external_client()
+        client = await http_client.get_external_client("alerts" if message_thread_id else "bot")
         r = await client.post(f"{_TG_API}/bot{token}/sendMessage",
                               json=payload, timeout=10.0)
         body = {}
@@ -219,7 +219,7 @@ async def _send_telegram(tg_id: int, html_text: str,
             return True, ""
         return False, body.get("description") or f"HTTP {r.status_code}"
     except Exception as e:
-        return False, f"{type(e).__name__}: {e}"
+        return False, f"{type(e).__name__}: Telegram unavailable"
 
 
 async def _send_telegram_with_retry(
@@ -254,7 +254,8 @@ async def _send_telegram_with_retry(
         ok, err = await sender(int(tg_id), html_text,
                                reply_markup=reply_markup,
                                message_thread_id=message_thread_id)
-        if ok or not _is_network_error(err):
+        # A POST may already be accepted. Only connection establishment is safe to repeat.
+        if ok or not _is_network_error(err) or not err.startswith(("ConnectTimeout:", "ConnectError:")):
             return ok, err
         if i < n - 1:
             log.info("TG send transient fail (attempt %d/%d), retry: %s",

@@ -83,7 +83,14 @@ async def _send(msg: EmailMessage) -> None:
     else:
         kwargs["use_tls"] = config.SMTP_USE_TLS
     try:
-        await aiosmtplib.send(msg, **kwargs)
+        from core import service_routes, proxy_transport
+        node = await service_routes.select("smtp")
+        if node:
+            await proxy_transport.smtp(node,msg,kwargs)
+        else:
+            await aiosmtplib.send(msg, **kwargs)
+    except httpx.ProxyError:
+        raise MailError("Недоступен прокси мастера для SMTP.") from None
     except aiosmtplib.SMTPAuthenticationError as e:
         log.error("SMTP auth failed (host=%s user=%s): %s",
                   config.SMTP_HOST, config.SMTP_USER, e)
@@ -123,7 +130,7 @@ async def _send_via_resend(to_email: str, subject: str, body: str) -> None:
     try:
         from core import http_client
 
-        client = await http_client.get_external_client()
+        client = await http_client.get_external_client("resend")
         r = await client.post(
             "https://api.resend.com/emails",
             headers={
@@ -161,7 +168,7 @@ async def _send_via_unisender(to_email: str, subject: str, body: str) -> None:
     try:
         from core import http_client
 
-        client = await http_client.get_external_client()
+        client = await http_client.get_external_client("unisender")
         r = await client.post(
             "https://go1.unisender.ru/ru/transactional/api/v1/email/send.json",
             headers={

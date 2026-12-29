@@ -110,7 +110,21 @@ def active_branch(root=None):
     raise ValueError("Рабочая ветка не определена. Проверьте репозиторий и состояние HEAD.")
 
 
-def execute(data, operation, root=None, *, dry_run=False):
+def execute(data, operation, root=None, *, dry_run=False, route=None):
+    from core import service_routes
+    if (route or service_routes.route("git"))=="master_proxy":
+        from core import proxy_transport
+        import asyncio
+        def run(port):
+            return _execute(data,operation,root,dry_run=dry_run,port=port)
+        try:
+            return asyncio.run(proxy_transport.git(run,data["method"]=="ssh"))
+        except Exception:
+            raise ValueError("GitHub недоступен через прокси мастера. Проверьте пул и профиль.") from None
+    return _execute(data,operation,root,dry_run=dry_run)
+
+
+def _execute(data, operation, root=None, *, dry_run=False,port=None):
     """Use only the configured destination. Never persist credentials, identity or remote."""
     env = environment()
     url = data["repository"]
@@ -140,6 +154,11 @@ def execute(data, operation, root=None, *, dry_run=False):
             auth = base64.b64encode(("x-access-token:" + data["secret"]).encode())
             header = b'[http "' + url.encode() + b'"]\n\textraHeader = Authorization: Basic ' + auth + b'\n'
             args += ["-c", "include.path=" + _memory(secret, header)]
+        if port:
+            if data["method"]=="ssh":
+                env["GIT_SSH_COMMAND"] += f" -o Hostname=127.0.0.1 -o HostKeyAlias=github.com -p {port}"
+            else:
+                args += ["-c",f"http.proxy=http://127.0.0.1:{port}"]
         if operation == "ls-remote":
             args += ["ls-remote", "--exit-code", "--refs", url, ref]
         elif operation == "pull":

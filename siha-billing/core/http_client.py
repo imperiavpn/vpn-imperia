@@ -33,7 +33,6 @@ import logging
 
 import httpx
 
-from core import config
 
 
 log = logging.getLogger("http_client")
@@ -59,6 +58,7 @@ async def get_xray_client() -> httpx.AsyncClient:
         # заново делает TCP+TLS к дальней ноде (на лоссовом RU→US/FI пути → ConnectTimeout).
         # Поднимаем (config, деф. 30с) — переживает паузу внутри одного веера и
         # провижн-пачки, не превышает nginx keepalive_timeout ноды. См. config.py.
+        from core import config
         _ka = float(getattr(config, "XRAY_KEEPALIVE_EXPIRY_SEC", 30) or 30)
         _xray_client = httpx.AsyncClient(
             verify=False,
@@ -83,112 +83,67 @@ async def close_xray_client() -> None:
     _xray_client = None
 
 
-# ──────────── External HTTPS client ────────────
-# Один singleton для всех внешних API'шек с валидным TLS:
-# Telegram (broadcast), Resend/Unisender (mail), hCaptcha (captcha),
-# Platega (payments). verify=True (это публичные сервисы с настоящими
-# сертификатами). Per-request timeout через timeout= параметр.
-_external_client: httpx.AsyncClient | None = None
-_external_proxy: str = ""                      # с каким прокси создан _external_client
-_proxy_clients: dict[str, httpx.AsyncClient] = {}   # «всё через прокси», по URL прокси
+# Resolve at request time, including on long-lived broadcast clients.
+class RoutedClient:
+    def __init__(self, kind, *, override=None, direct_address=None, connection=None, **options):
+        self.connection = connection
+        self.direct_address = direct_address
+        self.kind, self.override, self.options = kind, override, options
 
+    async def __aenter__(self):
+        return self
 
-async def resolve_proxy() -> str:
-    """Прокси для внешних запросов: живая нода из пула (`stores.proxy_pool`) либо
-    `PROXY_URL` как раньше. Пула нет/выключен/ошибка → `PROXY_URL`. Lazy-импорт —
-    core не должен зависеть от stores на уровне модуля."""
-    try:
+    async def __aexit__(self, *exc):
+        pass
+
+    async def request(self, method, url, **kwargs):
+        from core import service_routes
         from stores import proxy_pool
-        return (await proxy_pool.current_proxy()) or ""
-    except Exception as e:                      # noqa: BLE001 — прокси не должен ронять запрос
-        log.warning("resolve_proxy: %r — беру PROXY_URL", e)
-        return (getattr(config, "PROXY_URL", "") or "")
-
-
-async def get_via_proxy_client(proxy: str) -> httpx.AsyncClient:
-    """Клиент, у которого ВЕСЬ трафик идёт через `proxy` (а не только РФ-блокнутые
-    хосты, как у `get_external_client`). Нужен, когда целевой API сам стал недоступен
-    из РФ (Platega за DDoS-Guard, ноя-2026). Singleton на каждый URL прокси — чтобы
-    ретраи переиспользовали соединение, а не платили TLS-handshake каждый раз."""
-    cl = _proxy_clients.get(proxy)
-    if cl is None or cl.is_closed:
-        cl = httpx.AsyncClient(
-            proxy=proxy, timeout=20.0,
-            limits=httpx.Limits(max_connections=20, max_keepalive_connections=5),
-        )
-        _proxy_clients[proxy] = cl
-        log.info("external HTTP client via proxy %s", proxy.split('@')[-1])
-    return cl
-
-
-async def close_via_proxy_clients() -> None:
-    """Закрыть все «через прокси» клиенты (смена ноды / shutdown / тесты)."""
-    for cl in list(_proxy_clients.values()):
-        if not cl.is_closed:
+        kind = "cloudflare" if httpx.URL(url).host=="api.cloudflare.com" else self.kind
+        previous = None
+        for attempt in range(2):
+            node = await service_routes.select(kind,self.override,connection=self.connection)
+            if attempt and (node is None or node == previous):
+                raise httpx.ProxyError("Нет альтернативного прокси мастера.")
             try:
-                await cl.aclose()
-            except Exception:                   # noqa: BLE001
-                pass
-    _proxy_clients.clear()
+                options = self.options.copy()
+                if node is not None:
+                    # An explicit transport can bypass proxy mounts. Never mix them.
+                    options.pop("transport", None)
+                    options["proxy"] = node.proxy()
+                elif self.direct_address and not options.get("transport"):
+                    options["transport"] = httpx.AsyncHTTPTransport(
+                        local_address=self.direct_address, trust_env=False)
+                async with httpx.AsyncClient(trust_env=False, **options) as client:
+                    return await client.request(method,url,**kwargs)
+            except (httpx.NetworkError,httpx.ProxyError,httpx.TimeoutException,httpx.RemoteProtocolError):
+                if node is None:
+                    raise
+                await proxy_pool.failed(node, connection=self.connection)
+                if attempt or method not in ("GET","HEAD"):
+                    raise httpx.ProxyError("Ошибка запроса через прокси мастера.") from None
+                previous = node
+
+    async def get(self,url,**kwargs):
+        return await self.request("GET",url,**kwargs)
+
+    async def post(self,url,**kwargs):
+        return await self.request("POST",url,**kwargs)
+
+    async def patch(self,url,**kwargs):
+        return await self.request("PATCH",url,**kwargs)
+
+    async def delete(self,url,**kwargs):
+        return await self.request("DELETE",url,**kwargs)
 
 
-def _external_proxied_hosts(proxy: str, telegram: bool) -> list[str]:
-    """Список заблокированных в РФ хостов, которые надо гнать через PROXY_URL.
-    Чистая функция (тест `tests/test_external_proxied_hosts.py`): без прокси —
-    пусто (все external ходят напрямую); с прокси — cloudflare-челлендж и,
-    при `telegram`, api.telegram.org (иначе notify_user → _send_telegram
-    падает в ConnectTimeout и молча уходит в email-fallback)."""
-    if not proxy:
-        return []
-    hosts = ["challenges.cloudflare.com"]
-    if telegram:
-        hosts.append("api.telegram.org")
-    return hosts
+async def get_external_client(kind="cloudflare"):
+    return RoutedClient(kind, timeout=20.0)
 
 
-async def get_external_client() -> httpx.AsyncClient:
-    """Singleton AsyncClient для внешних HTTPS-сервисов. Дефолтный
-    timeout 20s, override через timeout= параметр в .get/.post.
-
-    Прокси (config.PROXY_URL, тот же что у бота) применяется ТОЛЬКО к
-    заблокированным в РФ хостам: challenges.cloudflare.com и api.telegram.org
-    (последний — при PROXY_TELEGRAM_API=True, дефолт; иначе уведомления
-    падали в ConnectTimeout и молча уходили в email-fallback).
-    Остальные external (Platega, Resend, Unisender, и т.д.) ходят
-    напрямую — поведение не меняется."""
-    global _external_client, _external_proxy
-    proxy = await resolve_proxy()
-    # Прокси-нода сменилась (пул переключился на живую) → пересобираем клиент:
-    # mounts зашиты в transport при создании, на лету их не поменять.
-    if (_external_client is not None and not _external_client.is_closed
-            and proxy != _external_proxy):
-        log.info("external HTTP client: смена прокси-ноды → пересоздаю клиент")
-        await close_external_client()
-    if _external_client is None or _external_client.is_closed:
-        limits = httpx.Limits(max_connections=50, max_keepalive_connections=10)
-        mounts: dict = {}
-        proxied_hosts = _external_proxied_hosts(
-            proxy, getattr(config, "PROXY_TELEGRAM_API", True))
-        if proxied_hosts:
-            transport = httpx.AsyncHTTPTransport(proxy=proxy, limits=limits)
-            for host in proxied_hosts:
-                mounts[f"all://{host}"] = transport
-            log.info("external HTTP client: proxy %s for %s",
-                     proxy.split('@')[-1] if '@' in proxy else proxy,
-                     ", ".join(proxied_hosts))
-        _external_client = httpx.AsyncClient(
-            limits=limits, timeout=20.0,
-            mounts=mounts or None,
-        )
-        _external_proxy = proxy
-        log.info("external HTTP client initialised (singleton)")
-    return _external_client
+async def close_external_client():
+    pass
 
 
-async def close_external_client() -> None:
-    global _external_client, _external_proxy
-    _external_proxy = ""
-    if _external_client is not None and not _external_client.is_closed:
-        await _external_client.aclose()
-        log.info("external HTTP client closed")
-    _external_client = None
+async def close_via_proxy_clients():
+    pass

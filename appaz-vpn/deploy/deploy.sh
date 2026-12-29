@@ -184,7 +184,7 @@ ask_yn "[2/7] sysctl-hardening (защита ядра от SYN-flood/MITM)" Y &&
 ask_yn "[3/7] ufw + правила (открыть стандартные порты)"       Y && INSTALL_UFW=1 || INSTALL_UFW=0
 ask_yn "[4/7] nginx 1.30 + acme.sh + Let's Encrypt сертификат" Y && INSTALL_NGINX=1 || INSTALL_NGINX=0
 ask_yn "[5/7] 3x-ui панель (выбор SQLite/PostgreSQL в установщике)" Y && INSTALL_XUI=1 || INSTALL_XUI=0
-ask_yn "[6/7] 3proxy (HTTP-релей с whitelist+пароль)"           N && INSTALL_3PROXY=1 || INSTALL_3PROXY=0
+ask_yn "[6/7] 3proxy (HTTPS с whitelist и паролем)"           N && INSTALL_3PROXY=1 || INSTALL_3PROXY=0
 ask_yn "[7/7] fail2ban + наши nginx-фильтры"                    Y && INSTALL_FAIL2BAN=1 || INSTALL_FAIL2BAN=0
 
 # Мост (bridge) не нуждается в 3proxy — принудительно выключаем.
@@ -273,6 +273,8 @@ fi
 
 if [ "$INSTALL_3PROXY" = "1" ]; then
     step "Параметры 3proxy"
+    [[ "$INSTALL_NGINX" == 1 || ( -n "$DOMAIN" && -s /etc/ssl/private/cert.crt && -s /etc/ssl/private/private.key ) ]] ||
+        { err "Для HTTPS-прокси выберите установку nginx с сертификатом или укажите домен уже установленного сертификата"; exit 1; }
     if managed; then
         command -v systemd-creds >/dev/null && systemd-creds --help | grep -q 'encrypt' ||
             { err "Для 3proxy нужен systemd-creds с поддержкой encrypt"; exit 1; }
@@ -307,7 +309,7 @@ echo "  sysctl-хардненинг: $([ "$INSTALL_SYSCTL" = "1" ] && echo ДА 
 if [ "$INSTALL_UFW" = "1" ]; then echo "  ufw:               ДА (SSH-порт=$SSH_PORT)"; else echo "  ufw:               нет"; fi
 if [ "$INSTALL_NGINX" = "1" ]; then echo "  nginx + LE:        ДА (домен=$DOMAIN, метод=$SSL_METHOD)"; else echo "  nginx + LE:        нет"; fi
 echo "  3x-ui:             $([ "$INSTALL_XUI" = "1" ] && echo ДА || echo нет)"
-if [ "$INSTALL_3PROXY" = "1" ]; then echo "  3proxy:            ДА (логин=$PROXY_USER, whitelist=$PROXY_ALLOWED_IP)"; else echo "  3proxy:            нет"; fi
+if [ "$INSTALL_3PROXY" = "1" ]; then echo "  3proxy:            HTTPS, 8888 (whitelist=$PROXY_ALLOWED_IP)"; else echo "  3proxy:            нет"; fi
 echo "  fail2ban:          $([ "$INSTALL_FAIL2BAN" = "1" ] && echo ДА || echo нет)"
 ask_yn "Продолжить установку?" Y || { warn "Отмена пользователем"; exit 0; }
 if [[ "$INSTALL_NGINX" == 1 ]]; then
@@ -449,7 +451,7 @@ ACME
     /root/.acme.sh/acme.sh --install-cert -d "$DOMAIN" \
         --key-file       /etc/ssl/private/private.key \
         --fullchain-file /etc/ssl/private/cert.crt \
-        --reloadcmd      "systemctl reload nginx 2>/dev/null || true; systemctl try-restart x-ui 2>/dev/null || true"
+        --reloadcmd      "systemctl reload nginx 2>/dev/null || true; systemctl try-restart x-ui 2>/dev/null || true; systemctl reload imperia-proxy-tls.service 2>/dev/null || true"
     chmod 600 /etc/ssl/private/private.key
     openssl verify -verify_hostname "$DOMAIN" -untrusted /etc/ssl/private/cert.crt /etc/ssl/private/cert.crt || { err "Сертификат не соответствует домену"; exit 1; }
     install_event ssl
@@ -721,6 +723,10 @@ if [ "$INSTALL_3PROXY" = "1" ]; then
     fi
 
     step "Конфиг 3proxy"
+    [[ -s /etc/ssl/private/cert.crt && -s /etc/ssl/private/private.key ]] &&
+        openssl x509 -in /etc/ssl/private/cert.crt -noout -checkhost "$DOMAIN" | grep -q 'does match' ||
+        { err "Для HTTPS-прокси нужен сертификат домена ноды"; exit 1; }
+    python3 -IB -c 'import ipaddress,sys; assert all(ipaddress.IPv4Network(s).prefixlen for s in sys.argv[1].split(","))' "$PROXY_ALLOWED_IP" || exit 1
     id proxy >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin -d /var/lib/3proxy proxy
     mkdir -p /etc/3proxy /var/log/3proxy /var/lib/3proxy
     chown proxy:proxy /var/log/3proxy /var/lib/3proxy
@@ -735,17 +741,22 @@ if [ "$INSTALL_3PROXY" = "1" ]; then
         "$REPO_ROOT/proxy/3proxy.cfg.template" > /etc/3proxy/3proxy.cfg
     chmod 600 /etc/3proxy/3proxy.cfg
     chown root:proxy /etc/3proxy/3proxy.cfg
-    log "Конфиг создан: /etc/3proxy/3proxy.cfg (логин $PROXY_USER, whitelist $PROXY_ALLOWED_IP)"
+    log "Конфиг 3proxy создан"
 
     step "systemd-unit для 3proxy"
     cp -v "$REPO_ROOT/proxy/3proxy.service" /etc/systemd/system/3proxy.service
+    install -m 0600 "$REPO_ROOT/proxy/tls.py" /etc/3proxy/tls.py
+    install -m 0644 "$REPO_ROOT/proxy/imperia-proxy-tls.service" /etc/systemd/system/
+    printf '%s\n' "$PROXY_ALLOWED_IP" >/etc/3proxy/allowed
+    chmod 600 /etc/3proxy/allowed
     systemctl daemon-reload
-    systemctl enable 3proxy
+    systemctl enable imperia-proxy-tls 3proxy
     systemctl restart 3proxy
+    systemctl restart imperia-proxy-tls
     sleep 2
-    if systemctl is-active --quiet 3proxy; then
+    if systemctl is-active --quiet 3proxy && systemctl is-active --quiet imperia-proxy-tls; then
         install_event proxy
-        log "3proxy запущен на 8888/tcp. URL: http://$PROXY_USER:***@$(curl -s4 ifconfig.me):8888"
+        log "3proxy запущен через TLS на 8888/tcp"
     else
         err "3proxy не запустился. journalctl -u 3proxy"
         err "Проверьте службу 3proxy локально."

@@ -1,0 +1,26 @@
+[Unit]
+Description=VPN Imperia TLS ingress for 3proxy
+After=network.target 3proxy.service
+Wants=3proxy.service
+
+[Service]
+ExecStart=/usr/bin/python3 -IB /etc/3proxy/tls.py
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=4
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictNamespaces=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+InaccessiblePaths=-/etc/credstore.encrypted -/run/imperia-proxy
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

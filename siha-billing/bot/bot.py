@@ -6136,8 +6136,7 @@ async def main():
     # бот молча переставал получать апдейты. Сторож подменит сессию на живую ноду
     # без рестарта юнита. URL прокси не логируем целиком — в нём пароль.
     from bot import tg_session
-    bot, _proxy = await tg_session.make_bot(config.BOT_TOKEN, label="бот")
-    tg_session.start_proxy_watch(bot, _proxy, label="бот")
+    bot = await tg_session.make_bot(config.BOT_TOKEN, kind="bot")
     await _setup_bot_menu(bot)
     # Sprint 14: background-subscriber на Redis канал bot_content.invalidate.
     # При admin save → publish → bot мгновенно сбрасывает свой кэш сообщений/

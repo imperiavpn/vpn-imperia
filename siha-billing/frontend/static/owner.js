@@ -128,7 +128,7 @@ window.loadOwner = (() => {
       status.hidden=true;
       test.textContent='Проверяем…';
       try {
-        const res=await request({action:'service',kind:'git',op:'test',values});
+        const res=await request({action:'service',kind:'git',op:'test',route:form.querySelector('.op-route').value,values});
         const now=new FormData(form);
         if(Object.entries(values).every(([k,v])=>v===now.get(k))){
           status.textContent=res.branch+' · '+res.msg; status.hidden=false;
@@ -138,12 +138,76 @@ window.loadOwner = (() => {
     fields.oninput=()=>{status.hidden=true;};
     fields.append(label,secret,test,status,el('p','Проверка читает ветку через git ls-remote. Она не меняет файлы и не проверяет право на запись. Пустое поле выбирает текущую ветку сервера. Для pull и push указанная ветка должна совпадать с локальной.','op-note'));
   }
+  function routeSelect(kind,value){
+    const select=el('select',undefined,'op-route');
+    select.setAttribute('aria-label','Маршрут подключения');
+    select.add(new Option('Напрямую','direct'));
+    select.add(new Option('Через прокси мастера','master_proxy'));
+    select.value=value;
+    return select;
+  }
+  function proxyCard(nodes){
+    const active=nodes.find(n=>n.active && n.enabled && n.status==='healthy');
+    const count=nodes.filter(n=>n.enabled && n.status==='healthy').length;
+    const box=card('Исходящие прокси мастера',active?
+      'Активная нода #'+active.id+' · '+active.name+' · доступно '+count+' из '+nodes.length:
+      'Нет доступной прокси-ноды. Запросы через пул не уйдут напрямую.');
+    const report=el('p','','op-note');
+    const check=async(op,id)=>{
+      try{
+        await request({action:'proxy',op,id});
+        await load();
+        const msg=panel.querySelector('.op-proxy-report');
+        if(msg) msg.textContent=op.startsWith('check')?'Проверка Telegram завершена.':'Выбор сохранён.';
+      }catch(e){await load();panel.querySelector(".op-proxy-report").textContent=e.message;}
+    };
+    report.classList.add('op-proxy-report');
+    box.append(button('Проверить все через Telegram',()=>check('check_all')),report);
+    if(!nodes.length) box.append(el('div','После установки 3proxy на EXIT-ноду она появится здесь автоматически.','op-empty'));
+    const errors={address:'Недопустимый IP',domain:'Проверьте DNS домена',auth:'Ошибка авторизации',
+      proxy:'Ошибка CONNECT',timeout:'Таймаут',profile:'Проверьте профиль 3proxy',connection:'Проверьте TLS и сеть',
+      reinstalled:'Ожидается установка 3proxy'};
+    for(const n of nodes){
+      const row=el('div',undefined,'op-row'),name=el('div',undefined,'op-name');
+      const label=!n.enabled?'Исключена':n.status==='healthy'?(n.active?'● Активная':'Резерв'):
+        errors[n.error]||'Ожидает проверки';
+      name.append(el('strong','#'+n.id+' · '+n.name+' · '+label,n.active?'op-active-proxy':''),
+        el('small',n.domain+' · '+n.ip+':'+n.port+(n.latency_ms!==null?' · '+n.latency_ms+' мс':'')));
+      if(n.checked) name.append(el('small','Проверка '+new Date(n.checked).toLocaleString('ru-RU')+
+        (n.retry_at?' · повтор после '+new Date(n.retry_at).toLocaleTimeString('ru-RU'):'')));
+      row.append(name);
+      if(n.enabled){
+        row.append(button('Проверить',()=>check('check',n.id)));
+        if(!n.active) row.append(button('Выбрать',()=>check('select',n.id)));
+      }
+      row.append(button(n.enabled?'Исключить':'Вернуть',()=>{
+        if(!n.enabled||confirm('Исключить #'+n.id+' только из исходящих прокси мастера?'))
+          return check(n.enabled?'disable':'enable',n.id);
+      }));
+      box.append(row);
+    }
+    return box;
+  }
   function edit(data, service) {
     const adding = !service;
     const type = service?.kind.startsWith('custom-')?'custom':service?.kind;
     const {box,body,submit}=dialog(adding?'Добавить сервис':data.catalog[type][0],'Сохранить',
-      values=>request({action:'service',op:'save',kind:service?.kind||select.value,values}));
-    const select=el('select'), fields=el('div');
+      values=>request({action:'service',op:'save',kind:service?.kind||select.value,route:route.value,confirm_cf_proxy:ack.checked,values}));
+    const select=el('select'), fields=el('div'),route=routeSelect(type,service?.route),wrap=el('label','Маршрут подключения');
+    const warning=el('div',undefined,'op-cf-warning'), ack=el('input'),label=el('label');
+    ack.type='checkbox';
+    label.append(ack,document.createTextNode(' Подтверждаю использование прокси для Cloudflare'));
+    warning.append(el('p',data.cf_warning),label);
+    const updateWarning=()=>{
+      const show=select.value==='cloudflare' && route.value==='master_proxy';
+      warning.hidden=!show;
+      ack.checked=false;
+      ack.required=show;
+      const result=fields.querySelector('[data-route-result]');
+      if(result) result.textContent='';
+    };
+    route.onchange=updateWarning;
+    wrap.append(route);
     select.setAttribute('aria-label','Тип сервиса');
     for (const [kind,[name]] of Object.entries(data.catalog)) {
       if(adding && data.services.some(x=>x.kind===kind)) continue;
@@ -152,6 +216,9 @@ window.loadOwner = (() => {
     if(!adding) select.value=type;
     select.hidden=!adding;
     const update=()=>{
+      route.value=service?.route||(['bot','support','install-log'].includes(select.value)?'master_proxy':'direct');
+      updateWarning();
+      wrap.hidden=select.value==='install-proxy';
       fields.replaceChildren();
       box.classList.toggle('op-git',select.value==='git');
       if(select.value==='git') return gitFields(fields,service);
@@ -165,19 +232,23 @@ window.loadOwner = (() => {
       const kind=select.value;
       if(kind==='cloudflare'||kind==='install-log'){
         const report=el('p','','op-note');
+        report.dataset.routeResult='';
         const test=button(kind==='cloudflare'?'Проверить подключение':'Отправить тестовое сообщение',async()=>{
           report.textContent='';
+          if(!ack.reportValidity()) return;
           const values=Object.fromEntries(new FormData(fields.closest('form')));
-          const r=await request({action:'service',kind,op:'test',values});
+          const testedRoute=route.value;
+          const r=await request({action:'service',kind,op:'test',route:testedRoute,confirm_cf_proxy:ack.checked,values});
+          if(route.value!==testedRoute) return;
           report.textContent=r.msg+(r.zones?' '+r.zones.join(', '):'');
         });
         fields.oninput=()=>{report.textContent='';};
         fields.append(test,report);
-        if(kind==='cloudflare') fields.append(el('p','Запросы выполняет мастер напрямую. Доступ нод к зонам настраивается в «Токенах нод».','op-note'));
+        if(kind==='cloudflare') fields.append(el('p','По умолчанию запросы идут напрямую. При активном бэке учтите его выходной IP. Доступ нод к зонам настраивается в «Токенах нод».','op-note'));
       }
     };
     select.onchange=update;
-    body.append(select,fields,el('p',adding?'Новый сервис будет выключен. Включите его после проверки данных.':'Сохранённые секреты не отображаются.','op-note'));
+    body.append(select,wrap,warning,fields,el('p',adding?'Новый сервис будет выключен. Включите его после проверки данных.':'Сохранённые секреты не отображаются.','op-note'));
     update();box.showModal();
   }
   function emailDialog() {
@@ -239,6 +310,7 @@ window.loadOwner = (() => {
           result.textContent=check.branch+' · '+check.msg;
         },'op-test'));
       }
+      if(s.kind!=='install-proxy')name.append(el('small',s.route==='master_proxy'?'Через прокси мастера':'Напрямую'));
       const change=async op=>{await request({action:'service',kind:s.kind,op});await load();};
       const sw=button(s.enabled?'Включён':'Выключен',()=>change(s.enabled?'disable':'enable'),'op-switch');
       const missing=Object.values(s.secrets).some(set=>!set);
@@ -250,7 +322,18 @@ window.loadOwner = (() => {
       },'op-danger'));
       integrations.append(row);
     }
-    panel.replaceChildren(el('h2','Доступ и сервисы'),message(),grid,integrations);
+    const extra=el('details');
+    extra.append(el('summary','Маршруты остальных сервисов'));
+    for(const [kind,item] of Object.entries(data.extra_routes||{})){
+      const row=el('label',item.name,'op-row'),select=routeSelect(kind,item.route);
+      select.onchange=()=>run(async()=>{
+        try{await request({action:'route',kind,route:select.value});item.route=select.value;}
+        catch(e){select.value=item.route;throw e;}
+      },select);
+      row.append(select);extra.append(row);
+    }
+    integrations.append(extra);
+    panel.replaceChildren(el('h2','Доступ и сервисы'),message(),grid,proxyCard(data.proxies||[]),integrations);
   }
   return ()=>load().catch(()=>{panel.textContent='Не удалось загрузить параметры доступа. Откройте раздел снова.';});
 })();

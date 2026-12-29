@@ -46,7 +46,7 @@ files=(
     deploy/{apply-templates,bind-nginx-ip,deploy,disk-audit,enable-exit-relay,finalize-node,fix-hysteria-hopping,hide-behind-nginx,hold-session,init-server,install-backend-key}.sh
     deploy/{mask-hysteria-ip,migrate-unix-sockets,net-stabilize,net-tune,node-agent,node-doctor,node-stability,patch-nginx-node,set-egress-ip,setup-egress,update-agent}.sh
     deploy/lib/{enroll,notify,presets,report,ssh-harden,xui-db,xui-tls}.sh deploy/deploy.sh.sha256
-    nginx/{appaz,nginx}.conf proxy/{3proxy.cfg.template,3proxy.service,render-3proxy.sh}
+    nginx/{appaz,nginx}.conf proxy/{3proxy.cfg.template,3proxy.service,render-3proxy.sh,tls.py,imperia-proxy-tls.service}
     security/{99-appaz-hardening.conf,fail2ban-jail.local,logrotate-xray,logrotate-x-ui,nginx-badbots.conf,nginx-tlsjunk.conf,nginx-authabuse.conf}
     website/index.html
 )

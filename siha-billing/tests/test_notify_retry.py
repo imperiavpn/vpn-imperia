@@ -23,7 +23,7 @@ async def test_tg_retry_transient_then_success():
     # ConnectTimeout дважды → третья попытка ок. Ровно кейс с прода.
     sender = AsyncMock(side_effect=[
         (False, "ConnectTimeout: timed out"),
-        (False, "ReadTimeout: "),
+        (False, "ConnectError: "),
         (True, ""),
     ])
     sleep = AsyncMock()
@@ -249,3 +249,10 @@ def test_classify_other_and_empty():
     assert notifications.classify_tg_send_error("HTTP 500") == "other"
     assert notifications.classify_tg_send_error("") == "other"
     assert notifications.classify_tg_send_error(None) == "other"
+
+
+@pytest.mark.asyncio
+async def test_no_retry_after_ambiguous_post():
+    sender=AsyncMock(return_value=(False,"ReadTimeout: ambiguous"))
+    ok,_=await notifications._send_telegram_with_retry(123,"test",attempts=3,_sender=sender)
+    assert not ok and sender.await_count==1

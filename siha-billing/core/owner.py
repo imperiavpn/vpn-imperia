@@ -49,6 +49,20 @@ def initialize():
         );
         """)
         c.execute("BEGIN IMMEDIATE")
+        # Replace the former direct-only CHECK atomically, retaining every service.
+        columns = {r["name"] for r in c.execute("PRAGMA table_info(service_routes)")}
+        migrate_routes = columns and "confirmed" not in columns
+        if migrate_routes:
+            c.execute("ALTER TABLE service_routes RENAME TO service_routes_direct_only")
+        c.execute("""CREATE TABLE IF NOT EXISTS service_routes (
+          kind TEXT PRIMARY KEY, route TEXT NOT NULL CHECK(route IN ('direct','master_proxy')),
+          confirmed INTEGER NOT NULL DEFAULT 0 CHECK(confirmed IN (0,1)),
+          CHECK(kind <> 'cloudflare' OR route='direct' OR confirmed=1)
+        )""")
+        if migrate_routes:
+            c.execute("""INSERT INTO service_routes(kind,route)
+                         SELECT kind,route FROM service_routes_direct_only""")
+            c.execute("DROP TABLE service_routes_direct_only")
         if "agent" not in {r["name"] for r in c.execute("PRAGMA table_info(tickets)")}:
             c.execute("ALTER TABLE tickets ADD COLUMN agent TEXT")
             # Existing sessions have no trusted browser identity. Require a fresh login.

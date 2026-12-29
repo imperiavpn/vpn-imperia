@@ -75,11 +75,16 @@ async def lifespan(app: FastAPI):
     _bs_hot.start_subscriber()
     import asyncio
     from stores import edge_flow
+    from stores import proxy_pool
+    proxy_timer = asyncio.create_task(proxy_pool.monitor(app.state.db)) if os.getenv("IMPERIA_OWNER_DIR") else None
     edge_timer = asyncio.create_task(edge_flow.monitor(app.state.db)) if os.getenv("IMPERIA_EDGE_SYNC")=="1" else None
     try:
         yield
     finally:
         # См. api/web.py — уборка multiprocess-метрик этого pid.
+        if proxy_timer:
+            proxy_timer.cancel()
+            await asyncio.gather(proxy_timer, return_exceptions=True)
         if edge_timer:
             edge_timer.cancel()
             await asyncio.gather(edge_timer,return_exceptions=True)

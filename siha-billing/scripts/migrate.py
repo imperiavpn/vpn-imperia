@@ -2165,6 +2165,8 @@ async def _create_schema(conn) -> None:
         await conn.execute(stmt)
     from stores.edge_inventory import SCHEMA as edge_schema
     await conn.execute(edge_schema)
+    from stores.master_proxies import SCHEMA as proxy_schema
+    await conn.execute(proxy_schema)
     from stores.node_presets import SCHEMA as preset_schema, SERVER_HEALTH_SCHEMA
     await conn.execute(SERVER_HEALTH_SCHEMA)
     await conn.execute(preset_schema)

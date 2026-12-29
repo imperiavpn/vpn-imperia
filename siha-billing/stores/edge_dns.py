@@ -9,14 +9,13 @@ def public(ip):
     return address(ip)
 
 TAG = 'vpn-imperia:edge:'
-DENIED = 'Cloudflare 403. Проверьте фильтр нового исходящего IP мастера и права зоны. Записи сохранены.'
+DENIED = 'Cloudflare 403. Проверьте IP-фильтр токена для выбранного маршрута и права зоны. Записи сохранены.'
 
 
 class Provider(Cloudflare):
     async def request(self,path,*,params=None,payload=None,method=None):
         try:
-            async with httpx.AsyncClient(trust_env=False,follow_redirects=False,timeout=18,
-                    transport=self.transport or httpx.AsyncHTTPTransport(local_address='0.0.0.0',trust_env=False)) as client:
+            async with self.client("0.0.0.0", 18) as client:
                 res=await client.request(method or ('GET' if payload is None else 'POST'),
                     'https://api.cloudflare.com/client/v4'+path,headers=self.headers,params=params,json=payload)
                 if res.status_code==403:
@@ -24,6 +23,8 @@ class Provider(Cloudflare):
                 data=res.json()
         except PermissionError:
             raise ValueError(DENIED) from None
+        except httpx.ProxyError:
+            raise ValueError('Cloudflare недоступен через прокси. Проверьте пул мастера.') from None
         except (httpx.HTTPError,ValueError):
             raise ValueError('Cloudflare недоступен. Проверьте соединение и DNS.') from None
         if not res.is_success or not data.get('success'):

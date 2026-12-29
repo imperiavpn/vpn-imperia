@@ -173,7 +173,8 @@ async def _happ_crypt5(sub_url: str) -> str | None:
     try:
         import httpx
 
-        async with httpx.AsyncClient(timeout=config.HAPP_CRYPTO_TIMEOUT_SEC) as client:
+        from core.http_client import RoutedClient
+        async with RoutedClient("happ",timeout=config.HAPP_CRYPTO_TIMEOUT_SEC) as client:
             resp = await client.post(config.HAPP_CRYPTO_API_URL, json={"url": sub_url})
             resp.raise_for_status()
             link = _parse_happ_response(resp.text)

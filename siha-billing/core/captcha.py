@@ -71,7 +71,7 @@ async def verify_turnstile(token: str, remote_ip: str | None = None) -> bool:
     try:
         from core import http_client
 
-        client = await http_client.get_external_client()
+        client = await http_client.get_external_client("captcha")
         r = await client.post(
             "https://challenges.cloudflare.com/turnstile/v0/siteverify",
             data=payload, timeout=10.0,

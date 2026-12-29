@@ -1,5 +1,5 @@
 # 3proxy конфиг — HTTP-релей для Telegram
-# Слушает 8888, разрешает только с ALLOWED_IP + только с правильным паролем
+# Внешний TLS и проверка адресов на 8888 в tls.py. Здесь только loopback и пароль.
 
 # Daemon-режим (форк в фон)
 daemon
@@ -27,8 +27,8 @@ users PROXY_USER:CL:PROXY_PASSWORD
 auth strong
 
 # ACL — кто может пользоваться прокси
-allow PROXY_USER ALLOWED_IP
+allow PROXY_USER 127.0.0.1
 deny *
 
 # HTTP-прокси на порту 8888
-proxy -p8888 -a -n
+proxy -i127.0.0.1 -p18888 -a -n

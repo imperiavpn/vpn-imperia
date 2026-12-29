@@ -35,22 +35,56 @@ def seal(path,data=None):
 
 
 async def hook():
-    folder=Path(os.environ['EDGE_WORK'])
-    name=safe_name(os.environ['CERTBOT_DOMAIN'])
-    txt='_acme-challenge.'+name
-    cf=await edge_dns.provider()
-    zid=await cf.zone(name)
-    endpoint=f'/zones/{zid}/dns_records'
-    tag='vpn-imperia:acme:'+folder.name
-    if sys.argv[-1]=='clean':
-        for r in await cf.records(zid,txt):
-            if r.get('comment')==tag and r['type']=='TXT':
-                await cf.request(endpoint+'/'+r['id'],method='DELETE')
-        return
-    await cf.request(endpoint,payload=dict(name=txt,type='TXT',ttl=60,
-        content=os.environ['CERTBOT_VALIDATION'],comment=tag))
-    (folder/'auth-ready').touch()
-    await asyncio.sleep(55)
+    """Certbot gets only the private work directory, never owner or DB credentials."""
+    folder = Path(os.environ["EDGE_WORK"])
+    op = sys.argv[-1]
+    reader, writer = await asyncio.open_unix_connection(str(folder/"dns.sock"))
+    try:
+        payload = [op, os.environ["CERTBOT_DOMAIN"], os.environ.get("CERTBOT_VALIDATION","")]
+        writer.write(json.dumps(payload).encode()+b"\n")
+        await writer.drain()
+        if await asyncio.wait_for(reader.readline(), 80) != b"ok\n":
+            raise ValueError("Ошибка DNS-01 Cloudflare.")
+    finally:
+        writer.close()
+        await writer.wait_closed()
+    if op == "auth":
+        await asyncio.sleep(55)
+
+
+def dns_handler(folder, name, cf, zone):
+    # Both interactive issuance and timer renewal use the master's active route
+    # at each request. The hook can only manage this one tagged challenge.
+    endpoint = f"/zones/{zone}/dns_records"
+    txt = "_acme-challenge."+name
+    tag = "vpn-imperia:acme:"+folder.name
+
+    async def serve(reader, writer):
+        try:
+            op, domain, validation = json.loads(await asyncio.wait_for(reader.readline(),5))
+            if domain != name or op not in ("auth","clean"):
+                raise ValueError("Invalid DNS hook")
+            if op == "auth":
+                if not re.fullmatch(r"[a-zA-Z0-9_-]{43}",validation):
+                    raise ValueError("Invalid ACME value")
+                await cf.request(endpoint,payload=dict(name=txt,type="TXT",ttl=60,
+                                                       content=validation,comment=tag))
+                (folder/"auth-ready").touch()
+            elif (folder/"auth-ready").exists():
+                for record in await cf.records(zone,txt):
+                    if record.get("comment")==tag and record["type"]=="TXT" and record["name"]==txt:
+                        await cf.request(endpoint+"/"+record["id"],method="DELETE")
+            writer.write(b"ok\n")
+        except Exception as exc:
+            msg = str(exc) if isinstance(exc,ValueError) and str(exc).startswith("Cloudflare") else "Ошибка DNS-01 Cloudflare."
+            if not (folder/"error").exists():
+                (folder/"error").write_text(msg)
+            writer.write(b"error\n")
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    return serve
 
 
 async def issue(name,email,dry=False):
@@ -58,7 +92,7 @@ async def issue(name,email,dry=False):
     if not email:
         raise ValueError('Укажите email Let’s Encrypt в пресете установки.')
     cf=await edge_dns.provider()
-    await cf.zone(name)
+    zone = await cf.zone(name)
     if dry:
         return
     with tempfile.TemporaryDirectory(prefix='edge-',dir='/dev/shm') as tmp:
@@ -72,19 +106,21 @@ async def issue(name,email,dry=False):
                 dest.parent.mkdir(parents=True,exist_ok=True)
                 dest.write_text(value)
         cmd=sys.executable+' -B -m stores.edge_cert '
-        proc=await asyncio.create_subprocess_exec('/usr/bin/certbot','certonly','--non-interactive','--agree-tos',
-            '--email',email,'--config-dir',tmp,'--work-dir',tmp+'/work','--logs-dir',tmp+'/logs',
-            '--manual','--preferred-challenges','dns','--manual-auth-hook',cmd+'auth',
-            '--manual-cleanup-hook',cmd+'clean','--cert-name',name,'-d',name,
-            env={'PATH':'/usr/bin:/bin','EDGE_WORK':tmp,'IMPERIA_OWNER_DIR':os.environ['IMPERIA_OWNER_DIR'],
-                 'PYTHONPATH':str(Path(__file__).resolve().parents[1]),'LC_ALL':'C.UTF-8'},
-            stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
-        try:
-            await asyncio.wait_for(proc.wait(),215)
-        except BaseException:
-            proc.kill()
-            await proc.wait()
-            raise
+        async with await asyncio.start_unix_server(dns_handler(folder,name,cf,zone),
+                                                   str(folder/"dns.sock"),limit=2048):
+            proc=await asyncio.create_subprocess_exec('/usr/bin/certbot','certonly','--non-interactive','--agree-tos',
+                '--email',email,'--config-dir',tmp,'--work-dir',tmp+'/work','--logs-dir',tmp+'/logs',
+                '--manual','--preferred-challenges','dns','--manual-auth-hook',cmd+'auth',
+                '--manual-cleanup-hook',cmd+'clean','--cert-name',name,'-d',name,
+                env={'PATH':'/usr/bin:/bin','EDGE_WORK':tmp,
+                     'PYTHONPATH':str(Path(__file__).resolve().parents[1]),'LC_ALL':'C.UTF-8'},
+                stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
+            try:
+                await asyncio.wait_for(proc.wait(),215)
+            except BaseException:
+                proc.kill()
+                await proc.wait()
+                raise
         files={str(f.relative_to(folder)):f.read_text() for f in (folder/'accounts').rglob('*.json')}
         if files:
             seal(account,files)
@@ -101,7 +137,5 @@ async def issue(name,email,dry=False):
 if __name__=='__main__':
     try:
         asyncio.run(hook())
-    except Exception as exc:
-        msg=str(exc) if isinstance(exc,ValueError) and str(exc).startswith('Cloudflare') else 'Ошибка DNS-01 Cloudflare.'
-        (Path(os.environ['EDGE_WORK'])/'error').write_text(msg)
+    except Exception:
         sys.exit(1)

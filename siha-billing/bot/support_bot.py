@@ -1110,8 +1110,7 @@ async def main():
     await db.get_pool()
     # Прокси-нода из пула + сторож переключения (см. bot/tg_session.py).
     from bot import tg_session
-    bot, _proxy = await tg_session.make_bot(token, label="бот поддержки")
-    tg_session.start_proxy_watch(bot, _proxy, label="бот поддержки")
+    bot = await tg_session.make_bot(token, kind="support")
     # Снять вебхук, если бот раньше работал через вебхук-сервис (напр. LivegramBot):
     # polling и webhook взаимоисключающи (getUpdates → 409 Conflict при активном
     # вебхуке). drop_pending_updates=False — НЕ терять сообщения клиентов, присланные

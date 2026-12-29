@@ -217,7 +217,7 @@ async def dispatch(conn, op, body, ip):
     current = await presets.get(conn)
     if op in ("zones","dns") and p["cloudflare"] and current["cloudflare"]:
         p["zones"] = [z for z in p["zones"] if z in current["zones"]]
-        cf = Cloudflare(await asyncio.to_thread(profile,"cloudflare"))
+        cf = Cloudflare(await asyncio.to_thread(profile,"cloudflare"), connection=conn)
         if op == "zones":
             return {"zones":sorted(set(await cf.zones()).intersection(p["zones"]))}
         if ip == presets.master() or body.get("ip") != ip:

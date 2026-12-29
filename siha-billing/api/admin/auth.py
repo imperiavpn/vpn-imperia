@@ -209,8 +209,10 @@ async def logout(request: Request):
 async def overview(request: Request):
     if not _is_authed(request):
         return _need_login_json()
+    from api.admin import proxies
+    nodes = await proxies.registry.overview(request.app.state.db) if hasattr(request.app.state,"db") else []
     with owner.db() as c:
-        return success(ip=request.state.owner_ip, networks=owner.networks(c),
+        return success(cf_warning=proxies.routes.CF_WARNING,proxies=nodes,extra_routes=proxies.settings(c),ip=request.state.owner_ip, networks=owner.networks(c),
                        email=owner.current(c)["email"], catalog={**services.CATALOG, "custom": services.CUSTOM},
                        services=services.public(c))
 
@@ -221,7 +223,16 @@ async def manage(request: Request, data: dict):
         return _need_login_json()
     ip = request.state.owner_ip
     action = data.get("action")
+    from api.admin import proxies
+    from core import service_routes, audit_log
+    route_change = None
+    who = "admin@" + ip
     try:
+        if action=="proxy":
+            await proxies.operate(request.app.state.db,data,who)
+            return success()
+        if action=="service" and "route" in data:
+            service_routes.confirm(data.get("kind"),data["route"],data.get("confirm_cf_proxy"))
         if action == "service" and data.get("op") == "test" and data.get("kind") in ("cloudflare", "install-log"):
             from core.node_cloudflare import Cloudflare, profile, notify
             values = data.get("values") or {}
@@ -229,9 +240,9 @@ async def manage(request: Request, data: dict):
                 return error("Проверьте данные.")
             account = await asyncio.to_thread(profile, data["kind"], values)
             if data["kind"] == "cloudflare":
-                msg, zones = await Cloudflare(account).probe()
+                msg, zones = await Cloudflare(account,route=data.get("route")).probe()
                 return success(msg=msg, zones=zones)
-            await notify(account, "VPN Imperia · Тест уведомлений установки нод")
+            await notify(account, "VPN Imperia · Тест уведомлений установки нод", route=data.get("route"))
             return success(msg="Тестовое сообщение отправлено.")
         if action == "service" and data.get("kind") == "git" and data.get("op") == "test":
             with owner.db() as c:
@@ -239,7 +250,7 @@ async def manage(request: Request, data: dict):
                 saved = services.decode(row) if row else None
             try:
                 profile = git_account.profile(data.get("values", saved), saved, probe=True)
-                branch = await asyncio.to_thread(git_account.execute, profile, "ls-remote")
+                branch = await asyncio.to_thread(git_account.execute, profile, "ls-remote", route=data.get("route"))
             except (OSError, asyncio.TimeoutError):
                 return error(git_account.FAILURE)
             return success(branch=branch, msg=("Ветка доступна для чтения." if profile["secret"] else
@@ -269,11 +280,20 @@ async def manage(request: Request, data: dict):
                 c.execute("DELETE FROM tickets WHERE purpose='session' AND key<>?",
                           (owner.digest(request.cookies[COOKIE_NAME]),))
             elif action == "service":
-                services.update(c, str(data.get("kind")), str(data.get("op")), data.get("values"))
+                key = services.update(c, str(data.get("kind")), str(data.get("op")), data.get("values"))
+                if key and "route" in data:
+                    route_change = key, proxies.save_route(c,key,data["route"],confirmed=data.get("confirm_cf_proxy")), data["route"]
+            elif action=="route" and data.get("kind") in service_routes.EXTRA:
+                key = data["kind"]
+                route_change = key, proxies.save_route(c,key,data.get("route")), data.get("route")
             else:
                 return error("Неизвестное действие.")
         if action == "service" and data.get("op") in ("save", "clear", "delete"):
             services.prune()
+        if route_change and route_change[1]!=route_change[2]:
+            key, old, new = route_change
+            await audit_log.log_action_bounded(request.app.state.db,who,"service.route_changed",
+                                               target=key,details={"from":old,"to":new})
     except ValueError as exc:
         return error(str(exc))
     return success()

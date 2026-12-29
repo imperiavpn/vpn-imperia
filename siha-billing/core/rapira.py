@@ -90,7 +90,7 @@ async def get_usdt_rub_rate() -> float | None:
         return None
     try:
         from core import http_client
-        client = await http_client.get_external_client()
+        client = await http_client.get_external_client("rapira")
         resp = await client.get(url, timeout=config.RAPIRA_RATE_TIMEOUT_SEC)
         resp.raise_for_status()
         rate = _extract_rate(resp.json(), config.RAPIRA_RATE_SYMBOL)

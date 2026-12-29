@@ -8,8 +8,7 @@ delete. ТОЛЬКО для `dns_provider='cloudflare'` (у Selectel API нет 
 Ядро ЧИСТОЕ и покрыто тестами (`zone_candidates`/`reconcile_a_records`/
 `summary_line`); async-слой (httpx к api.cloudflare.com через общий
 `get_external_client`) зовёт их же — план всегда считается `reconcile_a_records`
-(тест=бой для диффа). dry_run по умолчанию; каждое изменение — отдельным вызовом,
-ошибка одного не рвёт остальные (копим в errors).
+(тест=бой для диффа). dry_run по умолчанию. Изменения одного имени выполняются одной транзакцией Cloudflare.
 
 ⚠️ proxied — из карточки домена (`edge_domains.proxied`): для roundRobin по IP нод
 нужен DNS-only (proxied=False, grey cloud), иначе CF встанет прокси и спрячет IP.
@@ -157,6 +156,8 @@ def _headers() -> dict:
 def _cf_json(resp, what: str) -> dict:
     """Разобрать ответ CF (`{success, errors, result}`). Не-2xx / success=false →
     CloudflareError с сообщением CF. 401/403 — явная подсказка про токен/скоуп."""
+    if resp.status_code == 403:
+        raise CloudflareError("Cloudflare HTTP 403. Проверьте права зоны и IP-фильтр токена для выбранного маршрута.")
     try:
         data = resp.json()
     except Exception:  # noqa: BLE001
@@ -201,40 +202,28 @@ async def _list_records(client, zone_id: str, name: str) -> list[dict]:
     return out
 
 
-async def _create_a(client, zone_id: str, name: str, ip: str, proxied: bool) -> None:
-    resp = await client.post(
-        f"{CF_API}/zones/{zone_id}/dns_records", headers=_headers(), timeout=_TIMEOUT,
-        json={"type": "A", "name": name, "content": ip, "proxied": bool(proxied), "ttl": 1})
-    _cf_json(resp, f"create {ip}")
-
-
-async def _update_a(client, zone_id: str, rec_id: str, ip: str, proxied: bool) -> None:
-    # Меняем только proxied (content/ip у совпавшей записи уже верный). PATCH.
-    resp = await client.patch(
-        f"{CF_API}/zones/{zone_id}/dns_records/{rec_id}", headers=_headers(),
-        timeout=_TIMEOUT, json={"proxied": bool(proxied)})
-    _cf_json(resp, f"update {ip}")
-
-
-async def _create_cname(client, zone_id: str, name: str, target: str, proxied: bool) -> None:
-    resp = await client.post(
-        f"{CF_API}/zones/{zone_id}/dns_records", headers=_headers(), timeout=_TIMEOUT,
-        json={"type": "CNAME", "name": name, "content": target, "proxied": bool(proxied), "ttl": 1})
-    _cf_json(resp, f"create CNAME→{target}")
-
-
-async def _update_cname(client, zone_id: str, rec_id: str, target: str, proxied: bool) -> None:
-    # CNAME-цель могла поменяться → PATCH content+proxied.
-    resp = await client.patch(
-        f"{CF_API}/zones/{zone_id}/dns_records/{rec_id}", headers=_headers(),
-        timeout=_TIMEOUT, json={"content": target, "proxied": bool(proxied)})
-    _cf_json(resp, f"update CNAME→{target}")
-
-
-async def _delete_a(client, zone_id: str, rec_id: str, content: str = "") -> None:
-    resp = await client.delete(
-        f"{CF_API}/zones/{zone_id}/dns_records/{rec_id}", headers=_headers(), timeout=_TIMEOUT)
-    _cf_json(resp, f"delete {content or rec_id}")
+async def _apply_batch(client, zone_id, name, plan, kind, proxied):
+    # A separate DELETE before a rejected create would strand a live domain.
+    changes = {
+        "deletes": [{"id": item["id"]} for item in plan["delete"]],
+        "posts": [dict(type=kind, name=name, content=value, ttl=1, proxied=bool(proxied))
+                  for value in plan.get("create", [])],
+        "patches": [dict(id=item["id"], proxied=bool(proxied),
+                         **({"content": item["target"]} if kind=="CNAME" else {}))
+                    for item in plan.get("update", [])],
+    }
+    batch = {op: rows for op,rows in changes.items() if rows}
+    if not batch:
+        return []
+    try:
+        resp = await client.post(f"{CF_API}/zones/{zone_id}/dns_records/batch",
+                                 headers=_headers(),timeout=_TIMEOUT,json=batch)
+        _cf_json(resp, "dns_records.batch")
+    except CloudflareError as exc:
+        return [str(exc)]
+    except Exception as exc:
+        return [f"сеть CF: {type(exc).__name__}"]
+    return []
 
 
 async def push_domain_a_records(domain: str, desired_ips, *, proxied: bool = False,
@@ -249,7 +238,7 @@ async def push_domain_a_records(domain: str, desired_ips, *, proxied: bool = Fal
     want = [str(ip).strip() for ip in (desired_ips or []) if str(ip).strip()]
     if not want:
         return {"ok": False, **base, "error": "нет целевых IP у домена"}
-    client = await get_external_client()
+    client = await get_external_client("cloudflare")
     try:
         zone = await _resolve_zone(client, domain)
     except CloudflareError as e:
@@ -276,27 +265,11 @@ async def push_domain_a_records(domain: str, desired_ips, *, proxied: bool = Fal
     if dry_run:
         return {"ok": True, **base, "applied": False, "plan": plan_view}
 
-    errors: list[str] = []
-    for ip in plan["create"]:
-        try:
-            await _create_a(client, zone_id, domain, ip, proxied)
-        except Exception as e:  # noqa: BLE001
-            errors.append(f"create {ip}: {e}")
-    for u in plan["update"]:
-        try:
-            await _update_a(client, zone_id, u["id"], u["ip"], proxied)
-        except Exception as e:  # noqa: BLE001
-            errors.append(f"update {u['ip']}: {e}")
-    for d in plan["delete"]:
-        try:
-            await _delete_a(client, zone_id, d["id"], d["content"])
-        except Exception as e:  # noqa: BLE001
-            errors.append(f"delete {d['content']}: {e}")
-
+    errors = await _apply_batch(client, zone_id, domain, plan, "A", proxied)
     log.info("cf push A domain=%s zone=%s create=%s update=%s delete=%s errors=%s",
              domain, zone_name, len(plan["create"]), len(plan["update"]),
              len(plan["delete"]), len(errors))
-    return {"ok": not errors, **base, "applied": True, "plan": plan_view, "errors": errors}
+    return {"ok": not errors, **base, "applied": not errors, "plan": plan_view, "errors": errors}
 
 
 async def push_domain_cname(domain: str, target: str, *, proxied: bool = False,
@@ -311,7 +284,7 @@ async def push_domain_cname(domain: str, target: str, *, proxied: bool = False,
         return {"ok": False, **base, "error": "CF_API_TOKEN не задан (credstore, только sihaadmin)"}
     if not (target or "").strip():
         return {"ok": False, **base, "error": "пустая цель CNAME"}
-    client = await get_external_client()
+    client = await get_external_client("cloudflare")
     try:
         zone = await _resolve_zone(client, domain)
     except CloudflareError as e:
@@ -338,27 +311,11 @@ async def push_domain_cname(domain: str, target: str, *, proxied: bool = False,
     if dry_run:
         return {"ok": True, **base, "applied": False, "plan": plan_view}
 
-    errors: list[str] = []
-    for d in plan["delete"]:                   # сначала снять A (иначе CNAME не создать)
-        try:
-            await _delete_a(client, zone_id, d["id"], d["content"])
-        except Exception as e:  # noqa: BLE001
-            errors.append(f"delete {d['content']}: {e}")
-    for tgt in plan["create"]:
-        try:
-            await _create_cname(client, zone_id, domain, tgt, proxied)
-        except Exception as e:  # noqa: BLE001
-            errors.append(f"create CNAME {tgt}: {e}")
-    for u in plan["update"]:
-        try:
-            await _update_cname(client, zone_id, u["id"], u["target"], proxied)
-        except Exception as e:  # noqa: BLE001
-            errors.append(f"update CNAME {u['target']}: {e}")
-
+    errors = await _apply_batch(client, zone_id, domain, plan, "CNAME", proxied)
     log.info("cf push CNAME domain=%s zone=%s target=%s create=%s update=%s delete=%s errors=%s",
              domain, zone_name, target, len(plan["create"]), len(plan["update"]),
              len(plan["delete"]), len(errors))
-    return {"ok": not errors, **base, "applied": True, "plan": plan_view, "errors": errors}
+    return {"ok": not errors, **base, "applied": not errors, "plan": plan_view, "errors": errors}
 
 
 def records_to_delete(existing) -> list[dict]:
@@ -377,7 +334,7 @@ async def delete_domain_records(domain: str, *, dry_run: bool = True) -> dict:
     base = {"domain": domain, "dry_run": bool(dry_run)}
     if not (config.CF_API_TOKEN or ""):
         return {"ok": False, **base, "error": "CF_API_TOKEN не задан (credstore, только sihaadmin)"}
-    client = await get_external_client()
+    client = await get_external_client("cloudflare")
     try:
         zone = await _resolve_zone(client, domain)
     except CloudflareError as e:
@@ -399,12 +356,7 @@ async def delete_domain_records(domain: str, *, dry_run: bool = True) -> dict:
     plan_view = {"delete": [str(r.get("content") or "") for r in victims]}
     if dry_run:
         return {"ok": True, **base, "applied": False, "plan": plan_view}
-    errors: list[str] = []
-    for r in victims:
-        try:
-            await _delete_a(client, zone_id, r.get("id"), r.get("content") or "")
-        except Exception as e:  # noqa: BLE001
-            errors.append(f"delete {r.get('content')}: {e}")
+    errors = await _apply_batch(client, zone_id, domain, {"delete": victims}, "delete-all", False)
     log.info("cf delete-all domain=%s zone=%s removed=%s errors=%s",
              domain, zone_name, len(victims), len(errors))
-    return {"ok": not errors, **base, "applied": True, "plan": plan_view, "errors": errors}
+    return {"ok": not errors, **base, "applied": not errors, "plan": plan_view, "errors": errors}

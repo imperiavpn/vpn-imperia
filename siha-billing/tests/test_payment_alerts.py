@@ -154,7 +154,7 @@ def _patch_create(monkeypatch, resp):
         async def post(self, *a, **kw):
             return resp
 
-    async def fake_client():
+    async def fake_client(kind=None):
         return _Client()
 
     async def no_journal(*a, **kw):

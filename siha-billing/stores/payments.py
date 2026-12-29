@@ -28,7 +28,6 @@ from core import db
 
 from core import metrics
 
-from core import redis_store
 
 from core import utils
 
@@ -182,58 +181,7 @@ def classify_network_error(exc: BaseException, provider: str = "platega") -> tup
             "сетевая ошибка — сверьте curl с мастера и из другой сети")
 
 
-# ────────────── обход блокировки Platega (ТСПУ) ──────────────
-# Боевой кейс ноя-2026: ТСПУ начал резать IP Platega (и app.platega.io, и резервный
-# app.eu.platega.io) — с мастера в Москве TCP не устанавливается вовсе, из США те же
-# адреса отвечают. Значит выход один: ходить к платёжке ЧЕРЕЗ зарубежную ноду (тот же
-# 3proxy, что у бота; ноду даёт `stores/proxy_pool`). Прямой путь пробуем всегда первым —
-# прокси включается только после реального сетевого сбоя и сам отключается, когда
-# прямой путь ожил.
-_K_PAY_PROXY = "payproxy:platega"     # метка «ходить через прокси» (TTL = sticky-минуты)
-
-
-def should_retry_via_proxy(exc: BaseException) -> bool:
-    """ЧИСТАЯ (тест=бой): можно ли БЕЗОПАСНО повторить создание платежа через прокси.
-    Да — только когда соединение не состоялось (connect/proxy/DNS/нет маршрута): запрос
-    до Platega не дошёл, дубля не будет. НЕТ при таймауте ЧТЕНИЯ и обрыве после отправки:
-    платёж там мог уже создаться, повтор сделал бы ВТОРОЙ."""
-    if isinstance(exc, httpx.ProxyError):
-        return True
-    if isinstance(exc, httpx.ConnectTimeout):
-        return True
-    if isinstance(exc, httpx.ReadTimeout | httpx.WriteTimeout | httpx.RemoteProtocolError):
-        return False
-    return isinstance(exc, httpx.ConnectError)
-
-
-def _proxy_sticky_sec() -> int:
-    try:
-        return max(60, int(config.PAYMENT_PROXY_STICKY_MIN or 30) * 60)
-    except (TypeError, ValueError):
-        return 30 * 60
-
-
-async def _proxy_mode_on() -> bool:
-    """Стоит ли метка «ходить к Platega через прокси» (ставится после сетевого сбоя)."""
-    if not getattr(config, "PAYMENT_PROXY_FALLBACK_ENABLED", True):
-        return False
-    try:
-        return bool(await redis_store.get(_K_PAY_PROXY))
-    except Exception:                                   # noqa: BLE001 — Redis лёг: идём прямо
-        return False
-
-
-async def _set_proxy_mode(on: bool) -> None:
-    try:
-        if on:
-            await redis_store.setex(_K_PAY_PROXY, "1", _proxy_sticky_sec())
-        else:
-            await redis_store.delete(_K_PAY_PROXY)
-    except Exception as e:                              # noqa: BLE001
-        log.warning("payments: не смог %s метку прокси (%r)", "поставить" if on else "снять", e)
-
-
-async def _post_create(url: str, body: dict | None, *, proxy: str,
+async def _post_create(url: str, body: dict | None, *, proxy: bool,
                        headers: dict[str, str] | None = None,
                        raw: str | None = None) -> tuple:
     """POST на создание платежа — напрямую или через `proxy`. Возвращает (resp, exc, took).
@@ -244,10 +192,7 @@ async def _post_create(url: str, body: dict | None, *, proxy: str,
     from core import http_client
     t0 = time.monotonic()
     try:
-        if proxy:
-            client = await http_client.get_via_proxy_client(proxy)
-        else:
-            client = await http_client.get_external_client()
+        client = await http_client.get_external_client("lava" if raw is not None else "platega")
         if raw is not None:
             r = await client.post(url, headers=headers or {},
                                   content=raw.encode("utf-8"), timeout=20.0)
@@ -973,32 +918,10 @@ async def _create_payment_call(*, user_id: int, amount: float, description: str 
                     hint="код способа у Platega должен быть числом (2=СБП, 11=карта, 13=крипта)",
                     detail=f"method={method.get('id')} code={method.get('code')!r}")
             body["paymentMethod"] = code
-    # Прямой путь первым; прокси — только если прошлый сбой поставил метку.
-    from core import http_client
-    proxy = (await http_client.resolve_proxy()) if await _proxy_mode_on() else ""
+    # Single attempt: a timeout cannot tell whether an invoice was already created.
+    from core import service_routes
+    proxy = service_routes.route(provider) == "master_proxy"
     r, exc, took = await _post_create(url, body, proxy=proxy, headers=headers, raw=raw)
-    if exc is not None and proxy:
-        # прокси-нода сама не тянет → помечаем её, пул возьмёт другую; метку НЕ снимаем
-        # (прямой путь всё равно закрыт), следующий запрос пойдёт через другую ноду.
-        from stores import proxy_pool
-        if proxy_pool.is_proxy_failure(exc):
-            await proxy_pool.mark_bad(proxy, f"{prov_label}: {type(exc).__name__}")
-    elif exc is not None and not proxy and should_retry_via_proxy(exc):
-        # ПЕРВЫЙ сетевой сбой по прямому пути → сразу пробуем через прокси-ноду и
-        # запоминаем это на PAYMENT_PROXY_STICKY_MIN (клиент получает ссылку сразу).
-        alt = await http_client.resolve_proxy()
-        if alt:
-            log.warning("%s: прямой путь не отвечает (%s) — пробую через прокси %s",
-                        prov_label, type(exc).__name__, alt.split('@')[-1])
-            r2, exc2, took2 = await _post_create(url, body, proxy=alt,
-                                                 headers=headers, raw=raw)
-            if exc2 is None:
-                await _set_proxy_mode(True)
-                r, exc, took, proxy = r2, None, took2, alt
-            else:
-                from stores import proxy_pool
-                if proxy_pool.is_proxy_failure(exc2):
-                    await proxy_pool.mark_bad(alt, f"{prov_label}: {type(exc2).__name__}")
     if exc is not None:
         e = exc
         # тип + repr: у таймаутов httpx str(e) пустой → по старому логу было не понять причину
@@ -1013,8 +936,6 @@ async def _create_payment_call(*, user_id: int, amount: float, description: str 
                                {"error": repr(e)[:300], "elapsed_s": round(took, 1),
                                 "via_proxy": bool(proxy)}, provider=provider)
         raise err from e
-    if not proxy:
-        await _set_proxy_mode(False)        # прямой путь жив → метку снимаем
     if r.status_code != 200:
         kind, side, hint = classify_http_failure(r.status_code, provider)
         if r.status_code == 401:
@@ -1070,7 +991,7 @@ async def _lava_invoice_status(invoice_id: str, order_id: str = "") -> dict[str,
                "Signature": lava_sign(raw, config.LAVA_SECRET_KEY)}
     try:
         from core import http_client
-        client = await http_client.get_external_client()
+        client = await http_client.get_external_client("lava")
         r = await client.post(url, headers=headers, content=raw.encode("utf-8"), timeout=15.0)
     except httpx.HTTPError as e:
         # без журнала (зовётся и реконсайлером — не спамим), только лог с типом
@@ -1103,7 +1024,7 @@ async def get_transaction(transaction_id: str, *, provider: str = "platega",
     try:
         from core import http_client
 
-        client = await http_client.get_external_client()
+        client = await http_client.get_external_client("platega")
         r = await client.get(url, headers=_headers(), timeout=15.0)
     except httpx.HTTPError as e:
         # без журнала (зовётся и реконсайлером — не спамим), только лог с типом

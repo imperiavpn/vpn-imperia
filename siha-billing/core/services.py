@@ -114,6 +114,7 @@ def email(value):
 
 
 def public(c):
+    from core import service_routes
     result = []
     for row in c.execute("SELECT * FROM integrations ORDER BY rowid"):
         kind = row["kind"]
@@ -121,7 +122,7 @@ def public(c):
         fields = CATALOG.get(kind, CUSTOM)[1]
         visible = {k: v for k, v in item["values"].items() if k in fields and fields[k][1] != "password"}
         status = {k: k in item["credentials"] for k in secret_fields(kind)}
-        result.append(dict(kind=kind, enabled=bool(row["enabled"]), values=visible, secrets=status))
+        result.append(dict(kind=kind, route=service_routes.route(kind,c), enabled=bool(row["enabled"]), values=visible, secrets=status))
     return result
 
 
@@ -144,6 +145,7 @@ def update(c, kind, action, values):
     if kind in MAIL and owner.current(c)["email"] and (action == "enable" or (row and row["enabled"])):
         raise ValueError("Сначала отключите подтверждение входа по почте.")
     if action == "delete":
+        c.execute("DELETE FROM service_routes WHERE kind=?", (kind,))
         c.execute("DELETE FROM integrations WHERE kind=?", (kind,))
         return
     if action == "clear":
@@ -205,6 +207,7 @@ def update(c, kind, action, values):
         from core.node_cloudflare import validate
         validate(kind, data)
     persist(c, kind, data, previous, metadata(row)["credentials"] if row else {})
+    return kind
 
 
 def setting(key):
