@@ -41,7 +41,7 @@ def _no_decoy(monkeypatch):
     """По умолчанию тесты проверяют «чистый» контейнер (без decoy); тесты decoy
     включают его явно. Так механика observatory/тегов проверяется в изоляции.
     SUB_JSON_DECOY_URI гасим в "" → включённый decoy = синтетический (127.0.0.1),
-    не зависим от захардкоженного прод-дефолта."""
+    не зависим от настроек конкретного проекта."""
     monkeypatch.setattr(xray_json.config, "SUB_JSON_DECOY_REALITY", False)
     monkeypatch.setattr(xray_json.config, "SUB_JSON_DECOY_URI", "")
 
@@ -805,12 +805,13 @@ def test_decoy_config_uri_bad_falls_back_to_synthetic(monkeypatch):
     assert decoy["settings"]["vnext"][0]["address"] == "127.0.0.1"   # синтетический
 
 
-def test_hardcoded_default_decoy_uri_is_valid_reality():
-    # прод-дефолт (захардкоженный «бейдж»-endpoint) должен парситься в reality
-    ob = xray_json.uri_to_outbound(xray_json.config._DECOY_URI_DEFAULT, "t")
-    assert ob is not None
-    assert ob["streamSettings"]["security"] == "reality"
-    assert ob["settings"]["vnext"][0]["address"] == "193.164.155.58"
+def test_default_decoy_has_no_external_endpoint(monkeypatch):
+    assert xray_json.config._DECOY_URI_DEFAULT == ""
+    _enable_decoy(monkeypatch)
+    monkeypatch.setattr(xray_json.config, "SUB_JSON_DECOY_URI", xray_json.config._DECOY_URI_DEFAULT)
+    profile = xray_json.build_profile("Рига", [_VLESS_WS, _HY2], "happ")
+    decoy = _proxies(profile)[0]
+    assert decoy["settings"]["vnext"][0]["address"] == "127.0.0.1"
 
 
 def test_reality_parses_spiderx():

@@ -295,7 +295,7 @@ RAPIRA_RATE_TIMEOUT_SEC = _env_int("RAPIRA_RATE_TIMEOUT_SEC", 15)
 
 # ──────────── Телеграм ────────────
 BOT_TOKEN = _secret("BOT_TOKEN")
-BOT_USERNAME = _env("BOT_USERNAME", "SihaVPN_bot")
+BOT_USERNAME = _env("BOT_USERNAME", "")
 CHANNEL_ID = _env_int("CHANNEL_ID", 0)
 PROXY_URL = _env("PROXY_URL") or None
 # api.telegram.org в РФ недоступен напрямую — бот (aiogram) ходит через
@@ -548,15 +548,14 @@ NODE_LIFELINE_INBOUND_MARKER = _env("NODE_LIFELINE_INBOUND_MARKER", "lifeline")
 # Серверный whitelist lifeline: ВЫПУСКАЕМ наружу только эти домены/IP, ВСЁ
 # остальное с lifeline-инбаунда → block (реальная защита от абуза). Пишется в
 # routing ноды при make_lifeline (на ноде НЕ hot-reload — повторный прогон
-# обновит). CSV xray domain/ip-выражений; правится в business_settings. Дефолт —
-# Telegram + Platega + домен сайта; Lava и прочее добавляются в business_settings.
-LIFELINE_ALLOW_DOMAINS_DEFAULT = "geosite:telegram,platega.io,lava.top,lava.ru,sihavpn.site"
+# обновит). CSV выражений Xray. Без явного списка домены не разрешаем.
+# Правила по IP задаются независимо через LIFELINE_ALLOW_IPS.
+LIFELINE_ALLOW_DOMAINS_DEFAULT = ""
 LIFELINE_ALLOW_IPS_DEFAULT = "geoip:telegram"
 
 
 def lifeline_allow_domains() -> list[str]:
-    """Whitelist доменов lifeline (xray domain-выражения). hot-reload через
-    business_settings; пусто → дефолт (Telegram+Platega+сайт)."""
+    """Домены lifeline. Приоритет у business_settings, затем .env, иначе пусто."""
     raw = (_bs.get_str("LIFELINE_ALLOW_DOMAINS")
            or _env("LIFELINE_ALLOW_DOMAINS", "") or LIFELINE_ALLOW_DOMAINS_DEFAULT)
     return [d.strip() for d in raw.split(",") if d.strip()]
@@ -703,7 +702,7 @@ TG_WEBAPP_FRAME_ANCESTORS = _env(
 
 # Имперсонизация ЛК из админки: админ открывает ЛК юзера в iframe-модалке внутри
 # админки (или в новой вкладке) — «смотреть глазами юзера» + полный доступ.
-# ADMIN_IMPERSONATE_FRAME_ORIGIN — origin АДМИНКИ (напр. https://admin.siha.one),
+# ADMIN_IMPERSONATE_FRAME_ORIGIN — origin АДМИНКИ (напр. https://admin.example.com),
 # добавляется в CSP frame-ancestors ЛК, чтобы кросс-доменный iframe не блокировался
 # (пусто → iframe в модалке не поднимется, работает только «в новой вкладке»).
 # Инфра/bootstrap → в .env, НЕ в админку (меняет CSP, нужен рестарт sihaweb/sihaadmin).
@@ -815,29 +814,10 @@ PRORATE_ROUND_STEP = _env_float("PRORATE_ROUND_STEP", 0.10)
 # косметический бейдж). HOT-reload (в _HOT_KEYS ниже): включить обратно можно из
 # админки без рестарта.
 
-# SUB_JSON_DECOY_URI — decoy строится из этого реального подписочного URI
-# (`vless://…security=reality…`), а не из синтетического 127.0.0.1. Реальный
-# reality-endpoint не даёт «received real certificate» (нода узнаёт свой
-# pbk/sid). С рабочим uid decoy пингуется (зелёный, без логов), с чужим — нода
-# отклоняет на уровне VLESS, пинг n/a. Decoy всё равно вне
-# observatory/балансировщика — трафик клиента через него не идёт.
-#
-# Значение — публичное (этот же URI уходит в каждую JSON-подписку клиентам),
-# поэтому дефолт захардкожен здесь (специальный «бейдж»-endpoint). Переопределить
-# без правки кода можно через .env (SUB_JSON_DECOY_URI=…); пустая строка в .env
-# → синтетический decoy (reality на 127.0.0.1, показывается как нерабочий).
-# Адрес = 193.164.155.58 (нода, сгенерировавшая ссылку): reality-ключи
-# pbk/sid/sni привязаны к ней, на чужой ноде рукопожатие таймаутит.
-_DECOY_URI_DEFAULT = (
-    "vless://17f06500-f5e8-4143-8a70-2a4a62fc83e6@193.164.155.58:8443"
-    "?encryption=none&fp=chrome&pbk=8cuRNQ-AkbBvOdbLnSes1ykQlugsnPH_QS9Y6r1m_gs"
-    "&security=reality&sid=576f6c507e&sni=blog.api.www.cloudflare.com"
-    "&spx=%2Fd68df571c4f3b3e&type=tcp#VLESS%20TCP%20REALITY"
-)
-# _env возвращает None если ключа нет в .env → берём дефолт; но если ключ ЗАДАН
-# пустым ("") — уважаем это (синтетический decoy). Отличаем None от "".
-_decoy_uri_env = _env("SUB_JSON_DECOY_URI")
-SUB_JSON_DECOY_URI = _DECOY_URI_DEFAULT if _decoy_uri_env is None else _decoy_uri_env
+# SUB_JSON_DECOY_URI попадает в клиентскую подписку. Для нового проекта
+# без настроенного публичного URI используется синтетический decoy на 127.0.0.1.
+_DECOY_URI_DEFAULT = ""
+SUB_JSON_DECOY_URI = _env("SUB_JSON_DECOY_URI", _DECOY_URI_DEFAULT)
 
 # ──────────── Smart Routing (беклог 8.3 / 8.3.2) ────────────
 # Гистерезис и защита от ping-pong при ночном rebalance. Применяются ТОЛЬКО
@@ -1411,10 +1391,10 @@ _HOT_KEYS = {
     "SHORT_UUID_MIGRATE_EXISTING": lambda: _bs.get_bool("SHORT_UUID_MIGRATE_EXISTING", _env_bool("SHORT_UUID_MIGRATE_EXISTING", False)),
     # URL'ы
     "CABINET_BASE_URL":       _hot_cabinet_base_url,
-    "FALLBACK_CABINET_URL":   lambda: _bs.get_str("FALLBACK_CABINET_URL", _env("FALLBACK_CABINET_URL", "https://backup.sihavpn.ru/cabinet")),
-    "CHANNEL_URL":            lambda: _bs.get_str("CHANNEL_URL", _env("CHANNEL_URL", "https://t.me/SihaVPN_news")),
-    "SUPPORT_URL":            lambda: _bs.get_str("SUPPORT_URL", _env("SUPPORT_URL", "https://t.me/@sihasupport_bot")),
-    "SUPPORT_EMAIL":          lambda: _bs.get_str("SUPPORT_EMAIL", _env("SUPPORT_EMAIL", "support@sihavpn.site")),
+    "FALLBACK_CABINET_URL":   lambda: _bs.get_str("FALLBACK_CABINET_URL", _env("FALLBACK_CABINET_URL", "")),
+    "CHANNEL_URL":            lambda: _bs.get_str("CHANNEL_URL", _env("CHANNEL_URL", "")),
+    "SUPPORT_URL":            lambda: _bs.get_str("SUPPORT_URL", _env("SUPPORT_URL", "")),
+    "SUPPORT_EMAIL":          lambda: _bs.get_str("SUPPORT_EMAIL", _env("SUPPORT_EMAIL", "")),
     # Текст подсказки-бабла над кнопкой веб-чата поддержки (Ф2). Пусто → бабл не
     # показываем (только кнопка). Правится в Админка → Файлы → business_settings.
     "SUPPORT_WEB_NUDGE_TEXT": lambda: _bs.get_str("SUPPORT_WEB_NUDGE_TEXT", _env("SUPPORT_WEB_NUDGE_TEXT", "Есть вопрос? Напишите нам 👋")),
@@ -1728,13 +1708,13 @@ _HOT_KEYS = {
     # База каталогов раздачи nginx (внутри — <base>/<TOKEN>/):
     "APPAZ_PUBLISH_DIR_BASE": lambda: _bs.get_str("APPAZ_PUBLISH_DIR_BASE", _env("APPAZ_PUBLISH_DIR_BASE", "/var/www/appaz-deploy")),
     # Как ноды видят раздачу (внутри — <base>/<TOKEN>/bootstrap.sh):
-    "APPAZ_PUBLISH_BASE_URL": lambda: _bs.get_str("APPAZ_PUBLISH_BASE_URL", _env("APPAZ_PUBLISH_BASE_URL", "https://sihavpn.site/appaz-deploy")),
+    "APPAZ_PUBLISH_BASE_URL": lambda: _bs.get_str("APPAZ_PUBLISH_BASE_URL", _env("APPAZ_PUBLISH_BASE_URL", "")),
     # Клон монорепы на мастере, из которого публикуется appaz-vpn/ (REPO_DIR publish.sh):
     "APPAZ_REPO_DIR": lambda: _bs.get_str("APPAZ_REPO_DIR", _env("APPAZ_REPO_DIR", "/opt/vpn_billing/appaz-deploy")),
     # ── Раздача edge-домена на ноды (эпик разделения доменов/IP) ──
     # EDGE_MASTER_ADDR — СТАБИЛЬНЫЙ адрес мастера для proxy_pass в edge-блоке ноды.
     # ⚠️ НЕ roundRobin-домен (иначе нода проксирует сама в себя → петля), а master-only
-    # хост/IP (напр. stability.sihavpn.site или IP мастера). Пусто → раздача запрещена.
+    # хост/IP (напр. master.example.com или IP мастера). Пусто → раздача запрещена.
     "EDGE_MASTER_ADDR": lambda: _bs.get_str("EDGE_MASTER_ADDR", _env("EDGE_MASTER_ADDR", "")),
     # Дефолт-шаблон каталога серта домена НА МАСТЕРЕ (certbot). Пер-домен можно
     # переопределить в карточке (edge_domains.master_cert_dir) — напр. суффикс -0001.
