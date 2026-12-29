@@ -26,11 +26,12 @@ from api.admin import payments as _r_payments
 from api.admin import servers as _r_servers
 from api.admin import users as _r_users
 from api.admin import tariffs as _r_tariffs
+from api.admin import raffles as _r_raffles
 from api.admin import conn_templates as _r_conn_templates
 from api.admin import server_flags as _r_server_flags
 
 router = APIRouter()
-for _sub in (_r_auth, _r_users, _r_tariffs, _r_servers, _r_payments, _r_dashboard,
+for _sub in (_r_auth, _r_users, _r_tariffs, _r_raffles, _r_servers, _r_payments, _r_dashboard,
              _r_content, _r_debug_keys, _r_edge_domains, _r_node_tokens, _r_presets,
              _r_conn_templates, _r_server_flags):
     router.include_router(_sub.router)

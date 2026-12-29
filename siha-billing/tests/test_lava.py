@@ -255,9 +255,8 @@ def test_invoice_expire_is_sent_and_optional():
 # ─────────── журнал входящих вебхуков ───────────
 
 @pytest.mark.asyncio
-async def test_journal_webhook_writes_headers_and_body(monkeypatch):
-    """Каждый колбэк оставляет след в «Журнале ошибок»: имена заголовков (по ним
-    видно, каким пришла подпись) + тело (формат вебхука LAVA в доке не описан)."""
+async def test_journal_webhook_does_not_store_headers_or_body(monkeypatch):
+    """Diagnostic events exclude request credentials, raw bodies and sender IPs."""
     import core.error_log as error_log
 
     calls: list[dict] = []
@@ -275,10 +274,9 @@ async def test_journal_webhook_writes_headers_and_body(monkeypatch):
     assert len(calls) == 1
     rec = calls[0]
     assert rec["source"] == "lava" and rec["level"] == "info"
-    assert "LAVA: вебхук" in rec["message"]
-    assert rec["context"]["headers"] == ["Content-Type", "Signature"]
-    assert rec["context"]["body"] == '{"status":"success"}'
-    assert rec["context"]["ip"] == "1.2.3.4"
+    assert "принят" in rec["message"]
+    assert rec["context"] == {}
+    assert not any(v in str(rec) for v in ("Signature","abc","1.2.3.4",'{"status"'))
 
 
 @pytest.mark.asyncio

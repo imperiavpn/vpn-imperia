@@ -1,0 +1,37 @@
+#raffle-badge{background:#ffbf64;color:#151c27;border-radius:20px;padding:2px 8px;font:bold 12px system-ui}
+#raffle-badge.rf-urgent{background:#ff949c}
+#view-raffles{color-scheme:dark;font:14px/1.5 system-ui,sans-serif;color:#e8f1fb;overflow-wrap:anywhere;max-width:1180px}
+#view-raffles *{box-sizing:border-box}
+#view-raffles [hidden]{display:none}
+#view-raffles .rf-header,#view-raffles .rf-line{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0}
+#view-raffles .rf-header{justify-content:space-between}
+#view-raffles h2{font-size:23px;font-weight:720;letter-spacing:-.03em}
+#view-raffles h3,#view-raffles summary{font-weight:650;font-size:16px}
+#view-raffles :is(h2,h3){margin:0}
+#view-raffles summary{cursor:pointer}
+#view-raffles summary::marker{color:#7fe6cc}
+#view-raffles :is(p,span){color:#afc4db;margin:6px 0}
+#view-raffles article,#view-raffles details{background:#162436;border:1px solid #33475e;padding:16px 19px;border-radius:15px;margin-bottom:12px;min-width:0}
+#view-raffles article details{margin:12px 0;background:#101c2c;padding:11px 14px}
+#view-raffles .rf-line:last-child{margin-bottom:0}
+#view-raffles button:not(.admin-help-button){font:600 13px/1.35 system-ui;color:#e2edfa;padding:10px 14px;border:none;border-radius:10px;background:#293e55;cursor:pointer}
+#view-raffles button:not(.admin-help-button):hover{filter:brightness(1.15)}
+#view-raffles button.rf-main,#view-raffles button[aria-pressed=true]{background:#78e6c6;color:#122a29}
+#view-raffles :disabled{opacity:.5;cursor:default}
+#view-raffles button.rf-danger{background:#442b3b;color:#ffb5bd}
+#view-raffles .rf-success{color:#81e7c7}
+#view-raffles .rf-error{color:#ffabb4}
+#view-raffles .rf-critical{border-color:#e5818b}
+#view-raffles [role=status]:not(:empty){padding:10px 0}
+#view-raffles .rf-field{flex:1 1 235px;min-width:0;max-width:100%;align-self:end}
+#view-raffles label{font-size:13px;color:#d0dfef}
+#view-raffles :is(input:not([type=checkbox]),select){display:block;background:#0b1525;color:#f1f5fb;border:1px solid #405470;border-radius:9px;padding:9px 10px;width:100%;min-width:0;font:inherit;margin-top:4px;min-height:40px}
+#view-raffles .rf-checkbox{align-self:center}
+#view-raffles input[type=checkbox]{width:17px;height:17px;vertical-align:middle;accent-color:#79e6c6;margin-right:8px}
+#view-raffles .rf-empty{text-align:center;border:1px dashed #3a526a;padding:25px;border-radius:12px}
+#view-raffles :focus-visible{outline:2px solid #79e6c6;outline-offset:3px}
+@media(max-width:600px){
+ #view-raffles article,#view-raffles details{padding:12px}
+ #view-raffles button:not(.admin-help-button){max-width:100%;padding:10px}
+ #view-raffles .rf-field{flex-basis:100%}
+}

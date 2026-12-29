@@ -193,7 +193,7 @@ async def advance(conn, sid, now):
 
 async def execute(conn, *, uid, operation, actor, request_id, plan_id=None, sid=None,
                   tier=None, revision=None, os="any", gift_days=None, gift_until=None,
-                  settlement=None, keep=None):
+                  settlement=None, keep=None, snapshot=None, policy=None):
     """Called by trusted server handlers only. Settlement is internal, never HTTP input."""
     req = UUID(str(request_id))
     params = dict(uid=uid,plan_id=plan_id,sid=sid,tier=tier,revision=revision,keep=keep,
@@ -241,7 +241,7 @@ async def execute(conn, *, uid, operation, actor, request_id, plan_id=None, sid=
                 if account["trial_granted"] or await conn.fetchval(
                         "SELECT 1 FROM trial_claims WHERE user_id=$1",uid):
                     raise Invalid("Пробный доступ уже был получен.")
-            terms = await offer(conn,plan_id,trial=trial)
+            terms = snapshot or await offer(conn,plan_id,trial=trial)
             if trial:
                 tier = int(next(iter(terms["prices"])))
             elif sub:
@@ -288,7 +288,12 @@ async def execute(conn, *, uid, operation, actor, request_id, plan_id=None, sid=
         elif operation in ("upgrade","down","cancel_down") and sub:
             terms = unpack(sub["terms"])
             if operation=="upgrade":
-                amount, policy = await _upgrade_quote(conn, sub, tier)
+                if snapshot is not None and policy and settlement is not None:
+                    if policy["end"] != sub["ends_at"].isoformat() or not sub["tier"] < tier or now>=sub["ends_at"]:
+                        raise Invalid("Зафиксированный апгрейд больше не применим.")
+                    amount = Decimal(settlement)
+                else:
+                    amount, policy = await _upgrade_quote(conn, sub, tier)
                 if settlement is not None and Decimal(settlement)!=amount:
                     raise Invalid("Сумма доплаты изменилась.")
                 cap = pricing.quota(terms,tier)

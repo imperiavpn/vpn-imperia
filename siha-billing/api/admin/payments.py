@@ -10,6 +10,8 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 from core.time_utils import iso_utc
 
+import asyncio
+from stores.subscriptions import audit
 from api.admin._common import (
     Decimal,
     _DISPLAY_NAME_SQL,
@@ -43,7 +45,7 @@ async def api_payments_list(request: Request, status: str = "all", limit: int = 
     q = (q or "").strip()
     if q:
         params.append(f"%{q}%")
-        like = f"p.provider_payment_id ILIKE ${len(params)}"
+        like = f"(p.provider_payment_id ILIKE ${len(params)} OR o.id::text ILIKE ${len(params)})"
         if q.isdigit():
             params.append(int(q))
             like = f"({like} OR p.user_id = ${len(params)})"
@@ -54,11 +56,11 @@ async def api_payments_list(request: Request, status: str = "all", limit: int = 
         rows = await conn.fetch(
             f"""SELECT p.id, p.user_id, p.provider, p.provider_payment_id,
                        p.amount::float8 AS amount, p.currency, p.status,
-                       p.payment_url,
+                       p.payment_url,o.id AS order_id,o.operation,o.reserved,o.error_code,o.expires_at,
                        p.created_at AS created,
                        p.completed_at AS completed,
                        u.username
-                FROM payments p
+                FROM payments p LEFT JOIN orders o ON o.payment_id=p.id
                 LEFT JOIN users u ON u.user_id = p.user_id
                 {where}
                 ORDER BY p.created_at DESC LIMIT ${len(params)}""",
@@ -265,101 +267,41 @@ async def api_refund_details(refund_id: int, request: Request):
 
 @router.post("/api/payments/check_status")
 async def api_payments_check_status(request: Request):
-    """Опрашивает Platega по конкретному payment'у и применяет статус
-    локально (если CONFIRMED — начислит баланс). Используется когда
-    webhook не дошёл / опоздал."""
+    from workers import billing_service
+    from stores.pricing import Invalid
     if not _is_authed(request):
         return _need_login_json()
-    data = await request.json()
-    payment_id = data.get("id")
-    if not payment_id:
-        return {"status": "error", "msg": "Нужен id платежа"}
     try:
-        async with request.app.state.db.acquire() as conn:
-            row = await conn.fetchrow(
-                """SELECT id, user_id, amount, status, provider_payment_id, provider,
-                          meta->>'order_id' AS order_id
-                   FROM payments WHERE id = $1 FOR UPDATE""",
-                int(payment_id),
-            )
+        pool=request.app.state.db
+        payment_id=int((await request.json())["id"])
+        async with asyncio.timeout(25):
+            row=await pool.fetchrow(f"""SELECT {billing_service.PAYMENT_FIELDS}
+                     FROM orders o JOIN payments p ON p.id=o.payment_id WHERE p.id=$1""",payment_id)
             if not row:
-                return {"status": "error", "msg": "Платёж не найден"}
-            if not row["provider_payment_id"]:
-                return {"status": "error", "msg": "Нет provider_payment_id"}
-            try:
-                # Провайдер берём ИЗ ПЛАТЕЖА: у LAVA свой эндпоинт статуса и
-                # своя таблица статусов (иначе «транзакция не найдена»).
-                provider_data = await payments.get_transaction(
-                    row["provider_payment_id"], provider=row["provider"] or "platega",
-                    order_id=row["order_id"] or "")
-            except payments.PaymentError as e:
-                return {"status": "error", "msg": _payment_error_text(e)}
-            our_status = payments.map_any_status(
-                row["provider"] or "platega", provider_data.get("status"))
-            result = await payments.apply_payment_status(
-                conn, row, our_status, {"manual_sync": provider_data},
-            )
-        return {
-            "status": "ok",
-            "provider_status": provider_data.get("status"),
-            "applied": result,
-            "msg": (
-                f"Статус: {provider_data.get('status')}. "
-                + ("баланс начислен" if result == payments.STATUS_CONFIRMED
-                   else f"локальный статус → {result}")
-            ),
-        }
-    except Exception as e:
-        return {"status": "error", "msg": str(e)}
+                return {"status":"error","msg":"Не найден заказ для сверки."}
+            state=await billing_service.inspect_payment(pool,row)
+            return {"status":"ok","applied":state,"msg":"Статус заказа — "+state}
+    except Invalid as exc:
+        return {"status":"error","msg":str(exc)}
+    except Exception as exc:
+        log.error("manual reconciliation failed=%s",type(exc).__name__)
+        return {"status":"error","msg":"Не удалось сверить платёж. Проверьте журнал."}
+
 
 @router.post("/api/payments/sync_all_pending")
 async def api_payments_sync_all(request: Request):
-    """Перебирает все pending платежи и подтягивает им статусы с Platega.
-    Для подчистки если webhook временно не работал."""
     if not _is_authed(request):
         return _need_login_json()
-    if not payments.is_configured() and not payments.lava_is_configured():
-        return {"status": "error", "msg": "Платёжный провайдер не настроен (ключи)"}
-    summary = {"checked": 0, "confirmed": 0, "canceled": 0, "still_pending": 0, "errors": 0}
-    async with request.app.state.db.acquire() as conn:
-        rows = await conn.fetch(
-            """SELECT id, user_id, amount, status, provider_payment_id, provider,
-                      meta->>'order_id' AS order_id
-               FROM payments WHERE status = 'pending' AND provider_payment_id IS NOT NULL
-               ORDER BY created_at DESC LIMIT 200""",
-        )
-        for row in rows:
-            summary["checked"] += 1
-            try:
-                provider_data = await payments.get_transaction(
-                    row["provider_payment_id"], provider=row["provider"] or "platega",
-                    order_id=row["order_id"] or "")
-            except payments.PaymentError as e:
-                summary["errors"] += 1
-                summary.setdefault("error_hints", [])
-                if _payment_error_text(e) not in summary["error_hints"]:
-                    summary["error_hints"].append(_payment_error_text(e))
-                continue
-            our_status = payments.map_any_status(
-                row["provider"] or "platega", provider_data.get("status"))
-            if our_status == "pending":
-                summary["still_pending"] += 1
-                continue
-            await payments.apply_payment_status(
-                conn, row, our_status, {"manual_sync": provider_data},
-            )
-            if our_status == payments.STATUS_CONFIRMED:
-                summary["confirmed"] += 1
-            elif our_status == payments.STATUS_CANCELED:
-                summary["canceled"] += 1
-    return {"status": "ok", "summary": summary,
-            "msg": f"Проверено {summary['checked']}, "
-                   f"подтверждено {summary['confirmed']}, "
-                   f"отменено {summary['canceled']}, "
-                   f"всё ещё ожидают {summary['still_pending']}, "
-                   f"ошибок {summary['errors']}"
-                   + (" — " + "; ".join(summary.get("error_hints", [])[:3])
-                      if summary.get("error_hints") else "")}
+    pool=request.app.state.db
+    async with pool.acquire(timeout=5) as conn,conn.transaction():
+        if not await conn.fetchval("""SELECT providers_enabled AND updated_at>now()-interval '15 seconds'
+                                    FROM billing_heartbeat WHERE id=1"""):
+            return {"status":"error","msg":"Сверка отключена или служба биллинга недоступна."}
+        jobs=await conn.fetch("""UPDATE orders SET next_check=now() WHERE lease IS NULL
+                            AND status IN ('pending','unknown','disputed') RETURNING id""")
+        await audit(conn,audit_log.admin_who(request),"orders.sync","orders",{"queued":len(jobs)})
+    return {"status":"ok","msg":f"Передано на сверку — {len(jobs)}. Результаты появятся в заказах."}
+
 
 @router.post("/api/payments/refund_decision")
 async def api_refund_decision(request: Request):

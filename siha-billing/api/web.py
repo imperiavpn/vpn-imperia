@@ -414,15 +414,6 @@ class DeviceBuyGb(BaseModel):
     gb: int | None = None  # None → дефолтный пак (gb_pack_size)
 
 
-class PaymentCreate(BaseModel):
-    token: str
-    amount: float
-    # id способа из реестра payment_methods.json (ЛК показывает выбор только тем, кому
-    # включён `PAYMENT_METHOD_PICKER_USERS`). Пусто → как раньше: метод выбирается
-    # на форме провайдера.
-    method: str | None = None
-
-
 class RefundRequest(BaseModel):
     token: str
     amount: float
@@ -5438,342 +5429,64 @@ _FROZEN_ACTION_MSG = (
 
 # ─── Платежи (эпик E) ───
 @app.post("/api/payment/create")
-async def api_payment_create(data: PaymentCreate, request: Request):
-    """Создаёт платёж в Platega, возвращает {payment_url}."""
-    amount = round(float(data.amount), 2)
+@app.post("/api/billing/{action}")
+async def customer_billing(request: Request, data: dict, action: str="create"):
+    from stores import checkout, pricing, raffle_fraud
+    from pydantic import ValidationError
+    from uuid import UUID
+    import asyncpg
     try:
-        user_id = await _user_id_from_request(request, data.token)
-        if not user_id:
-            return {"status": "error", "msg": "Сессия истекла. Обновите страницу."}
-        if await _is_user_frozen(user_id):
-            return {"status": "error", "msg": _FROZEN_ACTION_MSG}
-        async with app.state.db.acquire() as conn:
-            balance_main = float(await conn.fetchval(
-                "SELECT balance_main FROM users WHERE user_id = $1", user_id,
-            ) or 0)
-        ok, msg = payments.validate_topup(amount, balance_main)
-        if not ok:
-            return {"status": "error", "msg": msg}
-        # Метод оплаты выбирает КЛИЕНТ у нас (если включено для этого юзера) —
-        # провайдер тогда открывает сразу нужный способ. Чужой/выключенный id
-        # игнорируем (создаём без метода), а не падаем.
-        _methods = (payments.enabled_methods()
-                    if payments.method_picker_on(user_id, config.PAYMENT_METHOD_PICKER_USERS)
-                    else [])
-        _method = payments.method_by_id(_methods, data.method or "") if _methods else None
-        result = await payments.create_payment(user_id=user_id, amount=amount,
-                                               method=_method)
-        async with app.state.db.acquire() as conn:
-            await conn.execute(
-                """INSERT INTO payments (user_id, provider, provider_payment_id,
-                                          amount, currency, status, payment_url, meta)
-                   VALUES ($1, $2, $3, $4, 'RUB', 'pending', $5, $6)""",
-                user_id, (_method or {}).get("provider", "platega"),
-                result["transactionId"], amount,
-                result.get("url"),
-                json.dumps({"create_response": result,
-                            "method": (_method or {}).get("id"),
-                            # наш orderId (LAVA): вебхук может прийти только с ним
-                            **({"order_id": result["orderId"]} if result.get("orderId") else {})}),
-            )
-        # Event-triggered реконсайлер: покрывает потерю webhook'а Platega
-        # (best-effort доставка). Fire-and-forget, fail-soft.
-        from core import arq_client
-        await arq_client.enqueue_payment_reconcile()
-        return {"status": "ok", "payment_url": result["url"]}
-    except payments.PaymentError as e:
-        return {"status": "error", "msg": str(e)}
-    except Exception as e:
-        log.exception("payment/create failed")
-        return {"status": "error", "msg": str(e)}
+        async with asyncio.timeout(35):
+            uid=await _user_id_from_request(request,data.pop("token",None))
+            if not uid:
+                return JSONResponse({"status":"error","msg":"Войдите в аккаунт."},401)
+            pool=app.state.db
+            if action=="create":
+                order=await checkout.create(pool,uid,checkout.Purchase.model_validate(data))
+                return {"status":"ok","order":order,"payment_url":order.get("payment_url")}
+            if action=="order":
+                return {"status":"ok","order":await checkout.read(pool,uid,UUID(data["id"]))}
+            async with pool.acquire(timeout=5) as conn, conn.transaction():
+                if action=="phone":
+                    result=await raffle_fraud.save_phone(conn,uid,data["phone"],"client")
+                elif action=="account":
+                    result=await checkout.customer(conn,uid)
+                elif action=="quote":
+                    result=await checkout.subs.quote(conn,uid,int(data["sid"]),int(data["tier"]))
+                else:
+                    return JSONResponse({"status":"error","msg":"Неизвестная операция."},400)
+                return {"status":"ok",**result}
+    except pricing.Invalid as exc:
+        return JSONResponse({"status":"error","msg":str(exc)},409)
+    except (KeyError,ValueError,TypeError,ValidationError):
+        return JSONResponse({"status":"error","msg":"Проверьте параметры заказа."},422)
+    except asyncpg.UniqueViolationError:
+        return JSONResponse({"status":"error","msg":"Уже есть незавершённый заказ."},409)
+    except Exception as exc:
+        log.error("billing operation=%s error=%s",action,type(exc).__name__)
+        return JSONResponse({"status":"error","msg":"Не удалось обработать запрос. Проверьте статус заказа."},503)
+
+
+async def _billing_callback(request,provider):
+    from stores import checkout
+    try:
+        async with asyncio.timeout(24):
+            code=await checkout.callback(app.state.db,provider,await request.body(),dict(request.headers))
+    except Exception as exc:
+        log.error("billing callback provider=%s error=%s",provider,type(exc).__name__)
+        code=503
+    return Response(status_code=code)
 
 
 @app.post("/api/payment/webhook/platega")
 @app.post("/api/platega/webhook")
 async def api_payment_webhook(request: Request):
-    """Callback от Platega: меняет статус платежа и (при CONFIRMED) начисляет
-    деньги юзеру + 3% рефералу.
-
-    Безопасность: Platega шлёт X-MerchantId и X-Secret в заголовках — мы
-    сравниваем с нашими через constant-time. Любые callback от посторонних
-    отбрасываются 401-м.
-    Идемпотентность: повторный CONFIRMED не двойным образом начисляет
-    (проверяем что статус был pending до апдейта).
-    """
-    if not payments.verify_callback_headers(dict(request.headers)):
-        log.warning("Platega webhook: invalid credentials (ip=%s)", _real_ip(request))
-        await payments.journal_webhook(
-            "platega", "ОТКЛОНЁН: не совпали X-MerchantId/X-Secret", level="warning",
-            headers=dict(request.headers),
-            raw_body=(await request.body()).decode("utf-8", "replace"),
-            extra={"ip": _real_ip(request)})
-        return Response(status_code=401)
-    try:
-        body = await request.json()
-    except Exception:
-        await payments.journal_webhook(
-            "platega", "ОТКЛОНЁН: тело не JSON", level="warning",
-            headers=dict(request.headers),
-            raw_body=(await request.body()).decode("utf-8", "replace"),
-            extra={"ip": _real_ip(request)})
-        return Response(status_code=400)
-
-    transaction_id = body.get("id")
-    provider_status = (body.get("status") or "").upper()
-    amount = float(body.get("amount") or 0)
-    payload = body.get("payload") or ""
-    our_status = payments.map_provider_status(provider_status)
-
-    log.info("Platega webhook: tx=%s status=%s amount=%s", transaction_id, provider_status, amount)
-    await payments.journal_webhook(
-        "platega", f"принят: статус {provider_status!r} → {our_status}",
-        headers=dict(request.headers), raw_body=json.dumps(body, ensure_ascii=False),
-        extra={"ip": _real_ip(request), "tx": transaction_id, "amount": amount})
-    return await _process_payment_callback(
-        provider="platega", transaction_id=transaction_id, our_status=our_status,
-        amount=amount, payload=payload, body=body, provider_status=provider_status)
-
-
-async def _process_payment_callback(*, provider: str, transaction_id: str | None,
-                                    our_status: str, amount: float, payload: str,
-                                    body: dict, provider_status: str = "",
-                                    alt_id: str = "") -> Response:
-    """Общая обработка колбэка провайдера (Platega / LAVA) ПОСЛЕ проверки его
-    подлинности: найти платёж (или восстановить потерянный), применить статус,
-    чарджбэк/спор, заморозку аккаунта и уведомления.
-
-    Тело одинаково для всех провайдеров — различаются только аутентификация
-    колбэка и имена полей, поэтому их разбирает вызывающий роут, а не эта
-    функция (вторая копия этой логики неизбежно разъехалась бы с первой).
-    `alt_id` — НАШ id счёта (LAVA `orderId`), если провайдер шлёт его вместо
-    своего; для Platega пусто → поиск как раньше.
-    """
-    prov_label = "LAVA" if provider == "lava" else "Platega"
-    async with app.state.db.acquire() as conn:
-        row = await conn.fetchrow(
-            """SELECT id, user_id, amount, status, provider_payment_id, disputed_at
-                 FROM payments
-                WHERE provider_payment_id = $1
-                   OR ($2 <> '' AND meta->>'order_id' = $2)
-                ORDER BY id DESC LIMIT 1 FOR UPDATE""",
-            transaction_id, alt_id,
-        )
-        if not row:
-            # Platega знает транзакцию, а мы — НЕТ. Так бывает, когда ответ
-            # create_payment до нас не дошёл (ReadTimeout/обрыв ПОСЛЕ отправки —
-            # повторять запрещено, иначе создали бы ВТОРОЙ платёж, см.
-            # should_retry_via_proxy): у Platega транзакция есть, INSERT в payments
-            # не выполнялся. Раньше мы молча отвечали 200 → такой платёж не виден в
-            # админке, а если бы клиент его ОПЛАТИЛ — деньги не начислились бы.
-            # Теперь восстанавливаем запись из самого вебхука (он уже прошёл
-            # verify_callback_headers, т.е. это действительно Platega) и дальше
-            # обрабатываем как обычный платёж — начисление идёт штатным путём.
-            # Плательщик берётся из payload `user:<id>`, который кладём мы сами.
-            heal_uid = payments.user_id_from_payload(payload)
-            if config.PAYMENT_WEBHOOK_SELFHEAL_ENABLED and heal_uid and transaction_id \
-                    and amount > 0:
-                try:
-                    await conn.execute(
-                        """INSERT INTO payments (user_id, provider, provider_payment_id,
-                                                  amount, currency, status, meta)
-                           VALUES ($1, $2, $3, $4, 'RUB', 'pending', $5)
-                           ON CONFLICT (provider_payment_id) DO NOTHING""",
-                        heal_uid, provider, transaction_id, amount,
-                        json.dumps({"selfheal": True, "callback": body,
-                                    **({"order_id": alt_id} if alt_id else {})}),
-                    )
-                    row = await conn.fetchrow(
-                        """SELECT id, user_id, amount, status, provider_payment_id,
-                                  disputed_at
-                           FROM payments WHERE provider_payment_id = $1 FOR UPDATE""",
-                        transaction_id,
-                    )
-                except Exception as e:                       # noqa: BLE001
-                    # Нет такого юзера (FK) / сбой БД → ведём себя как раньше.
-                    log.warning("%s webhook selfheal не удался tx=%s user=%s: %r",
-                                prov_label, transaction_id, heal_uid, e)
-            if not row:
-                log.warning("%s webhook: unknown tx %s payload=%s",
-                            prov_label, transaction_id, payload)
-                return Response(status_code=200)  # отвечаем 200, чтобы не было ретраев
-            log.warning("%s webhook: ВОССТАНОВИЛ потерянную запись платежа "
-                        "tx=%s user=%s amount=%s status=%s",
-                        prov_label, transaction_id, heal_uid, amount, provider_status)
-        # Был ли платёж в споре ДО этого колбэка (для разморозки на возврате в Confirmed).
-        was_disputed = row["disputed_at"] is not None
-        # Чарджбэк приходит на УЖЕ confirmed платёж — apply_payment_status его
-        # бы no-op'нул (guard status!=pending). Разводим в отдельный обработчик:
-        # откат баланса + санкции при фроде (см. stores/chargeback).
-        if our_status == payments.STATUS_CHARGEBACKED and config.CHARGEBACK_ENABLED:
-            from stores import chargeback, notifications
-            cb = await chargeback.apply_chargeback(
-                conn, row, config.CHARGEBACK_FRAUD_THRESHOLD_RUB, {"callback": body},
-            )
-            # Спор (если был) завершился не в нашу пользу → это уже чарджбэк, снимаем
-            # метку «в споре/заморожено». Идемпотентно (0 строк, если спора не было).
-            await conn.execute(
-                "UPDATE payments SET disputed_at = NULL "
-                "WHERE id = $1 AND disputed_at IS NOT NULL",
-                row["id"],
-            )
-            log.info("%s webhook chargeback: tx=%s %s", prov_label, transaction_id, cb)
-            # Админ-алерт (бан — вручную в админке). Вне зависимости от noop
-            # шлём только на реальный чарджбэк (не повтор).
-            if cb.get("status") == "chargebacked":
-                uid = cb["user_id"]
-                uname = await conn.fetchval(
-                    "SELECT COALESCE(NULLIF(username,''), NULLIF(login,''), "
-                    "NULLIF(email,''), user_short) FROM users WHERE user_id = $1", uid,
-                )
-                susp = ("⚠️ похоже ПОТРАЧЕНЫ" if cb["fraud_suspected"]
-                        else "деньги на месте")
-                await notifications.notify_admin_alert(
-                    f"🔴 <b>Чарджбэк</b>\n\n"
-                    f"Юзер: <code>{uid}</code> ({uname or '—'})\n"
-                    f"Сумма отозвана: <b>{cb['amount']:.2f}₽</b>\n"
-                    f"Баланс после списания: <b>{cb['balance_after']:.2f}₽</b> — {susp}\n\n"
-                    f"Заявка на бан создана в админке (Чарджбэки) — подтверди "
-                    f"или отклони, юзера искать не нужно.",
-                    thread_id=config.ALERTS_TOPIC_CHARGEBACK,
-                )
-                # Клиенту — парное к «Платёж получен» уведомление о возврате. Раньше
-                # клиент видел только пополнение, а возврат (банк / ручной refund в ЛК
-                # Platega — оба приходят как CHARGEBACKED) проходил МОЛЧА → «пополнил, а
-                # деньги пропали без объяснения». Сумма возвращена на карту и списана с
-                # баланса ЛК — оба поля равны cb['amount']. ref_key по tx → повтор
-                # webhook'а не задвоит. fail-soft: сбой пуша не ломает ответ вебхука.
-                try:
-                    await notifications.notify_refund(
-                        uid,
-                        refund_amount=float(cb["amount"]),
-                        deduct_amount=float(cb["amount"]),
-                        new_balance=float(cb["balance_after"]),
-                        ref_key=f"chargeback-{transaction_id}",
-                    )
-                except Exception as e:
-                    log.warning("notify_refund (chargeback) fail uid=%s tx=%s: %s",
-                                uid, transaction_id, e)
-        else:
-            result = await payments.apply_payment_status(
-                conn, row, our_status, {"callback": body},
-            )
-            if result == "noop":
-                log.info("%s webhook: tx %s уже в статусе %s, игнорирую",
-                         prov_label, transaction_id, row["status"])
-        # ── Заморозка аккаунта по спору (Platega Disputed) ──
-        # Чистое решение — payments.dispute_effect. DISPUTED → freeze; CONFIRMED
-        # по бывшему-в-споре платежу без др. открытых споров → unfreeze; иначе —
-        # ничего (chargeback оставляет заморозку админу).
-        from stores import dispute
-        _other_open = (
-            await dispute.count_open_disputes(conn, row["user_id"],
-                                              exclude_payment_id=row["id"])
-            if our_status == payments.STATUS_CONFIRMED else 0
-        )
-        _effect = payments.dispute_effect(our_status, was_disputed, _other_open)
-        _freeze_changed = False
-        _dev_ids: list[str] = []
-        _uname = None
-        if _effect == "freeze":
-            _freeze_changed = await dispute.freeze_account(conn, row["user_id"])
-        elif _effect == "unfreeze":
-            _freeze_changed = await dispute.unfreeze_account(conn, row["user_id"])
-        if _freeze_changed:
-            _dev_ids = await dispute.user_device_ids(conn, row["user_id"])
-            if _effect == "freeze":
-                _uname = await conn.fetchval(
-                    "SELECT COALESCE(NULLIF(username,''), NULLIF(login,''), "
-                    "NULLIF(email,''), user_short) FROM users WHERE user_id = $1",
-                    row["user_id"],
-                )
-    # ── Вне транзакции: флаш /sub-кэша (VPN отвалится/вернётся сразу) +
-    # уведомления (fail-soft, сбой не ломает ответ вебхука). ──
-    if _freeze_changed:
-        for _dev in _dev_ids:
-            try:
-                await sub_cache.invalidate_response(_dev)
-            except Exception as e:
-                log.warning("dispute cache flush fail dev=%s: %s", _dev, e)
-        from stores import notifications as _n
-        if _effect == "freeze":
-            try:
-                await _n.notify_dispute_frozen(row["user_id"], transaction_id)
-            except Exception as e:
-                log.warning("notify_dispute_frozen fail uid=%s: %s", row["user_id"], e)
-            try:
-                await _n.notify_admin_alert(
-                    f"🧊 <b>Спор по платежу (Disputed)</b>\n\n"
-                    f"Юзер: <code>{row['user_id']}</code> ({_uname or '—'})\n"
-                    f"Сумма в споре: <b>{float(row['amount']):.2f}₽</b>\n\n"
-                    f"Аккаунт заморожен (VPN off, биллинг на паузе). Разрешится в "
-                    f"нашу пользу — разморозится сам; если прилетит чарджбэк — будет "
-                    f"заявка на бан.",
-                    thread_id=config.ALERTS_TOPIC_CHARGEBACK,
-                )
-            except Exception as e:
-                log.warning("notify_admin_alert (disputed) fail: %s", e)
-        elif _effect == "unfreeze":
-            try:
-                await _n.notify_dispute_unfrozen(row["user_id"], transaction_id)
-            except Exception as e:
-                log.warning("notify_dispute_unfrozen fail uid=%s: %s", row["user_id"], e)
-    return Response(status_code=200)
+    return await _billing_callback(request,"platega")
 
 
 @app.post("/api/payment/webhook/lava")
 async def api_payment_webhook_lava(request: Request):
-    """Callback LAVA о смене статуса счёта (`hookUrl`).
-
-    Безопасность: подпись считается по СЫРОМУ телу «дополнительным» ключом
-    проекта (`LAVA_WEBHOOK_SECRET`) и приходит заголовком. ⚠️ Имя заголовка и
-    формат тела в документации, которая у нас есть, НЕ описаны — поэтому
-    подпись ищем среди известных заголовков, а тело разбираем толерантно
-    (`payments.parse_lava_webhook`). Не сошлось — НИЧЕГО не начисляем и пишем в
-    «Журнал ошибок» имена заголовков и ключи тела: по первому же реальному
-    колбэку будет видно точный формат.
-    """
-    raw = (await request.body()).decode("utf-8", "replace")
-    headers = dict(request.headers)
-    if not payments.verify_lava_signature(
-            headers, raw, (config.LAVA_WEBHOOK_SECRET, config.LAVA_SECRET_KEY)):
-        log.warning("LAVA webhook: подпись не совпала (ip=%s, заголовки=%s)",
-                    _real_ip(request), sorted(headers))
-        await payments.journal_webhook(
-            "lava", "ОТКЛОНЁН: подпись не совпала (или не задан LAVA_WEBHOOK_SECRET)",
-            level="warning", headers=headers, raw_body=raw,
-            extra={"ip": _real_ip(request)})
-        return Response(status_code=401)
-    try:
-        body = json.loads(raw) if raw.strip() else {}
-    except ValueError:
-        await payments.journal_webhook("lava", "ОТКЛОНЁН: тело не JSON", level="warning",
-                                       headers=headers, raw_body=raw,
-                                       extra={"ip": _real_ip(request)})
-        return Response(status_code=400)
-
-    data = payments.parse_lava_webhook(body)
-    if not data:
-        log.warning("LAVA webhook: не разобрал тело (ключи=%s)",
-                    sorted(body) if isinstance(body, dict) else type(body).__name__)
-        await payments.journal_webhook("lava", "ОТКЛОНЁН: не разобрал тело колбэка",
-                                       level="warning", headers=headers, raw_body=raw,
-                                       extra={"ip": _real_ip(request)})
-        return Response(status_code=200)      # 200, чтобы LAVA не ретраила вечно
-
-    our_status = payments.map_lava_status(data["status"])
-    log.info("LAVA webhook: invoice=%s order=%s status=%s amount=%s",
-             data["invoice_id"], data["order_id"], data["status"], data["amount"])
-    await payments.journal_webhook(
-        "lava", f"принят: статус {data['status']!r} → {our_status}",
-        headers=headers, raw_body=raw,
-        extra={"ip": _real_ip(request), "invoice_id": data["invoice_id"],
-               "order_id": data["order_id"], "amount": data["amount"]})
-    return await _process_payment_callback(
-        provider="lava",
-        transaction_id=data["invoice_id"] or data["order_id"],
-        our_status=our_status, amount=data["amount"],
-        payload=f"user:{data['user_id']}" if data["user_id"] else "",
-        body=body, provider_status=data["status"], alt_id=data["order_id"])
+    return await _billing_callback(request,"lava")
 
 
 @app.post("/api/payment/refund_request")
@@ -7120,6 +6833,7 @@ _ADS_BANNER_JS = """
 # ненавязчивый тост. Адрес рендерим как <span> (не ссылку) с user-select:all,
 # чтобы его легко было выделить и вставить вручную. Хранится сырой строкой
 # (не через .format/f-string), поэтому фигурные скобки JS не парсятся Python'ом.
+_BILLING_JS = (Path(__file__).resolve().parents[1] / "frontend/static/checkout.js").read_text(encoding="utf-8")
 _SUPPORT_EMAIL_JS = """
 <script>
 function _sihaFlashCopied(){
@@ -10082,18 +9796,10 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
             <div id="balance-card" class="bg-gray-800 rounded-3xl p-6 mb-6 shadow-lg border border-gray-700 relative overflow-hidden">
                 <div class="absolute top-0 right-0 w-32 h-32 bg-green-500 rounded-full mix-blend-multiply filter blur-3xl opacity-20"></div>
                 {_render_expires_badge(expires_label, sub_status)}
-                <p class="text-gray-400 text-xs mb-0.5">Баланс</p>
-                <div id="balance-value" class="text-2xl font-bold mb-1 {_balance_color(days_left, subscription_stopped)}">{balance:.2f} <span class="text-base text-gray-400">₽</span></div>
-                <div class="text-[10px] text-gray-400 mb-4">
-                    <span>основной <span class="text-white font-semibold">{balance_main:.2f}₽</span></span>
-                    <span class="mx-1">+</span>
-                    <span>бонусный <span class="text-purple-300 font-semibold">{balance_bonus:.2f}₽</span></span>
-                </div>
-                <p class="text-gray-400 text-xs mb-0.5">Остаток подписки</p>
-                <div id="days-left" class="text-base font-semibold {_days_left_color(days_left, subscription_stopped)}">{_format_subscription_left(days_left, days_approx)}</div>
-                <div class="text-[10px] text-gray-500 mt-1">Ежедневная стоимость: <span class="text-gray-300">{daily_cost:.2f}₽</span></div>
+                <p class="text-gray-400 text-xs mb-0.5">Подписки на фиксированный срок</p>
+                <div id="days-left" class="text-base font-semibold">Тарифы, продление и реферальные средства</div>
                 <div class="grid grid-cols-2 gap-3 mt-6">
-                    <button id="topup-btn" onclick="openTopupModal()" class="bg-gradient-to-r from-green-500 to-green-600 hover:from-green-400 hover:to-green-500 text-white font-bold py-3 px-2 rounded-xl transition shadow-[0_0_15px_rgba(34,197,94,0.3)] flex justify-center items-center"><i class="fa-solid fa-wallet mr-2"></i> Пополнить</button>
+                    <button id="topup-btn" onclick="openTopupModal()" class="bg-gradient-to-r from-green-500 to-green-600 hover:from-green-400 hover:to-green-500 text-white font-bold py-3 px-2 rounded-xl transition shadow-[0_0_15px_rgba(34,197,94,0.3)] flex justify-center items-center"><i class="fa-solid fa-wallet mr-2"></i> Тарифы и билеты</button>
                     <button onclick="openModal('history-modal')" class="bg-gray-700 hover:bg-gray-600 text-white font-bold py-3 px-2 rounded-xl transition flex justify-center items-center border border-gray-600"><i class="fa-solid fa-clock-rotate-left mr-2 text-gray-400"></i> История</button>
                 </div>
                 <!-- П.13: инпут промокода. Compact — не отвлекает основной flow
@@ -10532,19 +10238,15 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
         </div>
 
         <div id="topup-modal" class="hidden fixed inset-x-0 bottom-0 z-50 p-4 pb-8 flex-col items-center">
-            <div class="bg-gray-800 w-full max-w-md rounded-3xl p-6 border border-gray-700 shadow-2xl">
+            <div class="bg-gray-800 w-full max-w-md max-h-[85dvh] overflow-y-auto rounded-3xl p-6 border border-gray-700 shadow-2xl">
                 <div class="flex justify-between items-center mb-4">
-                    <h3 class="text-xl font-bold">Пополнение баланса</h3>
+                    <h3 class="text-xl font-bold">Тарифы и билеты</h3>
                     <button onclick="closeModals()" class="text-gray-400 hover:text-white"><i class="fa-solid fa-xmark text-xl"></i></button>
                 </div>
-                <p class="text-sm text-gray-400 mb-2">Зачисление автоматическое.</p>
-                <div id="topup-limit-note" class="text-xs mb-3"></div>
+                <div id="billing-message" role="status" class="text-sm text-yellow-300"></div>
+                <div id="billing-account" class="text-sm space-y-2"></div>
                 <div id="topup-methods" class="flex flex-col gap-2 mb-4"></div>
-                <div id="topup-presets" class="grid grid-cols-4 gap-2 mb-4"></div>
-                <label class="text-xs text-gray-400">Сумма, ₽</label>
-                <input id="topup-amount" type="number" min="{min_topup:.0f}" step="1" class="w-full bg-gray-900 border border-gray-600 text-white rounded-xl px-4 py-3 mb-4 focus:outline-none focus:border-green-500 transition" placeholder="500">
-                <button onclick="createTopup()" id="topup-submit" class="w-full bg-green-600 hover:bg-green-500 font-bold py-3 rounded-xl"><i class="fa-solid fa-arrow-right mr-1"></i> Перейти к оплате</button>
-                <button id="btn-refund-open" onclick="openModal('refund-modal'); closeModalById('topup-modal')" class="w-full text-sm text-gray-400 hover:text-white mt-3"><i class="fa-solid fa-rotate-left mr-1"></i> Запросить возврат средств</button>
+                <button id="topup-submit" type="button" class="w-full bg-green-600 font-bold py-3 rounded-xl" disabled>Оплатить</button>
             </div>
         </div>
 
@@ -13565,7 +13267,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                 }});
             }}
 
-            function setTopupAmount(v) {{ document.getElementById('topup-amount').value = v; }}
+
 
             // ── PAY_SITE_ONLY_ENABLED: оплата только на сайте (комплаенс ToS §6.2) ──
             // Mini App детектим по sessionStorage siha_ctx_tg (ставит /tgapp-лоадер);
@@ -13582,62 +13284,8 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                 }}
             }} catch (e) {{}}
 
-            function openTopupModal(prefill) {{
-                // Mini App + флаг → не открываем платёжную модалку, уводим на сайт.
-                if (PAY_HIDE) {{ showPaySiteNote(); return; }}
-                const note = document.getElementById('topup-limit-note');
-                const presetsBox = document.getElementById('topup-presets');
-                const input = document.getElementById('topup-amount');
-                const submit = document.getElementById('topup-submit');
+            {_BILLING_JS}
 
-                // Лимит отключён (MAX_MAIN <= 0)? Рендерим как раньше.
-                if (MAX_MAIN <= 0) {{
-                    note.innerHTML = '';
-                }} else if (MAX_TOPUP_NOW < MIN_TOPUP) {{
-                    note.innerHTML = '<span class="text-red-400">Основной баланс ' + BALANCE_MAIN.toFixed(2) + '₽ близко к лимиту ' + MAX_MAIN.toFixed(0) + '₽ — пополнение пока недоступно. Потратьте текущий баланс и попробуйте снова.</span>';
-                    presetsBox.innerHTML = '';
-                    input.disabled = true;
-                    submit.disabled = true;
-                    submit.className = 'w-full bg-gray-600 text-gray-400 font-bold py-3 rounded-xl cursor-not-allowed';
-                    renderPayMethods();
-                    openModal('topup-modal');
-                    return;
-                }} else {{
-                    note.innerHTML = '<span class="text-gray-400">Доступно для пополнения: до <span class="text-white font-semibold">' + MAX_TOPUP_NOW.toFixed(2) + '₽</span> (лимит основного баланса ' + MAX_MAIN.toFixed(0) + '₽).</span>';
-                }}
-
-                // Пресеты пришли с сервера — payments.topup_presets()
-                presetsBox.innerHTML = TOPUP_PRESETS.map(v =>
-                    `<button onclick="setTopupAmount(${{v}})" class="bg-gray-700 hover:bg-gray-600 py-2 rounded-lg text-sm">${{v}}₽</button>`
-                ).join('');
-
-                input.disabled = false;
-                input.max = MAX_MAIN > 0 ? MAX_TOPUP_NOW : '';
-                input.placeholder = MAX_MAIN > 0 ? ('до ' + MAX_TOPUP_NOW.toFixed(0)) : '500';
-                submit.disabled = false;
-                submit.className = 'w-full bg-green-600 hover:bg-green-500 font-bold py-3 rounded-xl';
-                submit.innerHTML = '<i class="fa-solid fa-arrow-right mr-1"></i> Перейти к оплате';
-                // Нехватка баланса → подставляем нужную сумму (клампим к лимиту),
-                // юзер может отредактировать.
-                if (prefill && prefill > 0) {{
-                    let v = prefill;
-                    if (MAX_MAIN > 0 && MAX_TOPUP_NOW > 0) v = Math.min(v, Math.floor(MAX_TOPUP_NOW));
-                    input.value = v;
-                }}
-                // Кнопки способов оплаты. Раньше renderPayMethods() звали ТОЛЬКО
-                // в ветке «баланс у лимита» (она делает return), поэтому в обычном
-                // случае выбор СБП/карта/крипта не рисовался вовсе: уходил первый
-                // способ списка, и юзер не мог выбрать провайдера (дек-2026).
-                renderPayMethods();
-                openModal('topup-modal');
-            }}
-
-            // Оплата из ЛК внутри десктопного Telegram Web: Mini App грузится в
-            // iframe, а pay.platega.io отдаёт X-Frame-Options/frame-ancestors и
-            // НЕ открывается внутри iframe (ERR_BLOCKED_BY_RESPONSE). Просим
-            // родителя-Telegram открыть ссылку во внешнем браузере штатным
-            // событием web_app_open_link (то же делает Telegram WebApp SDK).
-            // Вне iframe (нативное приложение / обычный браузер) — как раньше.
             function openPaymentUrl(url) {{
                 try {{
                     if (window.self !== window.top) {{
@@ -13666,34 +13314,6 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                 }}
                 const note = document.getElementById('topup-limit-note');
                 if (note) note.innerHTML = '<span class="text-gray-400">Если окно оплаты не открылось автоматически — нажмите «Открыть страницу оплаты».</span>';
-            }}
-
-            async function createTopup() {{
-                const amount = parseFloat(document.getElementById('topup-amount').value);
-                if (isNaN(amount) || amount < MIN_TOPUP) {{ alert('Минимальная сумма пополнения ' + MIN_TOPUP + '₽'); return; }}
-                if (MAX_MAIN > 0 && amount > MAX_TOPUP_NOW) {{
-                    alert('Можно пополнить максимум ' + MAX_TOPUP_NOW.toFixed(2) + '₽ (лимит основного баланса ' + MAX_MAIN.toFixed(0) + '₽).');
-                    return;
-                }}
-                const btn = document.getElementById('topup-submit');
-                btn.disabled = true; btn.innerText = 'Создаю платёж…';
-                try {{
-                    const r = await fetch('/api/payment/create', {{
-                        method: 'POST', headers: {{'Content-Type': 'application/json'}},
-                        body: JSON.stringify({{token: CABINET_TOKEN, amount: amount,
-                                              method: PAY_METHOD}}),
-                    }});
-                    const j = await r.json();
-                    if (j.status === 'ok') {{
-                        openPaymentUrl(j.payment_url);
-                    }} else {{
-                        alert(j.msg || 'Ошибка платёжного сервиса');
-                        btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-arrow-right mr-1"></i> Перейти к оплате';
-                    }}
-                }} catch (e) {{
-                    alert('Ошибка сети — попробуйте позже');
-                    btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-arrow-right mr-1"></i> Перейти к оплате';
-                }}
             }}
 
             async function createRefund() {{

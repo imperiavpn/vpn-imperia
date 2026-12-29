@@ -10,6 +10,7 @@ Callback приходит с теми же заголовками — этим �
 интеграцию когда будут ключи.
 """
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -222,7 +223,7 @@ def classify_http_failure(status_code: int, provider: str = "platega") -> tuple[
     if code >= 500:
         return ("http_5xx", _SIDE_THEIRS, f"ошибка на стороне {who} (HTTP {code})")
     return ("http_4xx", "unknown",
-            f"{who} отклонила запрос (HTTP {code}) — тело ответа в журнале ошибок")
+            f"{who} отклонила запрос (HTTP {code}) — проверьте параметры счёта")
 
 
 async def _journal_failure(op: str, url: str, err: "PaymentError",
@@ -236,6 +237,9 @@ async def _journal_failure(op: str, url: str, err: "PaymentError",
     """
     try:
         from core import error_log
+        from urllib.parse import urlsplit
+        endpoint = urlsplit(url)
+        url = f"{endpoint.scheme}://{endpoint.hostname}{endpoint.path}"
         label = provider_label(provider)
         who = {_SIDE_OURS: "наша сторона", _SIDE_THEIRS: f"{label} / сеть до неё"}.get(
             err.side, "сторона не ясна")
@@ -243,40 +247,22 @@ async def _journal_failure(op: str, url: str, err: "PaymentError",
             f"{label}: платёж не создан ({op}): {err.detail or err.kind} — {who}",
             source=(provider or "platega").strip().lower() or "platega", level="warning",
             context={"kind": err.kind, "side": err.side, "hint": err.hint, "url": url,
-                     **(extra or {})})
-    except Exception:                                   # noqa: BLE001 — журнал не роняет оплату
-        pass
+                     **{k:v for k,v in (extra or {}).items() if k in ("elapsed_s","via_proxy")}})
+    except Exception as exc:
+        log.error("payment diagnostic failed provider=%s kind=%s error=%s",provider,err.kind,type(exc).__name__)
 
 
 async def journal_webhook(provider: str, message: str, *, level: str = "info",
                           headers: dict[str, str] | None = None,
                           raw_body: str = "", extra: dict[str, Any] | None = None) -> None:
-    """Входящий вебхук провайдера → «Журнал ошибок» админки (видно без SSH).
-
-    Пишем КАЖДЫЙ колбэк: принятый (`info`) и отклонённый (`warning`). Иначе на
-    вопрос «вебхук вообще приходил?» ответить нечем: у принятых след оставался
-    только в `payments.meta`, у отклонённых — в логе sihaweb. Теперь запись есть
-    всегда, с именами заголовков и телом (до 500 символов) — по ним видно, каким
-    заголовком пришла подпись и какие поля в теле (формат вебхука LAVA в доке не
-    описан). ⚠️ Нет записи вообще = провайдер до приложения НЕ достучался:
-    смотри access-лог nginx.
-
-    Гейт `PAYMENT_WEBHOOK_LOG_ENABLED` (hot, деф. True) — выключить, когда
-    отладка закончится, чтобы не вытеснять из журнала реальные ошибки.
-    Best-effort: журнал не должен ронять ответ вебхука.
-    """
-    if not getattr(config, "PAYMENT_WEBHOOK_LOG_ENABLED", True):
+    """Keep only a controlled event category. Never persist headers, secrets or payloads."""
+    if not getattr(config, "PAYMENT_WEBHOOK_LOG_ENABLED", True) and level=="info":
         return
     try:
         from core import error_log
-        ctx: dict[str, Any] = {"headers": sorted(headers or {}),
-                               "body": (raw_body or "")[:500]}
-        ctx.update(extra or {})
-        await error_log.log_error(
-            f"{(provider or '').upper()}: вебхук — {message}",
-            source=(provider or "payment"), level=level, context=ctx)
-    except Exception:                                   # noqa: BLE001
-        pass
+        await error_log.log_error(f"{provider}: {message}", source=provider,level=level,context={})
+    except Exception as exc:
+        log.error("webhook diagnostic failed provider=%s error=%s",provider,type(exc).__name__)
 
 
 def max_topup_for(balance_main: float) -> float:
@@ -848,9 +834,9 @@ async def create_payment(*, user_id: int, amount: float,
     return data
 
 
-async def _create_payment_call(*, user_id: int, amount: float, description: str | None,
+def _prepare_invoice(*, user_id: int, amount: float, description: str | None,
                                payload: str | None, user_name: str | None,
-                               method: dict[str, Any] | None = None) -> dict[str, Any]:
+                               expire_minutes: int | None = None, method: dict[str, Any] | None = None) -> tuple:
     # Провайдер берётся ИЗ СПОСОБА (реестр core/payment_methods.json). Способ не
     # задан → Platega без метода (прежний /v2, форма выбора на их стороне).
     provider = method_provider(method)
@@ -869,18 +855,14 @@ async def _create_payment_call(*, user_id: int, amount: float, description: str 
         # LAVA: счёт создаётся POST /business/invoice/create, выбранный способ —
         # includeService, подпись Signature считается по СЫРОМУ телу запроса.
         url = f"{config.LAVA_BASE_URL}/business/invoice/create"
-        try:
-            _check_lava_configured()
-        except PaymentError as e:
-            await _journal_failure("create_payment", url, e, provider=provider)
-            raise
-        order_id = lava_order_id(user_id)
+        _check_lava_configured()
+        order_id = payload or lava_order_id(user_id)
         body = lava_invoice_payload(
             user_id=user_id, amount=amount, shop_id=config.LAVA_SHOP_ID or "",
             order_id=order_id, service=str((method or {}).get("code") or "") or None,
             hook_url=lava_hook_url(), success_url=config.PLATEGA_RETURN_URL,
             fail_url=config.PLATEGA_FAILED_URL, comment=description,
-            expire_min=config.LAVA_INVOICE_EXPIRE_MIN)
+            expire_min=expire_minutes or config.LAVA_INVOICE_EXPIRE_MIN)
         raw = lava_body_text(body)
         headers = {"Accept": "application/json", "Content-Type": "application/json",
                    "Signature": lava_sign(raw, config.LAVA_SECRET_KEY)}
@@ -890,11 +872,8 @@ async def _create_payment_call(*, user_id: int, amount: float, description: str 
         # прежний /v2 без метода. См. docs/integrations/platega-api.md.
         url = (f"{config.PLATEGA_BASE_URL}/transaction/process" if method
                else f"{config.PLATEGA_BASE_URL}/v2/transaction/process")
-        try:
-            _check_configured()
-        except PaymentError as e:
-            await _journal_failure("create_payment", url, e, provider=provider)
-            raise
+        _check_configured()
+        headers = _headers()
         body = {
             "paymentDetails": {
                 "amount": round(float(amount), 2),
@@ -921,19 +900,36 @@ async def _create_payment_call(*, user_id: int, amount: float, description: str 
     # Single attempt: a timeout cannot tell whether an invoice was already created.
     from core import service_routes
     proxy = service_routes.route(provider) == "master_proxy"
+    return url,body,headers,raw,proxy,order_id
+
+
+async def _create_payment_call(*, user_id: int, amount: float, description: str | None,
+                               payload: str | None, user_name: str | None,
+                               expire_minutes: int | None = None, method: dict[str, Any] | None = None) -> dict[str, Any]:
+    # Провайдер берётся ИЗ СПОСОБА (реестр core/payment_methods.json). Способ не
+    # задан → Platega без метода (прежний /v2, форма выбора на их стороне).
+    provider=method_provider(method)
+    prov_label=provider_label(provider)
+    try:
+        url,body,headers,raw,proxy,order_id=await asyncio.to_thread(
+            _prepare_invoice,user_id=user_id,amount=amount,description=description,
+            payload=payload,user_name=user_name,method=method,expire_minutes=expire_minutes)
+    except PaymentError as exc:
+        await _journal_failure("create_payment","",exc,provider=provider)
+        raise
     r, exc, took = await _post_create(url, body, proxy=proxy, headers=headers, raw=raw)
     if exc is not None:
         e = exc
         # тип + repr: у таймаутов httpx str(e) пустой → по старому логу было не понять причину
-        log.warning("%s create_payment network error: %s %r через %.1f с (%s%s)",
-                    prov_label, type(e).__name__, e, took, url,
+        log.warning("%s create_payment network error: %s через %.1f с (%s)",
+                    prov_label, type(e).__name__, took,
                     " через прокси" if proxy else "")
         kind, side, hint = classify_network_error(e, provider)
         err = PaymentError("Платёжный сервис временно недоступен.", kind=kind, side=side,
                            hint=hint, detail=f"{type(e).__name__} через {took:.1f} с"
                                              + (" (через прокси)" if proxy else ""))
         await _journal_failure("create_payment", url, err,
-                               {"error": repr(e)[:300], "elapsed_s": round(took, 1),
+                               {"elapsed_s": round(took, 1),
                                 "via_proxy": bool(proxy)}, provider=provider)
         raise err from e
     if r.status_code != 200:
@@ -944,10 +940,10 @@ async def _create_payment_call(*, user_id: int, amount: float, description: str 
                       else "X-MerchantId / X-Secret")
             msg = "Платёжная система отклонила запрос (auth)."
         else:
-            log.error("%s create_payment %s: %s", prov_label, r.status_code, r.text[:300])
+            log.error("%s create_payment HTTP %s", prov_label, r.status_code)
             msg = f"Ошибка платёжного сервиса (HTTP {r.status_code})."
         err = PaymentError(msg, kind=kind, side=side, hint=hint, detail=f"HTTP {r.status_code}")
-        await _journal_failure("create_payment", url, err, {"body": (r.text or "")[:300]},
+        await _journal_failure("create_payment", url, err,
                                provider=provider)
         raise err
     try:
@@ -956,7 +952,7 @@ async def _create_payment_call(*, user_id: int, amount: float, description: str 
         err = PaymentError("Платёжный сервис вернул некорректный ответ.", kind="bad_response",
                            side=_SIDE_THEIRS, hint=f"{prov_label} вернула не-JSON ответ",
                            detail="некорректный ответ (не JSON)")
-        await _journal_failure("create_payment", url, err, {"body": (r.text or "")[:300]},
+        await _journal_failure("create_payment", url, err,
                                provider=provider)
         raise err from e
     # Ответ с методом (`/transaction/process`) называет ссылку `redirect`, без
@@ -970,9 +966,9 @@ async def _create_payment_call(*, user_id: int, amount: float, description: str 
     if not tx or not link:
         err = PaymentError("Платёжный сервис не вернул ссылку оплаты.", kind="bad_response",
                            side=_SIDE_THEIRS,
-                           hint=f"в ответе нет transactionId/url (ключи: {sorted(data)[:12]})",
+                           hint="в ответе нет transactionId/url",
                            detail="нет ссылки оплаты в ответе")
-        await _journal_failure("create_payment", url, err, {"body": json.dumps(data)[:300]},
+        await _journal_failure("create_payment", url, err,
                                provider=provider)
         raise err
     data["transactionId"], data["url"] = tx, link
@@ -983,24 +979,27 @@ async def _create_payment_call(*, user_id: int, amount: float, description: str 
 
 async def _lava_invoice_status(invoice_id: str, order_id: str = "") -> dict[str, Any]:
     """Статус счёта LAVA — `POST /business/invoice/status` (подпись как у create)."""
-    _check_lava_configured()
-    url = f"{config.LAVA_BASE_URL}/business/invoice/status"
+    def credentials():
+        _check_lava_configured()
+        return config.LAVA_BASE_URL,config.LAVA_SHOP_ID,config.LAVA_SECRET_KEY
+    base,shop,secret=await asyncio.to_thread(credentials)
+    url = f"{base}/business/invoice/status"
     raw = lava_body_text(lava_status_payload(
-        shop_id=config.LAVA_SHOP_ID or "", invoice_id=invoice_id, order_id=order_id))
+        shop_id=shop or "", invoice_id=invoice_id, order_id=order_id))
     headers = {"Accept": "application/json", "Content-Type": "application/json",
-               "Signature": lava_sign(raw, config.LAVA_SECRET_KEY)}
+               "Signature": lava_sign(raw, secret)}
     try:
         from core import http_client
         client = await http_client.get_external_client("lava")
         r = await client.post(url, headers=headers, content=raw.encode("utf-8"), timeout=15.0)
     except httpx.HTTPError as e:
         # без журнала (зовётся и реконсайлером — не спамим), только лог с типом
-        log.warning("LAVA invoice/status network error: %s %r (%s)", type(e).__name__, e, url)
+        log.warning("LAVA invoice/status network error: %s", type(e).__name__)
         raise PaymentError("Платёжный сервис временно недоступен.") from e
     if r.status_code == 404:
         raise PaymentError("Транзакция не найдена у провайдера.")
     if r.status_code != 200:
-        log.warning("LAVA invoice/status %s: %s", r.status_code, r.text[:300])
+        log.warning("LAVA invoice/status HTTP %s", r.status_code)
         raise PaymentError(f"Ошибка платёжного сервиса (HTTP {r.status_code}).")
     try:
         return lava_status_data(r.json())
@@ -1019,16 +1018,19 @@ async def get_transaction(transaction_id: str, *, provider: str = "platega",
     """
     if (provider or "").strip().lower() == "lava":
         return await _lava_invoice_status(transaction_id, order_id)
-    _check_configured()
-    url = f"{config.PLATEGA_BASE_URL}/transaction/{transaction_id}"
+    def credentials():
+        _check_configured()
+        return config.PLATEGA_BASE_URL,_headers()
+    base,headers=await asyncio.to_thread(credentials)
+    url = f"{base}/transaction/{transaction_id}"
     try:
         from core import http_client
 
         client = await http_client.get_external_client("platega")
-        r = await client.get(url, headers=_headers(), timeout=15.0)
+        r = await client.get(url, headers=headers, timeout=15.0)
     except httpx.HTTPError as e:
         # без журнала (зовётся и реконсайлером — не спамим), только лог с типом
-        log.warning("Platega get_transaction network error: %s %r (%s)", type(e).__name__, e, url)
+        log.warning("Platega get_transaction network error: %s", type(e).__name__)
         raise PaymentError("Платёжный сервис временно недоступен.") from e
     if r.status_code == 404:
         raise PaymentError("Транзакция не найдена у провайдера.")

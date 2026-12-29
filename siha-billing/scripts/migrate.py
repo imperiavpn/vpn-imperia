@@ -2294,16 +2294,21 @@ async def _create_schema(conn) -> None:
     await migrate_utc(conn)
     from stores.subscription_schema import migrate as migrate_subscriptions
     await migrate_subscriptions(conn)
+    from stores.billing_schema import migrate as migrate_billing
+    await migrate_billing(conn)
     for stmt in INDEXES:
         await conn.execute(stmt)
     log.info("Схема, индексы и mviews созданы")
 
 
-async def main(*, utc_only=False, subscriptions_only=False) -> None:
+async def main(*, utc_only=False, subscriptions_only=False, billing_only=False) -> None:
     log.info("Подключение к %s@%s/%s", config.DB_USER, config.DB_HOST, config.DB_NAME)
     conn = await db.connect()
     try:
-        if subscriptions_only:
+        if billing_only:
+            from stores.billing_schema import migrate
+            await migrate(conn)
+        elif subscriptions_only:
             from stores.subscription_schema import migrate
             await migrate(conn)
         elif utc_only:
@@ -2320,5 +2325,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--utc-only", action="store_true")
+    group.add_argument("--billing-only", action="store_true")
     group.add_argument("--subscriptions-only", action="store_true")
     asyncio.run(main(**vars(parser.parse_args())))

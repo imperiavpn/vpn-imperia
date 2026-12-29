@@ -40,6 +40,7 @@
       <div class="navsection">Клиенты</div>
       <button id="tab-users"    onclick="switchTab('users')"    class="navbtn"><i class="fa-solid fa-users"></i> <span>Пользователи</span></button>
       <button id="tab-plans"    onclick="switchTab('plans')"    class="navbtn"><i class="fa-solid fa-tags"></i> <span>Тарифы</span></button>
+      <button id="tab-raffles" onclick="switchTab('raffles')" class="navbtn"><span aria-hidden="true">◇</span> <span>Билеты / Розыгрыши</span> <b id="raffle-badge" hidden></b></button>
       <button id="tab-payments" onclick="switchTab('payments')" class="navbtn"><i class="fa-solid fa-credit-card"></i> <span>Платежи</span></button>
       <button id="tab-events"   onclick="switchTab('events')"   class="navbtn"><i class="fa-solid fa-calendar-days"></i> <span>События</span></button>
       <button id="tab-promo"    onclick="switchTab('promo')"    class="navbtn"><i class="fa-solid fa-ticket"></i> <span>Промокоды</span></button>
@@ -333,7 +334,7 @@
           <summary>Настройки биллинга</summary>
           <form id="tf-billing">
             <h3>Заказы и промокоды</h3>
-            <p>Срок жизни заказа будет применяться после подключения оплаты на этапе №4.2.</p>
+            <p>Срок отсчитывается с создания заказа до подтверждения оплаты.</p>
             <div class="tf-pair">
               <div data-admin-help="Столько минут действует счёт, сохраняются резерв реферальных средств и рассчитанная цена апгрейда. Затем заказ автоматически отменяется (expired), резерв снимается. Минимум 1 минута.">
                 <label for="tf-billing-order-ttl-minutes">Срок жизни неоплаченного заказа, мин</label>
@@ -363,7 +364,7 @@
             </div>
             <p class="tf-hint">Округление применяется дважды — к оставшемуся времени и к сумме в копейках. При нулевой доплате апгрейд недоступен.</p>
             <h3>Реферальные средства и билеты</h3>
-            <p class="tf-hint">Условия для этапа №4.2. Начисления и розыгрыши ещё не запущены.</p>
+            <p class="tf-hint">Накопление и тиражи настраиваются в «Билеты / Розыгрыши».</p>
             <div class="tf-active" data-admin-help="Клиент получает вознаграждение за оплаты приглашённых им людей. Если снять галочку, новые бонусы и проценты начисляться не будут.">
               <label><input type="checkbox" id="tf-billing-referral-enabled" name="referral_enabled">Реферальная программа</label>
             </div>
@@ -531,6 +532,7 @@
   </div>
 
   <!-- ПЛАТЕЖИ -->
+  <section id="view-raffles" class="hidden"></section>
   <div id="view-payments" class="hidden">
     <div class="flex items-center justify-between mb-3 gap-2 flex-wrap">
       <h2 class="text-lg font-bold">Платежи</h2>
@@ -542,6 +544,13 @@
         <button onclick="loadPayments()" class="text-sm bg-gray-700 hover:bg-gray-600 px-3 py-1.5 rounded-lg"><i class="fa-solid fa-magnifying-glass"></i></button>
         <select id="pay-status-filter" onchange="loadPayments()" class="bg-gray-800 border border-gray-700 rounded-lg px-2 py-2 text-sm">
           <option value="all">Все статусы</option>
+          <option value="creating">Создаются</option>
+          <option value="unknown">Требуют сверки</option>
+          <option value="failed">Ошибка создания</option>
+          <option value="expired">Истекли</option>
+          <option value="review">Ручная проверка</option>
+          <option value="refunded">Возвращены</option>
+          <option value="disputed">Спорные</option>
           <option value="pending">Ожидают</option>
           <option value="confirmed">Оплачены</option>
           <option value="canceled">Отменены</option>
@@ -1845,5 +1854,7 @@
 <script src="/admin/static/owner.js?v=8" defer></script>
 <link rel="stylesheet" href="/admin/static/node_presets.css?v=5">
 <script src="/admin/static/node_presets.js?v=9" defer></script>
-<script src="/admin/static/admin_dashboard.js?v=terms41" defer></script>
+<link rel="stylesheet" href="/admin/static/raffles.css?v=billing42">
+<script src="/admin/static/raffles.js?v=billing42" defer></script>
+<script src="/admin/static/admin_dashboard.js?v=billing42" defer></script>
 </body></html>

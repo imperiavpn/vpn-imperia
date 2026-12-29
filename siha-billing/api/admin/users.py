@@ -593,6 +593,16 @@ async def api_user_refund(request: Request):
     if not uid or not payment_id:
         return {"status": "error", "msg": "Нужны user_id и payment_id"}
 
+    from stores import checkout
+    pool=request.app.state.db
+    order=await pool.fetchrow("""SELECT o.*,p.provider_payment_id tx FROM orders o JOIN payments p ON o.payment_id=p.id
+                               WHERE o.payment_id=$1 AND o.user_id=$2""",int(payment_id),int(uid))
+    if order:
+        if order["status"]!="confirmed":
+            return {"status":"error","msg":"Этот заказ не в статусе подтверждённой оплаты."}
+        await checkout.settle(pool,order["provider"],"refunded",order["external"],tx=order["tx"],
+                              oid=order["id"],source=audit_log.admin_who(request))
+        return {"status":"ok","msg":"Возврат заказа учтён."}
     ref_key = f"refund-{secrets.token_hex(8)}"
     try:
         async with request.app.state.db.acquire() as conn:

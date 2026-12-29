@@ -2586,7 +2586,7 @@ def balance_kb(site_only: bool = True) -> InlineKeyboardMarkup:
     # site_only (PAY_SITE_ONLY_ENABLED И юзер ещё не платил) → кнопка ведёт на сайт
     # (ссылку строит cb_balance_topup, здесь только подпись-сигнал); платившим/флаг
     # off → обычное внутри-бот пополнение.
-    topup_label = "🖥 Пополнить на сайте" if site_only else "💸 Пополнить"
+    topup_label = "Тарифы и билеты"
     return _colorize_kb(InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=topup_label, callback_data="bal:topup")],
         # Одна кнопка «История» → четыре: общая + три фильтра. Открывает
@@ -2606,44 +2606,11 @@ async def act_balance(message: types.Message, bot: Bot):
     async with pool.acquire() as conn:
         user_id = await ensure_user(conn, message.from_user.id,
                                     message.from_user.username or message.from_user.first_name)
-        row = await conn.fetchrow(
-            """SELECT balance_main::float8 AS main, balance_bonus::float8 AS bonus
-               FROM users WHERE user_id = $1""",
-            user_id,
-        )
-        main = float(row["main"]) if row else 0.0
-        bonus = float(row["bonus"]) if row else 0.0
-        total = round(main + bonus, 2)
-        # Эффективная дневная стоимость (подневные + ПЛАТНЫЕ месячные/30; бонусные
-        # бесплатны) + остаток подписки (прогноз отключения ПОСЛЕДНЕЙ платной подписки
-        # с учётом ∞) + счётчики — одним запросом (users_store.subscription_overview).
-        ov = await users_store.subscription_overview(conn, user_id, total)
-        # Платившим (≥1 успешный платёж) оставляем оплату в боте (кнопка-пресеты),
-        # неплатившим при PAY_SITE_ONLY_ENABLED — ведём на сайт.
-        _site_only = payments.site_only_for_user(
-            config.PAY_SITE_ONLY_ENABLED,
-            await payments.user_has_paid(conn, user_id),
-        )
-    daily_cost = ov["eff_daily_cost"]
-    device_count = ov["device_count"]
-    days_left = ov["days_left"]
-    text = (
-        f"💰 <b>Ваш баланс</b>\n\n"
-        f"Основной: <b>{main:.2f}₽</b>\n"
-        f"Бонусный: <b>{bonus:.2f}₽</b>\n"
-        f"━━━━━━━━━━━━━━━━\n"
-        f"Итого: <b>{total:.2f}₽</b>"
-    )
-    if device_count == 0:
-        text += "\n\nУстройств нет — стоимость 0₽/день."
-    else:
-        _dc = f"{daily_cost:.2f}" if daily_cost > 0 else "0"
-        text += (
-            f"\n\nЕжедневная стоимость: {_dc}₽\n"
-            f"Остаток подписки: <b>"
-            f"{utils.format_subscription_left(days_left, approx=ov['days_approx'])}</b>"
-        )
-    await message.answer(text, parse_mode="HTML", reply_markup=balance_kb(_site_only))
+        row=await conn.fetchrow("SELECT available,reserved,debt FROM referral_balances WHERE user_id=$1",user_id)
+    amounts=row or {"available":0,"reserved":0,"debt":0}
+    text=(f"Реферальные средства · {amounts['available']} ₽\n"
+          f"В резерве · {amounts['reserved']} ₽\nК погашению · {amounts['debt']} ₽")
+    await message.answer(text, parse_mode="HTML", reply_markup=balance_kb())
 
 
 def _topup_presets_kb(balance_main: float) -> InlineKeyboardMarkup:
@@ -2742,237 +2709,105 @@ async def cb_pay_cancel(callback: types.CallbackQuery, bot: Bot):
                                    screen="main_menu", edit=False), bot)
 
 
-@dp.callback_query(F.data == "bal:topup")
-async def cb_balance_topup(callback: types.CallbackQuery):
-    # Правим текущее сообщение на месте (не плодим) — и из меню баланса, и из
-    # админской inline-кнопки [[…|cmd:topup]]. Ссылка на оплату (следующий шаг)
-    # уходит отдельным сообщением-квитанцией. «🏠 Главное меню» — чтобы не
-    # застрять на экране пополнения.
-    target = _EditProxy(callback.message, callback.from_user)
-    _home = InlineKeyboardMarkup(inline_keyboard=[[_HOME_BTN]])
-    user_id = await _resolve_user_id(callback.from_user.id)
-    if not user_id:
-        await callback.answer("Аккаунт не найден.", show_alert=True)
+@dp.message(Command("tickets","buy","phone"))
+async def billing_menu(message: types.Message):
+    if message.chat.type!="private":
         return
-    # PAY_SITE_ONLY_ENABLED + юзер ещё НЕ платил (комплаенс Telegram ToS §6.2) →
-    # уводим на ЛК НА САЙТЕ; платившим — обычный внутри-бот флоу ниже.
-    if await _site_only_topup(user_id):
-        url = await _entry_token_url(user_id, reuse=True, anchor="#topup")
-        await target.answer(await msg("topup_site_only"), parse_mode="HTML",
-                            disable_web_page_preview=True,
-                            reply_markup=_site_topup_kb(url))
-        await callback.answer()
+    uid=await _resolve_user_id(message.from_user.id)
+    if not uid:
+        await message.answer("Сначала войдите в аккаунт.")
         return
-    if not payments.is_configured():
-        await target.answer(
-            "💸 <b>Пополнение баланса</b>\n\n"
-            "Платёжная система ещё не подключена.\n"
-            f"Свяжитесь с поддержкой: {config.SUPPORT_URL}",
-            parse_mode="HTML", disable_web_page_preview=True, reply_markup=_home,
-        )
-        await callback.answer()
+    await _billing_info(message,uid,message.text or "")
+
+
+async def _billing_info(message,uid,command=""):
+    from stores import checkout,raffle_fraud
+    from html import escape
+    from workers.billing_service import ranges
+    pool=await db.get_pool()
+    try:
+        async with pool.acquire(timeout=5) as conn,conn.transaction():
+            if command.split(" ",1)[0].split("@")[0]=="/phone":
+                result=await raffle_fraud.save_phone(conn,uid,command.partition(" ")[2],"bot")
+            else:
+                result=None
+                data=await checkout.customer(conn,uid)
+        if result:
+            await message.answer(result["msg"])
+            return
+        a=data["account"]
+        lines=[f"Реферальные средства · {a['available']} ₽ · резерв {a['reserved']} ₽",
+               f"Остаток для билетов · {data['balance']} ₽","Телефон для розыгрыша — /phone +71234567890"]
+        if a["restricted"]:
+            lines.append("Участие ограничено.")
+        for d in data["draws"]:
+            lines.append(f"№{d['id']} {d['name']} · билетов {d['tickets']}"+
+                         (" · № "+ranges(d["numbers"]) if d["numbers"] else ""))
+        buttons=[]
+        direct=data["providers_enabled"] and not await _site_only_topup(uid)
+        for plan in data["plans"]:
+            for tier,cost in plan["price_tiers"].items():
+                lines.append(f"{plan['name']} · {plan['duration_days']} дн. · {tier} устр. · {cost} ₽")
+                if direct and len(buttons)<50:
+                    buttons.append([InlineKeyboardButton(text=f"{plan['name'][:32]} · {tier} устр. · {cost} ₽",
+                                     callback_data=f"order42:{plan['id']}:{tier}")])
+        lines.append("Покупка, продление и оплата реферальными средствами — /cabinet")
+        text="\n".join(lines)
+        for pos in range(0,len(text),3500):
+            await message.answer(escape(text[pos:pos+3500]),parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons) if buttons and pos+3500>=len(text) else None)
+    except checkout.Invalid as exc:
+        await message.answer(str(exc))
+    except Exception as exc:
+        log.error("billing bot user=%s error=%s",uid,type(exc).__name__)
+        await message.answer("Не удалось выполнить запрос. Повторите позже.")
+
+
+@dp.callback_query(F.data.startswith("order42:"))
+async def direct_order(callback: types.CallbackQuery):
+    from stores import checkout
+    from uuid import uuid5,NAMESPACE_URL
+    if callback.message.chat.type!="private":
         return
-    pool = await db.get_pool()
-    user_id = await _resolve_user_id(callback.from_user.id)
-    if not user_id:
-        await callback.answer("Аккаунт не найден.", show_alert=True)
-        return
-    async with pool.acquire() as conn:
-        balance_main = float(await conn.fetchval(
-            "SELECT balance_main FROM users WHERE user_id = $1", user_id,
-        ) or 0)
-    available = payments.max_topup_for(balance_main)
-    if available != float("inf") and available < config.MIN_TOPUP_AMOUNT:
-        await target.answer(
-            f"💸 <b>Пополнение временно недоступно</b>\n\n"
-            f"Основной баланс {balance_main:.2f}₽ близок к лимиту "
-            f"{config.MAX_MAIN_BALANCE:.0f}₽. Потратьте текущий баланс и "
-            "попробуйте снова.",
-            parse_mode="HTML", reply_markup=_home,
-        )
-        await callback.answer()
-        return
-    limit_note = (
-        f"\nДоступно для пополнения: до <b>{available:.2f}₽</b>"
-        if available != float("inf") else ""
-    )
-    await target.answer(
-        f"💸 <b>Пополнение баланса</b>\n\n"
-        f"Выберите сумму (минимум {config.MIN_TOPUP_AMOUNT:.0f}₽). "
-        "Зачисление автоматическое."
-        f"{limit_note}",
-        parse_mode="HTML",
-        reply_markup=_topup_presets_kb(balance_main),
-    )
     await callback.answer()
-
-
-async def _create_topup_and_send(message: types.Message, user_id: int, amount: float,
-                                 method_id: str | None = None) -> None:
-    # Бот v2: экран пополнения не копится в переписке — предыдущее сообщение
-    # (экран сумм / выбор способа / введённая юзером сумма) удаляем и шлём
-    # новое. Владелец выбрал именно удаление, а не правку на месте.
-    v2 = await _bot_v2(message.chat.id, user_id)
-    if v2:
-        await _drop_message(message)
-    # PAY_SITE_ONLY_ENABLED: единый choke-point создания платежа. Неплатившему юзеру
-    # внутри Telegram платёж НЕ создаём — уводим на ЛК на сайте (defense-in-depth:
-    # даже если какой-то путь досюда дошёл). Платившим — пропускаем (создаём в боте).
-    if await _site_only_topup(user_id):
-        url = await _entry_token_url(user_id, reuse=True, anchor="#topup")
-        await message.answer(await msg("topup_site_only"), parse_mode="HTML",
-                             disable_web_page_preview=True,
-                             reply_markup=_site_topup_kb(url))
-        return
-    pool = await db.get_pool()
-    async with pool.acquire() as conn:
-        balance_main = float(await conn.fetchval(
-            "SELECT balance_main FROM users WHERE user_id = $1", user_id,
-        ) or 0)
-    ok, msg_err = payments.validate_topup(amount, balance_main)
-    if not ok:
-        # v2: под ошибкой — выход в меню (не тупик); вне v2 — как было.
-        await message.answer(f"❌ {msg_err}",
-                             reply_markup=_home_kb() if v2 else None)
-        return
-    # Способ оплаты выбирает клиент (если включено для него) — показываем экран
-    # выбора и ждём нажатия; платёж создаём уже с методом.
-    methods = (payments.enabled_methods()
-               if payments.method_picker_on(user_id, config.PAYMENT_METHOD_PICKER_USERS)
-               else [])
-    method = payments.method_by_id(methods, method_id or "") if methods else None
-    if methods and method is None:
-        await message.answer(f"💳 Пополнение на <b>{amount:.0f}₽</b> — выберите способ оплаты:",
-                             parse_mode="HTML",
-                             reply_markup=_topup_methods_kb(methods, amount))
-        return
     try:
-        result = await payments.create_payment(user_id=user_id, amount=amount, method=method)
-    except payments.PaymentError as e:
-        await message.answer(f"❌ {e}", reply_markup=_home_kb() if v2 else None)
-        return
-    async with pool.acquire() as conn:
-        await conn.execute(
-            """INSERT INTO payments (user_id, provider, provider_payment_id,
-                                      amount, currency, status, payment_url, meta)
-               VALUES ($1, $2, $3, $4, 'RUB', 'pending', $5, $6)""",
-            user_id, (method or {}).get("provider", "platega"),
-            result["transactionId"], round(amount, 2),
-            result.get("url"), json.dumps({"create_response": result, "source": "bot",
-                                           "method": (method or {}).get("id"),
-                                           # наш orderId (LAVA): вебхук может прийти только с ним
-                                           **({"order_id": result["orderId"]}
-                                              if result.get("orderId") else {})}),
-        )
-    # Event-triggered реконсайлер: покрывает потерю webhook'а Platega
-    # (best-effort доставка). Fire-and-forget, fail-soft.
-    from core import arq_client
-    await arq_client.enqueue_payment_reconcile()
-    # v2: под оплатой — выход из экрана («Отменить оплату» / «Главное меню»),
-    # иначе прежняя одинокая кнопка оплаты.
-    kb = _pay_kb(result["url"], amount) if v2 else InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=f"💳 Оплатить {amount:.0f}₽", url=result["url"])],
-    ])
-    # Срок жизни ссылки показываем КОНКРЕТНО (до какого часа и сколько это
-    # минут), а не «ограниченное время»: считаем из того же значения, по
-    # которому снимаем кнопку «Оплатить» (expiresIn провайдера / дефолт).
-    # ⚠️ Строка срока — ТОЛЬКО в v2 (раздельное версионирование): обычный
-    # юзер видит прежний текст экрана оплаты без изменений.
-    _exp_sec = payments.pay_expire_seconds(result.get("expiresIn"),
-                                           config.BOT_PAY_EXPIRE_MIN)
-    _exp_line = ("\n\n" + bc.pay_expire_line(_exp_sec, utc_now())) if v2 else ""
-    sent = await message.answer(
-        f"💸 Платёж на <b>{amount:.0f}₽</b> создан.\n\n"
-        "Перейдите по кнопке ниже, выберите способ оплаты и завершите перевод. "
-        "Баланс пополнится автоматически после подтверждения." + _exp_line,
-        parse_mode="HTML", reply_markup=kb,
-    )
-    # v2: когда счёт протухнет — сами меняем экран на «время оплаты истекло»
-    # (кнопка по мёртвой ссылке хуже её отсутствия).
-    global _pay_expire_inflight
-    if v2 and sent is not None and _pay_expire_inflight < _PAY_EXPIRE_MAX:
-        _pay_expire_inflight += 1
-        asyncio.create_task(_expire_pay_message(sent, amount, _exp_sec))
+        uid=await _resolve_user_id(callback.from_user.id)
+        if not uid or await _site_only_topup(uid):
+            await callback.message.answer("Закажите подписку в личном кабинете — /cabinet")
+            return
+        _,plan,tier=callback.data.split(":")
+        # A double tap on one offer must return the same invoice.
+        key=uuid5(NAMESPACE_URL,f"order42:{uid}:{callback.message.message_id}:{callback.data}")
+        async with asyncio.timeout(35):
+            order=await checkout.create(await db.get_pool(),uid,checkout.Purchase(
+                operation="grant",plan_id=int(plan),tier=int(tier),request_id=key))
+        if order.get("payment_url"):
+            keyboard=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                text=f"Оплатить {order['external']} ₽",url=order["payment_url"])]])
+            await callback.message.answer("Счёт на покупку подписки",reply_markup=keyboard)
+        else:
+            await callback.message.answer(f"Заказ {order['id']} · {order['status']}")
+    except checkout.Invalid as exc:
+        await callback.message.answer(str(exc))
+    except Exception as exc:
+        log.error("bot order failed=%s",type(exc).__name__)
+        await callback.message.answer("Не удалось создать счёт. Проверьте заказы в личном кабинете.")
 
 
+@dp.callback_query(F.data == "bal:topup")
 @dp.callback_query(F.data.startswith("bal:topupset:"))
-async def cb_balance_topup_set(callback: types.CallbackQuery, state: FSMContext):
-    val = callback.data.split(":", 2)[2]
-    user_id = await _resolve_user_id(callback.from_user.id)
-    if not user_id:
-        await callback.answer("Аккаунт не найден.", show_alert=True)
-        return
-    if val == "custom":
-        # Подтягиваем текущий balance_main → реальный максимум, который можно
-        # сейчас пополнить (а не «100000» с потолка).
-        pool = await db.get_pool()
-        async with pool.acquire() as conn:
-            balance_main = float(await conn.fetchval(
-                "SELECT balance_main FROM users WHERE user_id = $1", user_id,
-            ) or 0)
-        available = payments.max_topup_for(balance_main)
-        max_str = (
-            f"{available:.0f}" if available != float("inf") else "100000"
-        )
-        await state.set_state(TopupAmount.waiting_amount)
-        prompt = await callback.message.answer(
-            f"Введите сумму в рублях (минимум {config.MIN_TOPUP_AMOUNT:.0f}, "
-            f"максимум {max_str}):"
-        )
-        # Бот v2: запомним просьбу ввести сумму — удалим её вместе с ответом
-        # юзера, чтобы в переписке остался только экран платежа.
-        await state.update_data(prompt_mid=getattr(prompt, "message_id", None),
-                                prompt_chat=callback.message.chat.id)
-        await callback.answer()
-        return
-    try:
-        amount = float(val)
-    except ValueError:
-        await callback.answer("Некорректная сумма", show_alert=True)
-        return
-    await callback.answer("Создаю платёж…")
-    await _create_topup_and_send(callback.message, user_id, amount)
-
-
 @dp.callback_query(F.data.startswith("bal:pm:"))
-async def cb_topup_method(callback: types.CallbackQuery):
-    """Выбран способ оплаты → создаём платёж именно этим методом."""
-    try:
-        _, _, method_id, amount_s = callback.data.split(":", 3)
-        amount = float(amount_s)
-    except ValueError:
-        await callback.answer("Некорректный выбор", show_alert=True)
-        return
-    user_id = await _resolve_user_id(callback.from_user.id)
-    if not user_id:
-        await callback.answer("Аккаунт не найден.", show_alert=True)
-        return
-    await callback.answer("Создаю платёж…")
-    await _create_topup_and_send(callback.message, user_id, amount, method_id=method_id)
+async def cb_balance_topup(callback: types.CallbackQuery):
+    user_id=await _resolve_user_id(callback.from_user.id)
+    await callback.answer()
+    if user_id and callback.message.chat.type=="private":
+        await _billing_info(callback.message,user_id)
 
 
 @dp.message(TopupAmount.waiting_amount)
-async def fsm_topup_amount(message: types.Message, state: FSMContext):
-    data = await state.get_data()
+async def fsm_topup_amount(message: types.Message,state:FSMContext):
     await state.clear()
-    # v2: убираем «Введите сумму…» (сообщение юзера с суммой удалит
-    # _create_topup_and_send — там же, где и прочие экраны пополнения).
-    mid, chat_id = data.get("prompt_mid"), data.get("prompt_chat")
-    if mid and chat_id and await _bot_v2(message.chat.id):
-        try:
-            await message.bot.delete_message(chat_id, mid)
-        except Exception:
-            pass
-    try:
-        amount = float((message.text or "").replace(",", ".").strip())
-    except ValueError:
-        await message.answer("Не понял сумму — попробуйте ещё раз кнопкой «💰 Баланс».")
-        return
-    user_id = await _resolve_user_id(message.from_user.id)
-    if not user_id:
-        await message.answer("Аккаунт не найден.")
-        return
-    await _create_topup_and_send(message, user_id, amount)
+    await billing_menu(message)
 
 
 def _history_back_kb(pag_row: list[InlineKeyboardButton]) -> InlineKeyboardMarkup:

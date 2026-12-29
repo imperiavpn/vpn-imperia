@@ -7,7 +7,7 @@ let srvInboundsCache=null;                          // кэш /api/inbounds/all 
 
 // C.0: карта id-таба → человекочитаемый заголовок (для mobile header'а).
 const TAB_TITLES = {
-  dashboard:'Главная', users:'Пользователи', plans:'Тарифы',
+  dashboard:'Главная', users:'Пользователи', plans:'Тарифы', raffles:'Билеты / Розыгрыши',
   payments:'Платежи', events:'События', promo:'Промокоды',
   servers:'Серверы', pools:'Пулы серверов', domains:'Домены', cdnfronts:'CDN-фронты', edgedomains:'Домены доступа', nodetokens:'Токены нод', conntemplates:'Шаблоны подключений', inbounds:'Inbounds',
   xrayretry:'Xray Retry', files:'Файлы', bot:'Бот',
@@ -17,7 +17,7 @@ const TAB_TITLES = {
 };
 function switchTab(t){
   closePanelAccess();
-  ['dashboard','servers','pools','users','plans','payments','events','domains','cdnfronts','edgedomains','nodetokens','conntemplates','inbounds','files','bot','sub-settings','landing','content','system','errors','audit','xrayretry','antifraud','promo','notifications','telemetry','debugkeys'].forEach(n=>{
+  ['dashboard','servers','pools','users','plans','raffles','payments','events','domains','cdnfronts','edgedomains','nodetokens','conntemplates','inbounds','files','bot','sub-settings','landing','content','system','errors','audit','xrayretry','antifraud','promo','notifications','telemetry','debugkeys'].forEach(n=>{
     const v=document.getElementById('view-'+n); if(v) v.classList.toggle('hidden', n!==t);
     // C.0: новая nav-стилизация. active — с левым акцентом + белый текст;
     // остальные — базовый navbtn (класс задан в HTML, тут только toggle).
@@ -36,6 +36,7 @@ function switchTab(t){
   if(t==='servers') loadServers();
   if(t==='users') loadUsers();
   if(t==='plans') loadPlans();
+  if(t==='raffles') loadRaffles();
   if(t==='payments'){ loadPayments(); loadPayMethods(); }
   if(t==='events') loadEvents();
   if(t==='domains') loadDomains();
@@ -2882,13 +2883,15 @@ async function loadPayments(){
     box.innerHTML = j.items.map(p => {
       const color = p.status==='confirmed'?'text-green-400':p.status==='canceled'||p.status==='chargebacked'?'text-red-400':'text-yellow-400';
       const name = p.username ? '@'+esc(p.username) : '—';
-      const checkBtn = p.status==='pending'
+      const checkBtn = p.order_id && ['unknown','creating','pending','disputed','review'].includes(p.status)
         ? `<button onclick="checkPaymentStatus(${p.id})" class="text-xs bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 px-2 py-1 rounded-lg mt-1"><i class="fa-solid fa-rotate mr-1"></i>Проверить</button>`
         : '';
       return `<div class="bg-gray-800 rounded-xl p-3 border border-gray-700 flex justify-between items-center gap-3 flex-wrap">
         <div class="min-w-0">
           <div class="font-semibold text-sm">${name} <span class="text-gray-500 text-xs font-mono">${p.user_id}</span></div>
-          <div class="text-xs text-gray-500 font-mono">${esc(p.provider_payment_id||'')}</div>
+          <div class="text-xs text-gray-500 font-mono">${esc(p.provider_payment_id||'—')}</div>
+          <div class="text-xs">${p.order_id?'Заказ '+esc(p.order_id)+' · '+esc(p.operation)+' · резерв '+esc(String(p.reserved))+' ₽':''}</div>
+          <div class="text-xs text-red-300">${esc(p.error_code||'')}</div>
           <div class="text-xs text-gray-500">${esc(ImperiaTime.format(p.created))}${p.completed?' → '+esc(ImperiaTime.format(p.completed)):''}</div>
         </div>
         <div class="text-right">

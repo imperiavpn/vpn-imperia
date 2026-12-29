@@ -22,7 +22,7 @@ _SQL_RECONCILABLE = """
 SELECT id, user_id, amount, status, provider_payment_id, provider,
        meta->>'order_id' AS order_id
   FROM payments
- WHERE status = 'pending'
+ WHERE status = 'pending' AND NOT EXISTS(SELECT 1 FROM orders o WHERE o.payment_id=payments.id)
    AND provider_payment_id IS NOT NULL
    AND created_at >= NOW() - ($1::int * INTERVAL '1 minute')
  ORDER BY created_at DESC
