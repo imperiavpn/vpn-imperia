@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 from pathlib import Path
 import os
 import shutil
@@ -28,7 +29,7 @@ from api.admin._common import (
     log,
     verify_admin_password,
 )
-from core import mail
+from core import git_account, mail
 from stores import node_token_auth as nta
 from stores import node_tokens as nt
 
@@ -126,39 +127,82 @@ async def api_node_token_toggle(request: Request):
     return {"status": "ok"}
 
 
+_PUBLISH_ERRORS = {
+    "script": "Не найден скрипт публикации или шаблон bootstrap.",
+    "invalid_url": "Проверьте HTTPS-адрес раздачи и домен мастера.",
+    "key": "Публичный SSH-ключ не найден или не прошёл проверку.",
+    "checksum": "Контрольная сумма deploy.sh не совпала.",
+    "source": "Проверьте наличие файлов установщика и права чтения.",
+    "permissions": "Проверьте права службы на каталог раздачи и файлы установщика.",
+    "space": "Недостаточно места для публикации.",
+    "timeout": "Публикация не завершилась за 120 секунд. Проверьте состояние раздачи.",
+    "launch": "Не удалось запустить публикацию. Проверьте параметры и доступность скрипта.",
+    "unknown": "Сборка комплекта не завершена. Проверьте исходные файлы и каталог раздачи.",
+}
+
+
+def _publish_result(token, pull, rc, raw=b"", *, failure=None):
+    """Use a fixed public vocabulary, never pass through even a fragment of stderr."""
+    ref = nt.agent_ref(token)[:10]
+    text = git_account.strip_ansi(raw.decode("utf-8", "replace"))
+    if not failure and rc == 0:
+        note = "Git pull выполнен. " if pull else ""
+        return {"ref": ref, "ok": True, "rc": 0, "code": "ok",
+                "output": note + "Опубликован проверенный комплект установки."}
+    marker = re.search(r"^Git \[([a-z_]+)\] ", text, re.MULTILINE)
+    git_error = None
+    if not failure and pull and marker:
+        git_error = marker[1] if marker[1] in git_account.MESSAGES else "unknown"
+    if not failure and not git_error:
+        # Without an active profile the system Git runs directly.
+        if pull and re.search(r"^(?:fatal:|error:|CONFLICT |git:)", text, re.MULTILINE):
+            git_error = git_account.classify(text)
+        else:
+            for hint, category in (("Шаблон ", "script"), ("Публичный ключ", "key"),
+                                   ("SHA256 deploy.sh", "checksum"), ("Требуется HTTPS", "invalid_url"),
+                                   ("Недоступен ", "source"), ("не найден — сначала", "source"),
+                                   ("Permission denied", "permissions"), ("Read-only file system", "permissions"),
+                                   ("No space left", "space")):
+                if hint in text:
+                    failure = category
+                    break
+    if git_error:
+        code = "git_" + git_error
+        message = "Git pull. " + git_account.MESSAGES[git_error]
+    else:
+        code = "publish_" + (failure or "unknown")
+        message = _PUBLISH_ERRORS[failure or "unknown"]
+    log.warning("node_token.publish failed ref=%s pull=%s code=%s rc=%s", ref, pull, code, rc)
+    return {"ref": ref, "ok": False, "rc": rc, "code": code, "output": message}
+
+
 async def _run_publish(token: str, enroll_ssh: bool, pull: bool, base_url: str = "") -> dict:
-    """Запустить publish.sh по одному токену. Возвращает {token, ok, output}.
-    base_url (пер-токен) задан → BASE_URL раздачи + нода→мастер API идут через него
-    (deploy-домен для бека с заблокированным IP); пусто → глобальный
-    APPAZ_PUBLISH_BASE_URL + EDGE_MASTER_ADDR."""
+    """Run a single release. Keep all process output inside the diagnostic boundary."""
     script = nt.publish_script(config.APPAZ_REPO_DIR)
     if not os.path.isfile(script):
-        return {"token": token, "ok": False, "output": f"publish.sh не найден: {script}"}
-    bu = (base_url or "").strip()
-    url_base = bu or config.APPAZ_PUBLISH_BASE_URL
-    # MASTER_API_HOST: из host пер-токен base_url (нода→мастер через deploy-домен), иначе стабильный EDGE_MASTER_ADDR.
-    mah = nt.host_of(bu) if bu else config.EDGE_MASTER_ADDR
-    env = {**os.environ, **nt.publish_env(
-        token, repo_dir=config.APPAZ_REPO_DIR,
-        dir_base=config.APPAZ_PUBLISH_DIR_BASE,
-        url_base=url_base,
-        enroll_ssh=enroll_ssh, pull=pull,
-        master_api_host=mah)}   # нода→мастер API на стабильный хост (или deploy-домен токена)
+        return _publish_result(token, pull, None, failure="script")
     try:
+        bu = (base_url or "").strip()
+        env = {**os.environ, "NO_COLOR": "1", **nt.publish_env(
+            token, repo_dir=config.APPAZ_REPO_DIR, dir_base=config.APPAZ_PUBLISH_DIR_BASE,
+            url_base=bu or config.APPAZ_PUBLISH_BASE_URL, enroll_ssh=enroll_ssh, pull=pull,
+            master_api_host=nt.host_of(bu) if bu else config.EDGE_MASTER_ADDR)}
         proc = await asyncio.create_subprocess_exec(
             "bash", script, env=env,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
         try:
             out, _ = await asyncio.wait_for(proc.communicate(), timeout=120)
-        except TimeoutError:        # py3.11+: asyncio.TimeoutError — алиас builtin
-            proc.kill()
-            return {"token": token, "ok": False, "output": "таймаут publish.sh (120с)"}
-        text = (out or b"").decode("utf-8", "replace")
-        text = text.replace(token, "[скрыто]")
-        return {"token": token, "ok": proc.returncode == 0,
-                "output": text[-4000:]}  # хвост вывода
-    except Exception as e:  # noqa: BLE001
-        return {"token": token, "ok": False, "output": f"{type(e).__name__}: {e}"}
+        except TimeoutError:
+            if proc.returncode is None:
+                proc.kill()
+            return _publish_result(token, pull, None, failure="timeout")
+        return _publish_result(token, pull, proc.returncode, out or b"")
+    except PermissionError:
+        return _publish_result(token, pull, None, failure="permissions")
+    except ValueError:
+        return _publish_result(token, pull, None, failure="invalid_url")
+    except Exception:
+        return _publish_result(token, pull, None, failure="launch")
 
 
 @router.post("/api/node-token/publish")
@@ -192,7 +236,8 @@ async def api_node_token_publish(request: Request):
         await audit_log.log_action(
             conn, audit_log.admin_who(request), "node_token.publish",
             target=f"tokens={len(tokens)}",
-            details={"ok": sum(1 for r in results if r["ok"]), "pull": pull})
+            details={"ok": sum(1 for r in results if r["ok"]), "pull": pull,
+                     "failures": [{k: r[k] for k in ("ref", "code", "rc")} for r in results if not r["ok"]]})
     return {"status": "ok", "results": results}
 
 

@@ -9,13 +9,13 @@ PULL="${PULL:-1}"
 SUBDIR="appaz-vpn"
 BASE_URL="${BASE_URL%/}"   # без завершающего слэша
 
-GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[0;33m'; NC='\033[0m'
-log(){ echo -e "${GREEN}[publish]${NC} $*"; }
-err(){ echo -e "${RED}[publish]${NC} $*" >&2; }
-# warn — НЕфатальное предупреждение (pubkey не найден и т.п.). Без него `warn ...`
-# падал «command not found» → под set -e publish.sh крашился (exit 127) ещё ДО печати
-# «Опубликовано», хотя тарбол уже собран — админская «Опубликовать все» показывала провал.
-warn(){ echo -e "${YELLOW}[publish]${NC} $*" >&2; }
+GREEN='' RED='' YELLOW='' NC=''
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+    GREEN=$'\033[0;32m'; RED=$'\033[0;31m'; YELLOW=$'\033[0;33m'; NC=$'\033[0m'
+fi
+log(){ printf '%s[publish]%s %s\n' "$GREEN" "$NC" "$*"; }
+err(){ printf '%s[publish]%s %s\n' "$RED" "$NC" "$*" >&2; }
+warn(){ printf '%s[publish]%s %s\n' "$YELLOW" "$NC" "$*" >&2; }
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEMPLATE="$SELF_DIR/bootstrap-node.sh.template"

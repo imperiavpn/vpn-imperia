@@ -5875,7 +5875,13 @@ async function _publishTokens(extra){
   try{ j=await(await fetch('/admin/api/node-token/publish',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({pull:pull},extra))})).json(); }
   catch(e){ if(res)res.textContent='Сбой сети'; return; }
   if(j.status!=='ok'){ if(res)res.textContent=j.msg||'Ошибка'; return; }
-  if(res) res.textContent=(j.results||[]).map(r=>`[${r.ok?'OK':'FAIL'}] ${r.token}\n${r.output||''}`).join('\n\n--------\n\n');
+  if(res) res.textContent=(j.results||[]).map((r,i)=>{
+    const ref=/^[0-9a-f]{10}$/.test(r.ref||'') ? ' · '+r.ref : '';
+    const reason=/^(git|publish)_[a-z_]+$/.test(r.code||'') ? ' · '+r.code : '';
+    const rc=!r.ok && Number.isInteger(r.rc) ? ' · rc='+r.rc : '';
+    const message=String(r.output||'').replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g,'');
+    return `[${r.ok?'OK':'Ошибка'}] Раздача ${i+1}${ref}${reason}${rc}\n${message}`;
+  }).join('\n\n--------\n\n');
   loadNodeTokens();
 }
 

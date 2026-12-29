@@ -93,7 +93,7 @@ class GitTest(unittest.TestCase):
         files = []
         def check(argv, **kwargs):
             self.assertNotIn("PRIVATE KEY", str((argv, kwargs)))
-            self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
+            self.assertEqual(kwargs["stderr"], subprocess.PIPE)
             args = shlex.split(kwargs["env"]["GIT_SSH_COMMAND"])
             self.assertIn("StrictHostKeyChecking=yes", args)
             path = Path(args[args.index("-i") + 1])

@@ -24,6 +24,71 @@ FIELDS = {
 FAILURE = "Не удалось подключиться. Проверьте репозиторий, доступ и способ авторизации."
 
 
+# Only these messages can cross the process boundary. Git can echo credentials,
+# arbitrary paths, command arguments and remote-controlled text on stderr.
+MESSAGES = {
+    "local_changes": "Локальные изменения или новые файлы мешают обновлению. Сверьте рабочую копию с веткой.",
+    "conflict": "История разошлась или есть незавершённое слияние. Проверьте состояние репозитория.",
+    "permissions": "Недостаточно прав на файлы репозитория. Проверьте владельца и доступ службы.",
+    "locked": "Репозиторий занят. Дождитесь завершения другой операции Git.",
+    "auth": "Не удалось авторизоваться на GitHub. Проверьте доступ профиля к репозиторию.",
+    "repository": "Репозиторий не найден или недоступен. Проверьте URL и права профиля.",
+    "network": "Нет связи с GitHub. Проверьте DNS, сеть и выбранный маршрут.",
+    "tls": "Не удалось проверить сертификат или ключ хоста GitHub. Проверьте доверие к серверу.",
+    "branch": "Рабочая ветка не найдена или отличается от ветки профиля. Проверьте HEAD и профиль Git.",
+    "timeout": "Истекло время ожидания ответа Git. Перед повтором проверьте состояние репозитория.",
+    "profile": "Не удалось загрузить активный профиль Git. Проверьте настройки и доступ к кредам.",
+    "unknown": "Не удалось выполнить операцию. Проверьте состояние репозитория и интеграцию Git.",
+}
+
+
+class GitFailure(ValueError):
+    def __init__(self, code):
+        self.code = code if code in MESSAGES else "unknown"
+        super().__init__(f"Git [{self.code}] {MESSAGES[self.code]}")
+
+
+_ANSI = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+def strip_ansi(text):
+    return _ANSI.sub("", text)
+
+
+def classify(stderr):
+    """Match diagnostics in LC_ALL=C. Never return the input, even for unknown failures."""
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", "replace")
+    text = strip_ansi(stderr or "").lower()
+    for code, patterns in (
+        ("local_changes", ("your local changes", "would be overwritten", "untracked working tree files",
+                           "unstaged changes", "index contains uncommitted changes", "would be lost by merge")),
+        ("conflict", ("not possible to fast-forward", "non-fast-forward", "unmerged files", "not concluded your merge",
+                      "divergent branches", "unrelated histories", "conflict (", "merge_head exists")),
+        ("branch", ("couldn't find remote ref", "remote branch ", "not a valid ref", "no tracking information",
+                    "not currently on a branch", "does not match any", "no such ref was fetched")),
+        ("timeout", ("timed out", "timeout", "operation too slow")),
+        ("tls", ("host key verification failed", "remote host identification has changed",
+                 "certificate verification failed", "ssl certificate problem", "server certificate verification")),
+        ("auth", ("permission denied (publickey", "authentication failed", "invalid username",
+                  "could not read username", "could not read password", "access denied",
+                  "write access to repository", "returned error: 401", "returned error: 403",
+                  "remote: permission to ", "authentication required")),
+        ("repository", ("repository not found", "not a git repository", "returned error: 404",
+                        "does not appear to be a git repository")),
+        ("permissions", ("permission denied", "operation not permitted", "read-only file system",
+                         "dubious ownership", "insufficient permission", "unsafe repository")),
+        ("locked", ("another git process", "index.lock", "cannot lock ref", ".lock': file exists")),
+        ("network", ("could not resolve", "couldn't resolve", "failed to connect", "couldn't connect",
+                     "connection refused", "connection reset", "network is unreachable", "no route to host",
+                     "temporary failure in name resolution", "proxy connect", "connection closed",
+                     "returned error: 502", "returned error: 503", "returned error: 504")),
+    ):
+        if any(pattern in text for pattern in patterns):
+            return code
+    return "unknown"
+
+
 def profile(values, previous=None, *, probe=False):
     from core import services
     if not isinstance(values, dict) or set(values) - FIELDS.keys():
@@ -105,9 +170,15 @@ def active_branch(root=None):
         name = result.stdout.decode().strip()
         if not result.returncode and name and name != "HEAD" and name.isprintable():
             return name
+        if result.returncode:
+            raise GitFailure(classify(result.stderr))
+    except subprocess.TimeoutExpired:
+        raise GitFailure("timeout") from None
+    except PermissionError:
+        raise GitFailure("permissions") from None
     except (OSError, UnicodeError, subprocess.SubprocessError):
-        pass
-    raise ValueError("Рабочая ветка не определена. Проверьте репозиторий и состояние HEAD.")
+        raise GitFailure("repository") from None
+    raise GitFailure("branch")
 
 
 def execute(data, operation, root=None, *, dry_run=False, route=None):
@@ -119,8 +190,12 @@ def execute(data, operation, root=None, *, dry_run=False, route=None):
             return _execute(data,operation,root,dry_run=dry_run,port=port)
         try:
             return asyncio.run(proxy_transport.git(run,data["method"]=="ssh"))
+        except GitFailure:
+            raise
+        except TimeoutError:
+            raise GitFailure("timeout") from None
         except Exception:
-            raise ValueError("GitHub недоступен через прокси мастера. Проверьте пул и профиль.") from None
+            raise GitFailure("network") from None
     return _execute(data,operation,root,dry_run=dry_run)
 
 
@@ -135,10 +210,17 @@ def _execute(data, operation, root=None, *, dry_run=False,port=None):
             "-c", "user.name=" + data["author"], "-c", "user.email=" + data["email"]]
     if operation != "ls-remote":
         args += ["-c", "safe.directory=" + str(root)]
-        current = subprocess.run(args + ["symbolic-ref", "-q", "HEAD"], cwd=root, env=env,
-                                 capture_output=True, timeout=5)
-        if current.returncode or current.stdout.decode().strip() != ref:
-            raise ValueError("Рабочая ветка сервера отличается от ветки в профиле Git.")
+        try:
+            current = subprocess.run(args + ["symbolic-ref", "-q", "HEAD"], cwd=root, env=env,
+                                     capture_output=True, timeout=5)
+        except subprocess.TimeoutExpired:
+            raise GitFailure("timeout") from None
+        except PermissionError:
+            raise GitFailure("permissions") from None
+        except OSError:
+            raise GitFailure("repository") from None
+        if current.returncode or current.stdout.strip() != ref.encode():
+            raise GitFailure(classify(current.stderr) if current.stderr else "branch")
     with tempfile.TemporaryFile(dir="/dev/shm") as secret, tempfile.TemporaryFile(dir="/dev/shm") as hosts:
         if data["method"] == "ssh":
             url = "git@github.com:" + url.removeprefix("https://github.com/")
@@ -169,15 +251,18 @@ def _execute(data, operation, root=None, *, dry_run=False,port=None):
             raise ValueError("Неизвестная операция Git.")
         try:
             result = subprocess.run(args, cwd=root or "/", env=env, stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                     timeout=18 if operation == "ls-remote" else 95)
         except subprocess.TimeoutExpired:
-            raise ValueError("Git не ответил вовремя.") from None
+            raise GitFailure("timeout") from None
+        except PermissionError:
+            raise GitFailure("permissions") from None
+        except OSError:
+            raise GitFailure("repository") from None
         if result.returncode == 2 and operation == "ls-remote":
-            raise ValueError("Репозиторий доступен, но ветка не найдена.")
+            raise GitFailure("branch")
         if result.returncode:
-            raise ValueError(FAILURE if operation == "ls-remote" else
-                             "Git не выполнил операцию. Проверьте доступ, ветку и локальные изменения.")
+            raise GitFailure(classify(result.stderr))
     return branch
 
 
@@ -211,13 +296,13 @@ def main(argv):
         data["branch"] = active_branch(root)
     if op == "commit":
         if active_branch(root) != data["branch"]:
-            raise ValueError("Рабочая ветка сервера отличается от ветки в профиле Git.")
+            raise GitFailure("branch")
         os.execv(GIT, [GIT, "-c", "user.name=" + data["author"], "-c", "user.email=" + data["email"], *argv])
     opts = argv[pos+1:]
     allowed = {"--ff-only"} if op == "pull" else {"--dry-run"}
     operands = [arg for arg in opts if arg not in allowed]
     if operands not in ([], ["origin"], ["origin", data["branch"]], ["origin", "HEAD"]):
-        raise ValueError("Используйте ветку и репозиторий активного профиля Git.")
+        raise GitFailure("branch")
     execute(data, op, root.resolve(), dry_run="--dry-run" in opts)
 
 
@@ -225,7 +310,9 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     try:
         main(sys.argv[1:])
-    except Exception as exc:
-        print(str(exc) if type(exc) is ValueError and str(exc).startswith(("Git ", "Используйте ", "Рабочая "))
-              else "Ошибка интеграции Git. Проверьте настройки.", file=sys.stderr)
+    except GitFailure as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(1)
+    except Exception:
+        print(str(GitFailure("profile")), file=sys.stderr)
         sys.exit(1)
