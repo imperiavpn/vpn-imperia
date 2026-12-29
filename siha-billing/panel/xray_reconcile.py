@@ -188,7 +188,7 @@ async def reconcile(conn) -> dict:
     # 1. Devices в БД: email → {device_id, tariff, assigned}. assigned —
     # devices.assigned_server_ids (куда клиент назначен по тарифу/пулу).
     db_rows = await conn.fetch(
-        """SELECT d.id, d.client_uuid, u.user_short, d.device_short,
+        """SELECT d.id, d.client_uuid, d.panel_email, u.user_short, d.device_short,
                   d.plan_id,
                   COALESCE(p.name, 'Standard') AS tariff,
                   d.assigned_server_ids,
@@ -203,7 +203,7 @@ async def reconcile(conn) -> dict:
     )
     db_emails: dict[str, dict] = {}
     for r in db_rows:
-        email = f"{r['user_short']}_{r['device_short']}"
+        email = r.get("panel_email") or f"{r['user_short']}_{r['device_short']}"
         assigned = {int(x) for x in (r["assigned_server_ids"] or [])}
         # Эффективный vless-id: мигрированное устройство (short_uuid) несёт короткий
         # client_uuid на нодах, device_id/URL ещё длинный. Re-add "missing" клиента

@@ -157,94 +157,9 @@ async def _apply_conversion(pool, r: dict, action: str, charge: Decimal,
 
 
 async def run_bonus_lifecycle() -> dict:
-    enabled = bool(config.BONUS_LIFECYCLE_ENABLED)
-    thresholds = bonus_lifecycle.parse_reminder_hours(config.BONUS_REMINDER_HOURS)
-    max_h = max(thresholds) if thresholds else 12
-    now = utc_now()
-    tier_prices = bypass_settings.tier_prices()
-    pool = await db.get_pool()
-    stats = {"total": 0, "converted": 0, "charged": 0.0, "paused": 0,
-             "reminded": 0, "dry_run": not enabled}
-
-    async with pool.acquire() as conn:
-        rows = [dict(r) for r in await conn.fetch(_SELECT, int(max_h))]
-    stats["total"] = len(rows)
-
-    converted_plan_ids: set[int] = set()
-    reminders: list[tuple] = []
-
-    for r in rows:
-        is_monthly = str(r.get("receiver_period") or "day") == "month"
-        period_price = _receiver_price(r, tier_prices)   # Decimal|None
-        period_label = "месяц" if is_monthly else "день"
-        balance = r["balance"]
-        auto_renew = bool(r["auto_renew"])
-
-        if r["is_expired"]:
-            action, charge = bonus_lifecycle.bonus_lifecycle_charge(
-                period_price, balance, auto_renew)
-            # Подневное списание — pro-rata за остаток дня (не полный день). Если после
-            # pro-rata баланса не хватает — пауза.
-            if action == "renew" and not is_monthly and config.PRORATE_ENABLED:
-                from stores import prorate
-                charge = Decimal(str(prorate.prorate_amount(
-                    float(period_price), utc_now(), config.PRORATE_ROUND_STEP)))
-                if Decimal(str(balance)) < charge:
-                    action, charge = "pause", Decimal("0")
-            if not enabled:
-                log.info("[dry-run] convert dev=%s → plan=%s action=%s charge=%s",
-                         r["device_id"], r["bonus_convert_plan_id"], action, charge)
-                continue
-            try:
-                await _apply_conversion(pool, r, action, charge, is_monthly, now)
-                converted_plan_ids.add(int(r["bonus_convert_plan_id"]))
-                stats["converted"] += 1
-                if action == "renew":
-                    stats["charged"] += float(charge)
-                else:
-                    stats["paused"] += 1
-            except Exception as e:
-                log.warning("convert dev=%s fail: %s", r["device_id"], e)
-        else:
-            # Напоминание — только при недоборе (auto_renew + balance<price).
-            if bonus_lifecycle.reminder_underfunded(period_price, balance, auto_renew):
-                bucket = bonus_lifecycle.bonus_reminder_bucket(r["hours_left"], thresholds)
-                if bucket:
-                    need = max(0.0, float(period_price) - float(balance))
-                    reminders.append((r, bucket, float(period_price), need, period_label))
-
-    # Напоминания — вне acquire (сетевые TG/email), fail-soft поштучно.
-    for (r, bucket, price, need, period_label) in reminders:
-        hours = max(1, int(round(float(r["hours_left"]))))
-        if not enabled:
-            log.info("[dry-run] remind dev=%s bucket=%s ~%dч need=%.2f",
-                     r["device_id"], bucket, hours, need)
-            continue
-        try:
-            res = await notifications.notify_bonus_expiry(
-                int(r["user_id"]), r.get("device_short") or "—", hours,
-                ref_key=f"{r['device_id']}:{bucket}",
-                plan_name=r.get("receiver_name") or "тариф",
-                price=price, period=period_label, need=need)
-            if res.get("ok"):
-                stats["reminded"] += 1
-        except Exception as e:
-            log.warning("notify_bonus_expiry dev=%s fail: %s", r["device_id"], e)
-
-    # Ресинк серверов приёмников для сконвертированных (fire-and-forget).
-    if enabled and converted_plan_ids:
-        try:
-            from core import arq_client
-            for pid in converted_plan_ids:
-                await arq_client.enqueue("resync_plan_assignments", plan_id=int(pid))
-        except Exception as e:
-            log.warning("resync after bonus-lifecycle convert fail: %s", e)
-
-    if not enabled:
-        log.info("DRY-RUN (BONUS_LIFECYCLE_ENABLED=false): решения посчитаны, "
-                 "ничего не списано/не отключено/не отправлено")
-    log.info("bonus lifecycle done: %s", stats)
-    return stats
+    """Compatibility entry point. No database or panel calls after the switch to orders."""
+    log.info("Legacy periodic charges disabled: run_bonus_lifecycle")
+    return {"status":"disabled","charged":0}
 
 
 async def main() -> None:

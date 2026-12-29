@@ -21,7 +21,12 @@ async def test_sub_wrapper_never_propagates_500(monkeypatch):
     fs = AsyncMock(return_value=sentinel)
     monkeypatch.setattr(web, "_sub_failsoft_response", fs)
 
-    resp = await web.get_subscription(request=object(), device_id="dev-1")
+    from types import SimpleNamespace
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db=object())))
+    access = AsyncMock(return_value=None)
+    monkeypatch.setattr(web.sub_cache, "term_access", access)
+    resp = await web.get_subscription(request=request, device_id="dev-1")
+    access.assert_awaited_once_with(request.app.state.db, "dev-1")
 
     assert resp is sentinel
     fs.assert_awaited_once()
@@ -35,7 +40,12 @@ async def test_sub_wrapper_passthrough_when_ok(monkeypatch):
     fs = AsyncMock()
     monkeypatch.setattr(web, "_sub_failsoft_response", fs)
 
-    resp = await web.get_subscription(request=object(), device_id="d")
+    from types import SimpleNamespace
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db=object())))
+    access = AsyncMock(return_value=None)
+    monkeypatch.setattr(web.sub_cache, "term_access", access)
+    resp = await web.get_subscription(request=request, device_id="d")
+    access.assert_awaited_once_with(request.app.state.db, "d")
 
     assert resp is ok
     fs.assert_not_called()

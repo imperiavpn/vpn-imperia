@@ -69,21 +69,25 @@ async def mint_or_reuse(redis, uid: int, ttl_days: int, *, reuse: bool = True) -
     """Активный токен юзера (при reuse=True) либо новый с ротацией старого. Та же
     семантика, что `bot._entry_token_url` (act_cabinet): reuse не убивает ссылку
     «Личный кабинет». Fail-soft на reuse-чтении → минтим новый."""
+    from core import auth
+    version = await auth.account_generation(uid)
+    if version is None:
+        raise ValueError("Аккаунт недоступен.")
     token = None
     if reuse:
         try:
             token = await redis.get(user_key(uid))
-        except Exception:
-            token = None
-    if not token:
-        token = secrets.token_urlsafe(32)
+        except Exception as exc:
+            raise RuntimeError("Не удалось проверить ссылку входа.") from exc
+    if not auth.current_entry(token, version):
+        token = f"{version}." + secrets.token_urlsafe(32)
         ttl = int(ttl_days) * 86400
         try:
             old = await redis.getdel(user_key(uid))
             if old:
                 await redis.delete(tg_key(old))
-        except Exception:
-            pass
+        except Exception as exc:
+            raise RuntimeError("Не удалось отозвать ссылку входа.") from exc
         await redis.setex(tg_key(token), str(uid), ttl)
         await redis.setex(user_key(uid), token, ttl)
     return token

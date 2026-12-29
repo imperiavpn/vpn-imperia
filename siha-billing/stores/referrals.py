@@ -44,7 +44,11 @@ async def reward(c,o):
     if not cfg["enabled"]:
         return
     if money>Decimal(cfg["threshold"]) and Decimal(cfg["bonus"]) and await c.fetchval("""
-        INSERT INTO referral_first(invitee,order_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING invitee
+        INSERT INTO referral_first(invitee,order_id)
+        SELECT $1::bigint,$2::uuid WHERE NOT EXISTS (
+            SELECT FROM orders prior JOIN referral_ledger l ON l.order_id=prior.id
+            WHERE prior.user_id=$1 AND prior.reversed_at IS NULL AND l.kind='bonus'
+        ) ON CONFLICT DO NOTHING RETURNING invitee
     """,o["user_id"],oid):
         await change(c,oid,who,"bonus",Decimal(cfg["bonus"]))
     if commission:

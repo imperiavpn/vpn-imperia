@@ -75,7 +75,7 @@ async def _desired_enabled_for_email(conn, email: str) -> bool | None:
                       COALESCE(u.is_frozen, FALSE)            AS is_frozen
                  FROM devices d
                  JOIN users u ON u.user_id = d.user_id
-                WHERE u.user_short || '_' || d.device_short = $1
+                WHERE d.panel_email = $1
                   AND COALESCE(u.is_deleted, FALSE) = FALSE
                 LIMIT 1""",
             base,

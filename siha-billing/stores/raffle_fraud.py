@@ -109,6 +109,9 @@ async def review(c,actor,action,data):
             if action=="restore" and await c.fetchval("""
                 SELECT 1 FROM raffle_profiles p JOIN raffle_phone_blacklist b
                 ON b.phone IN (p.phone,p.block_phone) AND b.active WHERE p.user_id=$1
+                UNION ALL
+                SELECT 1 FROM raffle_phone_history h JOIN raffle_phone_blacklist b
+                ON b.phone=h.phone AND b.active WHERE h.user_id=$1 AND h.source='merge_restriction'
             """,uid):
                 raise Invalid("Сначала снимите номер с ЧС.")
             await c.execute("""

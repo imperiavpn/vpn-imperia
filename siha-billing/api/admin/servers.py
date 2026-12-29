@@ -264,7 +264,7 @@ async def api_server_toggle(request: Request):
                 rows = await conn.fetch(
                     """SELECT d.id AS device_id, d.client_uuid,
                               COALESCE(d.user_count, 1) AS user_count,
-                              u.user_short, d.device_short,
+                              d.panel_email, u.user_short, d.device_short,
                               p.name AS plan_name
                        FROM devices d
                        JOIN users u ON u.user_id = d.user_id
@@ -274,7 +274,7 @@ async def api_server_toggle(request: Request):
                     int(data["id"]),
                 )
                 for r in rows:
-                    email = users_store.email_for_device(r["user_short"], r["device_short"])
+                    email = r.get("panel_email") or users_store.email_for_device(r["user_short"], r["device_short"])
                     tariff = r["plan_name"] or "Standard"
                     # Эффективный vless-id = COALESCE(client_uuid, device_id): мигрированный
                     # на короткий HEX12 клиент ДОЛЖЕН вешаться на реактивированную ноду под
@@ -1405,11 +1405,8 @@ async def api_device_delete(request: Request):
     try:
         async with request.app.state.db.acquire() as conn:
             # Достаём short'ы ДО DELETE, чтобы знать какой xray-клиент снимать.
-            user_short = await conn.fetchval(
-                "SELECT user_short FROM users WHERE user_id = $1", int(uid),
-            )
-            device_short = await conn.fetchval(
-                "SELECT device_short FROM devices WHERE id = $1 AND user_id = $2",
+            email_to_remove = await conn.fetchval(
+                "SELECT panel_email FROM devices WHERE id = $1 AND user_id = $2",
                 str(device_id), int(uid),
             )
             row = await users_store.delete_device(conn, uid, device_id)
@@ -1424,8 +1421,7 @@ async def api_device_delete(request: Request):
             return {"status": "error", "msg": "Устройство не найдено у этого пользователя"}
         # Sprint 3.C: чистим кеш и IP-ZSET; делать после DELETE из БД.
         await sub_cache.invalidate_device(str(device_id))
-        if user_short and device_short:
-            email_to_remove = users_store.email_for_device(user_short, device_short)
+        if email_to_remove:
             try:
                 failed_ids = await xray_api.remove_client_by_email(email_to_remove)
                 # Sprint 4.A: повторим позже на упавших панелях.

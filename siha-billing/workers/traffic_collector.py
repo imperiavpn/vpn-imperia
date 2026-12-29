@@ -113,11 +113,8 @@ async def collect_for_server(conn, server: dict) -> tuple[int, int]:
     # 2. Bulk-резолв email → (device_id, user_id).
     emails = [c["email"] for c in clients]
     rows = await conn.fetch(
-        """SELECT d.id AS device_id, u.user_id,
-                  (u.user_short || '_' || d.device_short) AS email
-             FROM devices d JOIN users u ON u.user_id = d.user_id
-            WHERE u.user_short IS NOT NULL AND d.device_short IS NOT NULL
-              AND (u.user_short || '_' || d.device_short) = ANY($1::text[])""",
+        """SELECT id AS device_id, user_id, panel_email AS email
+             FROM devices WHERE panel_email = ANY($1::text[])""",
         emails,
     )
     email_to_device = {r["email"]: (r["device_id"], r["user_id"]) for r in rows}
@@ -135,7 +132,7 @@ async def collect_for_server(conn, server: dict) -> tuple[int, int]:
 
     if not valid:
         log.warning("server %s: 0 маппингов из %s emails (orphans=%s) — "
-                    "проверь user_short/device_short в БД vs email в панели",
+                    "проверь panel_email в БД vs email в панели",
                     server_name, len(clients), orphans)
         return 0, orphans
 

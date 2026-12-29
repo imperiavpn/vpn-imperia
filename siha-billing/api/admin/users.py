@@ -101,12 +101,12 @@ async def api_user_impersonate(uid: int, request: Request):
         await _audit(False, "bad_password")
         return {"status": "error", "msg": "Неверный пароль."}
     async with request.app.state.db.acquire() as conn:
-        exists = await conn.fetchval(
-            "SELECT 1 FROM users WHERE user_id = $1 "
+        generation = await conn.fetchval(
+            "SELECT auth_generation FROM users WHERE user_id = $1 "
             "AND COALESCE(is_deleted, FALSE) = FALSE",
             int(uid),
         )
-    if not exists:
+    if generation is None:
         await _audit(False, "no_user")
         return {"status": "error", "msg": "Пользователь не найден."}
     # Пустит ли CSP ЛК iframe с адреса админки (frame-ancestors 'self' + ADMIN_IMPERSONATE_
@@ -117,7 +117,7 @@ async def api_user_impersonate(uid: int, request: Request):
         admin_origin, cabinet_base_url=config.CABINET_BASE_URL,
         admin_frame_origin=config.ADMIN_IMPERSONATE_FRAME_ORIGIN)
     # iframe и «новая вкладка» — РАЗНЫЕ одноразовые токены (iframe потребляет свой при загрузке)
-    tokens = [secrets.token_urlsafe(32) for _ in range(2 if frameable else 1)]
+    tokens = [f"{generation}."+secrets.token_urlsafe(32) for _ in range(2 if frameable else 1)]
     try:
         for tok in tokens:
             await redis_store.setex(f"imp:{tok}", str(int(uid)), 300)   # одноразовый, 5 мин
@@ -179,6 +179,9 @@ async def api_user_detail(request: Request, user_id: int):
         return _need_login_json()
     async with request.app.state.db.acquire() as conn:
         data = await users_store.get_user_detail(conn, user_id)
+        if data:
+            from stores.account_merge import history
+            data["merges"] = await history(conn,user_id)
     if not data:
         return {"status": "error", "msg": "Пользователь не найден"}
     return {"status": "ok", **data}
@@ -736,11 +739,11 @@ async def api_user_delete(request: Request):
                 "SELECT user_short FROM users WHERE user_id = $1", int(uid),
             )
             device_rows = await conn.fetch(
-                "SELECT device_short FROM devices WHERE user_id = $1 AND device_short IS NOT NULL",
+                "SELECT panel_email, device_short FROM devices WHERE user_id = $1 AND device_short IS NOT NULL",
                 int(uid),
             )
             xray_emails = [
-                users_store.email_for_device(user_short, r["device_short"])
+                r.get("panel_email") or users_store.email_for_device(user_short, r["device_short"])
                 for r in device_rows if user_short
             ]
             if hard:

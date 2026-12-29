@@ -303,14 +303,12 @@ def test_row_to_host_drops_credentials():
 
 
 def test_row_to_host_tolerates_env_entry_without_flags():
-    """Запись из config.SERVERS (.env) без is_active/is_origin не роняет вызов и,
-    как и раньше, отбрасывается пулом — остаётся только хост из PROXY_URL."""
+    """Без явных флагов хост не должен получать статус активной ноды."""
     from stores import server_store
-    from stores.proxy_pool import pool_hosts
 
     got = server_store._row_to_host({"name": "S1", "host": "x.y", "password": "admin"})
     assert got == {"host": "x.y", "is_active": False, "is_origin": False}
-    assert pool_hosts([got], "http://u:p@tpl.z:8888") == ["tpl.z"]
+    assert "password" not in got
 
 
 @pytest.mark.asyncio

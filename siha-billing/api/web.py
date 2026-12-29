@@ -1359,7 +1359,7 @@ _HWID_BLOCK_BANNER_BUTTON = "Обновить ключ"
 _SUB_PAUSED_ANNOUNCE = (
     "⏸ Эта подписка приостановлена: на балансе не хватило средств, "
     "чтобы оплатить сразу все ваши подписки. Более ранние подписки "
-    "продолжают работать. Пополните счёт — и эта подписка автоматически "
+    "продолжают работать. Продлите подписку — и она "
     "включится снова.\n\n"
     "⏸ This device is paused: your balance didn't cover all of your "
     "devices. Your older devices keep working. Top up your balance and "
@@ -2606,65 +2606,9 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
 
     metrics.sub_cache_total.labels(result="miss").inc()
     async with app.state.db.acquire() as conn:
-        # Ленивая активация/возобновление (флаг DEFERRED_ACTIVATION_ENABLED): на
-        # cache-miss «пробуждаем» подписку по ПЕРВОМУ /sub. Решение — чистая
-        # activation.sub_wake_action (тест=бой):
-        #   • 'activate' — pending (activated_at IS NULL): списываем pro-rata суток /
-        #     цену по сетке / 0 (free) и активируем (`activate_device`); не хватает →
-        #     пауза (ниже отдастся lifeline).
-        #   • 'resume'   — уже активирована, но биллинг поставил на паузу (is_paused)
-        #     или остановил ЛК (subscription_stopped) И есть ✓автопродление:
-        #     возобновляем ПРИ /sub, а не на пополнении (`resume_device_on_sub`) —
-        #     иначе двойное списание (топап + /sub). Не хватает → остаётся на паузе.
-        #   • 'none'     — активна/работает ИЛИ пауза без автопродления (возврат
-        #     кнопкой) — no-op.
-        # Один дешёвый JOIN-чек; активные подписки → 'none'. fail-soft: /sub никогда
-        # не падает из-за пробуждения; device ниже читается уже в пост-состоянии.
-        # warm (фоновая пересборка) НИКОГДА не активирует/не списывает (риск двойного
-        # списания) — только строит конфиг уже-активной подписки.
-        if not access and not warm and config.DEFERRED_ACTIVATION_ENABLED and not sub_is_debug:
-            try:
-                _w = await conn.fetchrow(
-                    "SELECT d.activated_at, "
-                    "       COALESCE(d.is_paused, FALSE) AS is_paused, "
-                    "       COALESCE(d.auto_renew, TRUE) AS auto_renew, "
-                    "       COALESCE(u.subscription_stopped, FALSE) AS stopped, "
-                    "       (u.balance_main + u.balance_bonus)::float8 AS bal "
-                    "  FROM devices d JOIN users u ON u.user_id = d.user_id "
-                    " WHERE d.id = $1", device_id)
-                if _w:
-                    _wa = _activation.sub_wake_action(
-                        activated_at=_w["activated_at"],
-                        is_paused=bool(_w["is_paused"]),
-                        stopped=bool(_w["stopped"]),
-                        auto_renew=bool(_w["auto_renew"]))
-                    if _wa == "activate":
-                        _act = await device_service.activate_device(conn, device_id)
-                        log.info("/sub активация %s: %s", device_id, _act)
-                        # Уведомление «Подписка активирована» + устройство (fire-and-forget).
-                        if (config.SUB_CONNECT_NOTIFY_ENABLED and _act.get("activated")
-                                and _act.get("user_id")):
-                            from stores import notifications
-                            _fire_connect_notify(
-                                notifications.notify_subscription_activated(
-                                    int(_act["user_id"]),
-                                    _act.get("device_short") or device_id[:8],
-                                    _act.get("plan_name") or "",
-                                    hwid_connections.device_desc(fp),
-                                    device_id,
-                                    amount=float(_act.get("amount") or 0),
-                                    cap=int(_act.get("user_count") or 1)))
-                    elif _wa == "resume" and float(_w["bal"] or 0) > 0:
-                        # Возобновляем ТОЛЬКО если на балансе хоть что-то есть —
-                        # иначе платный резюм всё равно не пройдёт (InsufficientBalance),
-                        # а lock_user + запросы впустую на каждый /sub paused-подписки
-                        # (экономия на 100к; balance=0 — самая частая пауза «всё ушло»).
-                        _act = await device_service.resume_device_on_sub(conn, device_id)
-                        log.info("/sub возобновление %s: %s", device_id, _act)
-            except Exception as e:                       # noqa: BLE001
-                log.warning("/sub пробуждение %s упало (fail-soft): %s", device_id, e)
+        # Access is granted by a confirmed term order. Reading /sub never charges a wallet.
         device = await conn.fetchrow("""
-            SELECT d.id, d.short_id, d.device_short, d.name, d.user_id, d.key_string,
+            SELECT d.id, d.panel_email, d.short_id, d.device_short, d.name, d.user_id, d.key_string,
                    d.links_updated_at, d.plan_id, d.expires_at,
                    d.assigned_server_ids, d.synced_server_ids, d.cdn_front_id,
                    sub.sync_state AS term_sync, sub.revision AS access_revision,
@@ -2730,7 +2674,7 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
              or _SUB_PAUSED_ANNOUNCE)
         )
         _ll_remarks = (["🧊 Спор по платежу", "🧊 Доступ заморожен"] if frozen
-                       else ["❌ Пополните баланс", "❌ Подписка остановлена"])
+                       else ["❌ Продлите подписку", "❌ Подписка остановлена"])
         try:
             _ll = await _lifeline_sub(device, request, notice_remarks=_ll_remarks)
         except Exception as e:
@@ -2746,7 +2690,7 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
         # символа) — длинные обрезаются UI'ем приложений.
         stub_b64 = _sub_stub_b64(
             ["🧊 Спор по платежу", "🧊 Доступ заморожен"] if frozen else
-            ["❌ Недостаточно средств", "❌ Пополните баланс", "❌ Подписка остановлена"]
+            ["❌ Недостаточно средств", "❌ Продлите подписку", "❌ Подписка остановлена"]
         )
         return await _build_sub_response(
             content=stub_b64,
@@ -2769,7 +2713,7 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
         # announce «пополните баланс» передаём и в lifeline (иначе откат на рекламный).
         try:
             _ll = await _lifeline_sub(device, request,
-                                      notice_remarks=["⏸ Пополните баланс", "⏸ Устройство на паузе"])
+                                      notice_remarks=["⏸ Продлите подписку", "⏸ Устройство на паузе"])
         except Exception as e:
             log.warning("lifeline sub (paused) fail dev=%s: %s", device_id, e)
             _ll = None
@@ -2779,7 +2723,7 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
                 announce_override=announce)
         stub_b64 = _sub_stub_b64([
             "⏸ Устройство на паузе",
-            "⏸ Пополните баланс",
+            "⏸ Продлите подписку",
         ])
         return await _build_sub_response(
             content=stub_b64,
@@ -2803,7 +2747,7 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
         device_short = device["device_short"] or await users_store.ensure_device_short(
             conn, device_id, user_id,
         )
-    email = users_store.email_for_device(user_short, device_short)
+    email = device.get("panel_email") or users_store.email_for_device(user_short, device_short)
 
     # Заголовок subscription-userinfo: срок и квота обход-тарифа для клиента.
     #   expire — у бонус/месячного устройства СВОЙ срок (d.expires_at), иначе
@@ -3868,44 +3812,6 @@ async def api_auth_verify(data: EmailVerify, request: Request, response: Respons
             await users_store.remember_identity(
                 conn, user["user_id"], "email", user.get("email") or "",
             )
-            # Бонус за регистрацию через email — однократно, в balance_bonus.
-            # Sprint 1.C: lock + повторная проверка под lock'ом — защита от race.
-            # REG-042 antifraud для email-бонуса — ТОЛЬКО email-канал:
-            #   1. email_bonus_given (флаг получения email-бонуса).
-            #   2. identity_history по email юзера (вечный blocklist для email).
-            # bonus_given и tg-identity не учитываем — апгрейд
-            # email-юзера до email+TG/получение TG-бонуса не влияет на
-            # email-бонус и наоборот.
-            # sub_trial: баланс-бонусы заменены пробной подпиской → не начисляем.
-            if config.BONUS_EMAIL_REGISTRATION > 0 and config.balance_bonus_enabled():
-                async with conn.transaction():
-                    await db.lock_user(conn, user["user_id"])
-                    already_locked = bool(await conn.fetchval(
-                        "SELECT email_bonus_given FROM users WHERE user_id = $1",
-                        user["user_id"],
-                    ))
-                    if not already_locked:
-                        already_locked = await users_store.identity_received_bonus(
-                            conn, "email", user.get("email") or "",
-                        )
-                    if not already_locked:
-                        await users_store.add_balance(
-                            conn, user["user_id"], config.BONUS_EMAIL_REGISTRATION,
-                            "Бонус за регистрацию",
-                            f"Регистрация через email {user.get('email') or ''}",
-                            is_bonus=True,
-                        )
-                        await conn.execute(
-                            "UPDATE users SET email_bonus_given = TRUE WHERE user_id = $1",
-                            user["user_id"],
-                        )
-                        # REG-042: помечаем ТОЛЬКО email-identity (не tg) —
-                        # чтобы TG-бонус оставался доступным независимо.
-                        await users_store.mark_identity_bonused(
-                            conn, user["user_id"], "email",
-                            user.get("email") or "",
-                        )
-                        metrics.bonuses_granted_total.labels(type="email_registration").inc()
             # REG-043 рефералка v2: уведомление инвайтеру (Сценарий 1) после
             # ПЕРВОЙ успешной верификации. Дедуплицируется через notification_log
             # (kind=ref_registered, ref_key=<referral_user_id>) — повторная
@@ -3932,70 +3838,94 @@ async def api_auth_verify(data: EmailVerify, request: Request, response: Respons
         return {"status": "error", "msg": str(e)}
 
 
-async def _issue_tg_link_token(user_id: int) -> tuple[str, str, str] | None:
-    """Создаёт one-time tg_link_token (TTL 30 минут). Возвращает
-    (tg_url, tg_app_url, attach_cmd) или None если у юзера уже есть tg_id.
-    Используется обоими flow: GET-redirect (старая закладка) и POST-модалка
-    (multi-account-safe — юзер сам копирует команду /attach в нужный TG)."""
-    import secrets as _secrets
-    token = _secrets.token_urlsafe(24)
-    expires = utc_now() + _td(minutes=30)
-    async with app.state.db.acquire() as conn:
-        user = await conn.fetchrow(
-            "SELECT tg_id FROM users WHERE user_id = $1", user_id,
-        )
-        if not user or user["tg_id"]:
-            return None
-        await conn.execute(
-            """UPDATE users SET tg_link_token = $1,
-                                tg_link_token_expires_at = $2
-               WHERE user_id = $3""",
-            token, expires, user_id,
-        )
-    tg_url = f"https://t.me/{config.BOT_USERNAME}?start=link_{token}"
-    tg_app_url = f"tg://resolve?domain={config.BOT_USERNAME}&start=link_{token}"
-    attach_cmd = f"/attach {token}"
-    return tg_url, tg_app_url, attach_cmd
-
-
 @app.get("/auth/tg-link")
 async def auth_tg_link_redirect(request: Request):
-    """Legacy: 302-редирект на t.me/<bot>?start=link_<TOKEN>. Сохраняется
-    для совместимости со старыми закладками; новый UI ходит в POST
-    /api/auth/tg_link и открывает модалку с тремя вариантами."""
-    user_id = await auth.read_session(request)
-    if not user_id:
-        return HTMLResponse("<p>Сессия не найдена. Войдите в кабинет.</p>",
-                            status_code=403)
-    issued = await _issue_tg_link_token(user_id)
-    if issued is None:
-        return HTMLResponse("<p>К аккаунту уже привязан Telegram или пользователь не найден.</p>",
-                            status_code=400)
-    tg_url, _, _ = issued
-    return RedirectResponse(url=tg_url, status_code=302)
+    return RedirectResponse("/cabinet",status_code=303)
 
 
 @app.post("/api/auth/tg_link")
 async def api_auth_tg_link(request: Request):
-    """Возвращает JSON для модалки привязки TG: три варианта (приложение,
-    браузер, команда /attach). Multi-account fix — если у юзера несколько
-    TG-аккаунтов на одном устройстве, командой /attach <TOKEN> он может
-    привязать ЛК к любому из них вручную."""
-    user_id = await auth.read_session(request)
-    if not user_id:
-        return {"status": "error", "msg": "Сессия не найдена. Войдите в кабинет."}
-    issued = await _issue_tg_link_token(user_id)
-    if issued is None:
-        return {"status": "error",
-                "msg": "К аккаунту уже привязан Telegram или пользователь не найден."}
-    tg_url, tg_app_url, attach_cmd = issued
-    return {
-        "status": "ok",
-        "tg_url": tg_url,
-        "tg_app_url": tg_app_url,
-        "attach_cmd": attach_cmd,
-        "expires_in_min": 30,
-    }
+    return JSONResponse({"status":"error","msg":"Обновите кабинет и подтвердите оба канала."},status_code=410)
+
+
+class MergeInput(BaseModel):
+    request_id: uuid.UUID | None = None
+    email: str = ""
+    otp: str = ""
+    revision: str = ""
+    phone: str = ""
+
+
+@app.post("/api/auth/merge/{step}")
+async def merge_account(step: str, data: MergeInput, request: Request):
+    from stores import account_merge as link
+    from stores.pricing import Invalid
+
+    def reply(status=200, **body):
+        return JSONResponse(dict(status="ok" if status==200 else "error", **body),
+                            status_code=status,headers={"Cache-Control":"no-store"})
+
+    uid=await auth.read_session(request)
+    if not uid or request.cookies.get("siha_imp"):
+        return reply(401,msg="Войдите самостоятельно в личный кабинет.")
+    session=request.cookies[config.SESSION_COOKIE_NAME]
+    pool=request.app.state.db
+    try:
+        if step not in ("begin","email","telegram","preview","confirm"):
+            return reply(404,msg="Неизвестный шаг.")
+        if step=="begin":
+            if not mail.is_configured() or not config.BOT_USERNAME:
+                return reply(503,msg="Для объединения нужны почта и бот. Сервисы пока не подключены.")
+            async with asyncio.timeout(4):
+                limit=await ratelimit.check("register_ip",_real_ip(request))
+            if not limit.allowed:
+                return reply(429,msg="Слишком много запросов. Повторите позже.")
+            async with pool.acquire(timeout=4) as c,c.transaction():
+                await c.execute("SET LOCAL lock_timeout='3s'; SET LOCAL statement_timeout='5s'")
+                rid,address,otp=await link.begin(c,uid,session,data.email)
+            try:
+                async with asyncio.timeout(15):
+                    await mail.send_verification_code(address,otp)
+            except Exception:
+                await pool.execute("DELETE FROM account_link_requests WHERE id=$1",rid,timeout=4)
+                raise
+            return reply(request_id=str(rid))
+        if not data.request_id:
+            raise Invalid("Запрос не найден.")
+        async with asyncio.timeout(22),pool.acquire(timeout=4) as c,c.transaction(isolation="serializable"):
+            await c.execute("SET LOCAL lock_timeout='4s'; SET LOCAL statement_timeout='10s'")
+            row=await link.get_request(c,uid,session,data.request_id)
+            if step in ("email","telegram"):
+                result=await link.verify(c,row,data.otp.strip(),step)
+                if not result:
+                    return reply(400,msg="Неверный код. После пяти ошибок начните заново.")
+                if step=="email":
+                    bot=config.BOT_USERNAME.lstrip("@")
+                    return reply(tg_url=f"https://t.me/{bot}?start=link_{result}",attach_cmd=f"/attach {result}")
+                row=await link.get_request(c,uid,session,data.request_id)
+            if step!="confirm":
+                return reply(**await link.preview(c,row))
+            ids=await link.confirm(c,row,data.revision,data.phone)
+        # PostgreSQL already invalidated both generations, independent of Redis.
+        for member in ids:
+            try:
+                async with asyncio.timeout(2):
+                    old=await redis_store.getdel(entry_tokens.user_key(member))
+                    if old:
+                        await redis_store.delete(entry_tokens.tg_key(old))
+                    await redis_store.delete(_link_email_key(member))
+            except Exception as exc:
+                log.warning("merge cache cleanup uid=%s cause=%s",member,type(exc).__name__)
+        response=reply(done=True)
+        _clear_session_cookie(response)
+        _clear_support_cookie(response)
+        return response
+    except Invalid as exc:
+        return reply(409,msg=str(exc))
+    except Exception as exc:
+        log.error("account merge step=%s cause=%s",step,type(exc).__name__)
+        return reply(503,msg="Не удалось завершить операцию. Проверьте состояние аккаунтов и повторите попытку.")
+
 
 
 @app.post("/api/auth/login")
@@ -4242,30 +4172,6 @@ async def api_auth_google(data: GoogleAuth, request: Request, response: Response
                 if _ref_inviter:
                     _new_ref_uid = await users_store.attribute_referral(
                         conn, uid, _ref_inviter)
-            # Бонус за регистрацию — только новым, с тем же антифродом, что у
-            # email-флоу (email_bonus_given + identity_history по email). Google
-            # уже подтвердил email, поэтому используем email-канал бонуса.
-            if (is_new and config.BONUS_EMAIL_REGISTRATION > 0 and email
-                    and config.balance_bonus_enabled()):
-                async with conn.transaction():
-                    await db.lock_user(conn, uid)
-                    already = bool(await conn.fetchval(
-                        "SELECT email_bonus_given FROM users WHERE user_id = $1", uid))
-                    if not already:
-                        already = await users_store.identity_received_bonus(
-                            conn, "email", email)
-                    if not already:
-                        await users_store.add_balance(
-                            conn, uid, config.BONUS_EMAIL_REGISTRATION,
-                            "Бонус за регистрацию",
-                            f"Регистрация через Google {email}", is_bonus=True)
-                        await conn.execute(
-                            "UPDATE users SET email_bonus_given = TRUE WHERE user_id = $1",
-                            uid)
-                        await users_store.mark_identity_bonused(
-                            conn, uid, "email", email)
-                        metrics.bonuses_granted_total.labels(
-                            type="google_registration").inc()
     except Exception as e:
         log.exception("google find-or-create failed")
         return {"status": "error", "msg": str(e)}
@@ -4414,8 +4320,7 @@ async def api_auth_link_email_request(data: LinkEmailRequest, request: Request):
             existing = await users_store.get_user_by_email(conn, email)
             if existing and not existing.get("is_deleted") \
                     and existing["user_id"] != int(user_id):
-                return {"status": "error",
-                        "msg": "Этот email уже привязан к другому аккаунту."}
+                return {"status":"error","msg":"Выберите «Уже есть аккаунт с почтой? Объединить»."}
 
         code = auth.generate_verification_code()
         password_hash = await auth.hash_password_async(password)
@@ -4425,7 +4330,8 @@ async def api_auth_link_email_request(data: LinkEmailRequest, request: Request):
             "password_hash": password_hash,
             "attempts": 0,
         })
-        await redis_store.setex(_link_email_key(int(user_id)), pending, _LINK_EMAIL_TTL)
+        generation = await auth.account_generation(int(user_id),app.state.db)
+        await redis_store.setex(f"{_link_email_key(int(user_id))}:{generation}",pending,_LINK_EMAIL_TTL)
         await mail.send_verification_code(email, code)
         return {"status": "ok",
                 "msg": f"Код отправлен на {email}. Введите его ниже."}
@@ -4453,7 +4359,8 @@ async def api_auth_link_email_confirm(data: LinkEmailConfirm, request: Request):
         return {"status": "error",
                 "msg": f"Слишком много попыток. Попробуйте через {rl.retry_after} сек."}
 
-    key = _link_email_key(int(user_id))
+    generation = await auth.account_generation(int(user_id),app.state.db)
+    key = f"{_link_email_key(int(user_id))}:{generation}"
     raw = await redis_store.get(key)
     if not raw:
         return {"status": "error", "msg": "Сначала запросите код."}
@@ -4673,7 +4580,7 @@ async def api_auth_logout_all(request: Request, response: Response):
     устройства с прежним epoch → revoked при следующем запросе.
     """
     sess_data = await auth.peek_session_data(request)
-    if not sess_data:
+    if not sess_data or not await auth.read_session(request):
         return JSONResponse({"status": "error", "msg": "Не авторизован"}, status_code=401)
     user_id = int(sess_data["uid"])
     current_et = sess_data.get("et")
@@ -4713,62 +4620,15 @@ async def api_auth_logout_all(request: Request, response: Response):
 
 
 @app.post("/api/device/add")
-async def add_device(data: DeviceCreate, request: Request):
-    try:
-        user_id = await _user_id_from_request(request, data.token)
-        if not user_id:
-            return {"status": "error", "msg": "Сессия истекла. Обновите страницу."}
-        if await _is_user_frozen(user_id):
-            return {"status": "error", "msg": _FROZEN_ACTION_MSG}
-        async with app.state.db.acquire() as conn:
-            result = await device_service.add_device(
-                conn, user_id, data.name, data.os, data.plan_id,
-                user_count=data.user_count,
-            )
-        return {"status": "ok", "key": result["sub_url"]}
-    except device_service.InsufficientBalanceError as e:
-        # Структурированный ответ → фронт откроет модалку пополнения с уже
-        # подставленной нужной суммой (редактируемой).
-        return {"status": "insufficient_balance", "msg": str(e),
-                "needed": payments.topup_needed(e.required, e.balance),
-                "required": float(e.required), "balance": float(e.balance)}
-    except device_service.DeviceError as e:
-        return {"status": "error", "msg": str(e)}
-    except Exception as e:
-        log.exception("add_device failed")
-        return {"status": "error", "msg": str(e)}
-
-
 @app.get("/api/device/add_quote")
-async def api_device_add_quote(request: Request, token: str = "",
-                               plan_id: int = 0, user_count: int = 1):
-    """Превью списания ПЕРЕД созданием устройства (для модалки подтверждения):
-    тариф + ставка + сколько спишется сейчас. Read-only — ничего не создаёт и не
-    списывает. Pro-rata считается по времени СЕРВЕРА (совпадёт с реальным
-    списанием в add_device). Чистый расчёт — device_service.add_quote (тест=бой)."""
-    try:
-        user_id = await _user_id_from_request(request, token)
-        if not user_id:
-            return {"status": "error", "msg": "Сессия истекла. Обновите страницу."}
-        async with app.state.db.acquire() as conn:
-            plan = await users_store.selectable_plan(conn, plan_id, user_id)
-        if not plan or not plan.get("is_active"):
-            return {"status": "error", "msg": "Тариф недоступен."}
-        grid = bypass.effective_tier_prices(
-            plan.get("price_tiers"), bypass_settings.tier_prices())
-        q = device_service.add_quote(
-            plan, user_count, utc_now(),
-            prorate_enabled=config.PRORATE_ENABLED,
-            prorate_step=config.PRORATE_ROUND_STEP, grid=grid)
-        q["status"] = "ok"
-        # Ленивая активация: списание отложено до первого подключения (первый /sub).
-        # ЛК/бот по этому флагу показывают «активируется при подключении» вместо
-        # «спишется сейчас». Фактическая сумма считается в момент активации.
-        q["deferred"] = bool(config.DEFERRED_ACTIVATION_ENABLED)
-        return q
-    except Exception as e:
-        log.exception("add_quote failed")
-        return {"status": "error", "msg": str(e)}
+@app.post("/api/device/change_users")
+@app.post("/api/device/buy_gb")
+@app.post("/api/device/change_plan")
+@app.post("/api/device/autorenew")
+@app.post("/api/device/resume")
+async def retired_wallet_action():
+    return JSONResponse({"status":"error","msg":"Выберите действие в разделе «Тарифы и билеты»."},
+                        status_code=410,headers={"Cache-Control":"no-store"})
 
 
 # ─────────── HWID-подключения подписки (ЛК «Подключённые приложения») ───────────
@@ -5027,22 +4887,8 @@ async def api_partner_withdraw(data: PartnerWithdraw, request: Request):
 
 
 @app.post("/api/partner/transfer")
-async def api_partner_transfer(data: PartnerTransfer, request: Request):
-    """Перевести часть сейфа в баланс ЛК (USDT→RUB по курсу, без комиссии)."""
-    try:
-        user_id = await _user_id_from_request(request, data.token)
-        if not user_id:
-            return {"status": "error", "msg": "Сессия истекла. Обновите страницу."}
-        async with app.state.db.acquire() as conn:
-            res = await partner_store.transfer_to_balance(conn, user_id, data.amount)
-        return {"status": "ok",
-                "msg": f"Зачислено {res['rub']}₽ на баланс ({res['usdt']} USDT × {res['rate']}).",
-                **res}
-    except partner_store.PartnerError as e:
-        return {"status": "error", "reason": e.code, "msg": e.msg}
-    except Exception as e:
-        log.exception("partner transfer failed")
-        return {"status": "error", "msg": str(e)}
+async def api_partner_transfer():
+    return await retired_wallet_action()
 
 
 class PartnerCode(BaseModel):
@@ -5129,52 +4975,6 @@ async def api_applink(request: Request, device_id: str, app_id: str, token: str 
     }
 
 
-@app.post("/api/device/change_users")
-async def change_device_users(data: DeviceUserCount, request: Request):
-    """Смена числа пользователей месячного обход-устройства (доплата разницы)."""
-    try:
-        user_id = await _user_id_from_request(request, data.token)
-        if not user_id:
-            return {"status": "error", "msg": "Сессия истекла. Обновите страницу."}
-        async with app.state.db.acquire() as conn:
-            res = await device_service.change_user_count(
-                conn, user_id, data.device_id, data.user_count,
-            )
-        charged = res.get("charged") or 0.0
-        msg = (f"Готово: {bypass.devices_label(res['user_count'])}"
-               + (f", списано {charged:.2f}₽" if charged else ""))
-        return {"status": "ok", "msg": msg}
-    except device_service.InsufficientBalanceError as e:
-        return {"status": "error", "msg": str(e)}
-    except device_service.DeviceError as e:
-        return {"status": "error", "msg": str(e)}
-    except Exception as e:
-        log.exception("change_device_users failed")
-        return {"status": "error", "msg": str(e)}
-
-
-@app.post("/api/device/buy_gb")
-async def buy_device_gb(data: DeviceBuyGb, request: Request):
-    """Докупка трафика к месячной обход-подписке. `gb` (опц.) — сколько ГБ; без
-    него дефолтный пак. Цена = gb × `overage_price_per_gb` (business_settings)."""
-    try:
-        user_id = await _user_id_from_request(request, data.token)
-        if not user_id:
-            return {"status": "error", "msg": "Сессия истекла. Обновите страницу."}
-        async with app.state.db.acquire() as conn:
-            res = await device_service.buy_gb(conn, user_id, data.device_id, data.gb)
-        return {"status": "ok",
-                "msg": f"Готово: +{res['gb']} ГБ (списано {res['price']:.0f}₽). "
-                       f"Итоговая квота: {res['total_gb']} ГБ"}
-    except device_service.InsufficientBalanceError as e:
-        return {"status": "error", "msg": str(e)}
-    except device_service.DeviceError as e:
-        return {"status": "error", "msg": str(e)}
-    except Exception as e:
-        log.exception("buy_device_gb failed")
-        return {"status": "error", "msg": str(e)}
-
-
 @app.post("/api/device/quota")
 async def device_quota(data: DeviceManage, request: Request):
     """Прогресс по квоте трафика месячного (обход) устройства для ЛК-бара."""
@@ -5210,81 +5010,6 @@ async def devices_quota(data: QuotaMapReq, request: Request):
     except Exception as e:
         log.warning("devices_quota failed: %s", e)
         return {"status": "error", "quota": {}}
-
-
-@app.post("/api/device/change_plan")
-async def change_device_plan(data: DevicePlanChange, request: Request):
-    """Смена тарифа устройства (только на старший). Без ограничений по частоте:
-    после смены серверы нового тарифа перепровижниваются и /sub подхватывает
-    сразу (см. device_service._resync_device_plan_servers)."""
-    try:
-        user_id = await _user_id_from_request(request, data.token)
-        if not user_id:
-            return {"status": "error", "msg": "Сессия истекла. Обновите страницу."}
-        async with app.state.db.acquire() as conn:
-            new_plan = await device_service.change_device_plan(
-                conn, user_id, data.device_id, data.new_plan_id,
-            )
-        return {"status": "ok", "msg": f"Тариф изменён на {new_plan['name']}"}
-    except device_service.DeviceError as e:
-        return {"status": "error", "msg": str(e)}
-    except Exception as e:
-        log.exception("change_device_plan failed")
-        return {"status": "error", "msg": str(e)}
-
-
-@app.post("/api/device/autorenew")
-async def set_device_autorenew(data: DeviceAutoRenew, request: Request):
-    """Тумблер автопродления (F3). enabled=False — устройство выключится в
-    ближайший биллинг (00:00); enabled=True на выключенном устройстве —
-    активируется сразу + pro-rata за остаток дня."""
-    try:
-        user_id = await _user_id_from_request(request, data.token)
-        if not user_id:
-            return {"status": "error", "msg": "Сессия истекла. Обновите страницу."}
-        async with app.state.db.acquire() as conn:
-            res = await device_service.set_auto_renew(
-                conn, user_id, data.device_id, bool(data.enabled),
-            )
-        if data.enabled and res.get("reactivated"):
-            ch = float(res.get("charged") or 0.0)
-            msg = ("Автопродление включено, подписка активна"
-                   + (f" (списано {ch:.2f}₽ за остаток дня)" if ch > 0 else ""))
-        elif data.enabled:
-            msg = "Автопродление включено"
-        else:
-            msg = "Автопродление выключено — подписка отключится в следующее списание"
-        return {"status": "ok", "msg": msg, "auto_renew": bool(data.enabled)}
-    except device_service.DeviceError as e:
-        return {"status": "error", "msg": str(e)}
-    except Exception as e:
-        log.exception("set_device_autorenew failed")
-        return {"status": "error", "msg": str(e)}
-
-
-@app.post("/api/device/resume")
-async def resume_device_endpoint(data: DeviceManage, request: Request):
-    """Кнопка «Возобновить» в ЛК: возобновляет приостановленное устройство —
-    un-pause + списание + xray enable. ПОДНЕВНОЕ → pro-rata за остаток дня;
-    МЕСЯЧНОЕ (обход/СВОБОДА) → месяц по сетке + expires_at + сброс квоты. Тот же
-    путь, что тумблер автопродления на выключенном устройстве. Баланс < цены →
-    ошибка (InsufficientBalanceError — подкласс DeviceError)."""
-    try:
-        user_id = await _user_id_from_request(request, data.token)
-        if not user_id:
-            return {"status": "error", "msg": "Сессия истекла. Обновите страницу."}
-        async with app.state.db.acquire() as conn:
-            res = await device_service.resume_device(conn, user_id, data.device_id)
-        ch = float(res.get("charged") or 0.0)
-        _span = res.get("span") or "за остаток дня"
-        msg = ("Устройство возобновлено"
-               + (f" (списано {ch:.2f}₽ {_span})" if ch > 0 else ""))
-        return {"status": "ok", "msg": msg}
-    except device_service.DeviceError as e:
-        return {"status": "error", "msg": str(e)}
-    except Exception as e:
-        log.exception("resume_device failed")
-        return {"status": "error", "msg": str(e)}
 
 
 @app.post("/api/device/delete")
@@ -5636,21 +5361,7 @@ async def api_promo_activate(data: PromoActivate, request: Request):
                 return {"status": "choose_partner", "days": gdays, "code": ncode,
                         "devices": _promo_eligible_payload(eligible),
                         "expires_at": iso_utc(_ua), "msg": "Подарочный промокод"}
-            try:
-                result = await promo_store.activate(conn, user_id, data.code)
-            except promo_store.PromoError as e:
-                return {
-                    "status": "error",
-                    "reason": e.code,
-                    "msg": e.msg,
-                    **e.extra,
-                }
-        return {
-            "status": "ok",
-            "msg": f"Промокод активирован: +{int(result['bonus_credited'])}₽ на бонусный баланс",
-            "bonus_credited": result["bonus_credited"],
-            "code": result["code"],
-        }
+            return {"status":"error","msg":"Промокоды старого кошелька отключены."}
     except Exception:
         log.exception("promo activate failed")
         return {"status": "error", "msg": "Внутренняя ошибка. Попробуй позже."}
@@ -6834,6 +6545,7 @@ _ADS_BANNER_JS = """
 # чтобы его легко было выделить и вставить вручную. Хранится сырой строкой
 # (не через .format/f-string), поэтому фигурные скобки JS не парсятся Python'ом.
 _BILLING_JS = (Path(__file__).resolve().parents[1] / "frontend/static/checkout.js").read_text(encoding="utf-8")
+_MERGE_JS = (Path(__file__).resolve().parents[1] / "frontend/static/account_merge.js").read_text(encoding="utf-8")
 _SUPPORT_EMAIL_JS = """
 <script>
 function _sihaFlashCopied(){
@@ -7686,6 +7398,8 @@ def _landing_sections_html(cfg: dict, plans: list, app_cards: list, bot_link: st
         plans_by_id = {int(p["id"]): p for p in plans}
 
         def _price_of(p):
+            if p.get("billing_period")=="term" and p.get("price_tiers"):
+                return users_store.term_price_label(p)
             grid = bypass.effective_tier_prices(p.get("price_tiers"), bypass_settings.tier_prices())
             return bypass.plan_price_label(p.get("billing_period"), p.get("price_per_day"), grid)
 
@@ -8291,14 +8005,12 @@ async def page_pricing(request: Request):
     if not user_id:
         plans = [p for p in plans if not p.get("is_private")]
     import html as _html
-    default_grid = bypass_settings.tier_prices()
     desc_map: dict[str, dict] = {}
     row_list = []
+    plans = [p for p in plans if p.get("billing_period")=="term" and p.get("price_tiers")]
     if plans:
         for p in plans:
-            grid = bypass.effective_tier_prices(p.get("price_tiers"), default_grid)
-            price_label = bypass.plan_price_label(
-                p.get("billing_period"), p.get("price_per_day"), grid)
+            price_label = users_store.term_price_label(p)
             desc = (p.get("description") or "").strip()
             if desc:
                 # Ключ = plan_id (не позиционный индекс): позволяет deep-link
@@ -8319,15 +8031,9 @@ async def page_pricing(request: Request):
             )
         rows_html = "".join(row_list)
     else:
-        rows_html = (
-            f'<tr class="border-t border-gray-700">'
-            f'<td class="px-4 py-3 font-semibold whitespace-nowrap">Standard</td>'
-            f'<td class="px-4 py-3 whitespace-nowrap">{config.PRICE_PER_DEVICE:.2f} ₽/день</td>'
-            f'<td class="px-4 py-3"><span class="text-gray-500">—</span></td>'
-            f'</tr>'
-        )
+        rows_html = '<tr><td class="p-4" colspan="3">Доступных тарифов пока нет.</td></tr>'
     body = f"""
-        <p class="mb-6">Стоимость зависит от тарифа: подневные тарифы оплачиваются ежедневно с баланса (за каждую активную подписку), месячные — разовым платежом за выбранный период.</p>
+        <p class="mb-6">Один платёж за выбранный срок. Цена зависит от количества устройств.</p>
         <div class="overflow-x-auto bg-gray-800 rounded-2xl border border-gray-700">
             <table class="min-w-full text-sm">
                 <thead class="bg-gray-700 text-gray-200">
@@ -8361,8 +8067,6 @@ async def auth_from_bot(entry_token: str, then: str = ""):
     query редиректа (а НЕ #-якорь — его location.replace теряет): 'linkgoogle'
     → /cabinet?linkgoogle=1 (ЛК в браузере сам откроет привязку Google)."""
     dest = entry_tokens.cabinet_dest(then)   # только '/cabinet' | '/cabinet?linkgoogle=1'
-    log.info("auth_from_bot called: token_prefix=%s (len=%d)",
-             entry_token[:8] if entry_token else "<empty>", len(entry_token or ""))
     if not entry_token or len(entry_token) < 10 or len(entry_token) > 200:
         log.warning("auth_from_bot: token length out of range")
         return _render_expired_link_page()
@@ -8380,12 +8084,12 @@ async def auth_from_bot(entry_token: str, then: str = ""):
         log.warning("auth_from_bot: bad user_id in Redis: %r", user_id_str)
         return _render_expired_link_page()
     async with app.state.db.acquire() as conn:
-        exists = await conn.fetchval(
-            "SELECT 1 FROM users WHERE user_id = $1 "
+        version = await conn.fetchval(
+            "SELECT auth_generation FROM users WHERE user_id = $1 "
             "AND COALESCE(is_deleted, FALSE) = FALSE",
             user_id,
         )
-    if not exists:
+    if not auth.current_entry(entry_token,version):
         log.warning("auth_from_bot: user_id=%s не существует или soft-deleted", user_id)
         return _render_expired_link_page()
     # ВАЖНО: НЕ 302-редирект с Set-Cookie. В in-app webview Telegram кука на 302 часто
@@ -8450,12 +8154,12 @@ async def admin_impersonate(imp_token: str):
     except (TypeError, ValueError):
         return _render_expired_link_page()
     async with app.state.db.acquire() as conn:
-        exists = await conn.fetchval(
-            "SELECT 1 FROM users WHERE user_id = $1 "
+        version = await conn.fetchval(
+            "SELECT auth_generation FROM users WHERE user_id = $1 "
             "AND COALESCE(is_deleted, FALSE) = FALSE",
             user_id,
         )
-    if not exists:
+    if not auth.current_entry(imp_token,version):
         return _render_expired_link_page()
     log.info("admin_impersonate: вход в ЛК uid=%s", user_id)
     # HTML-редирект (как auth_from_bot): кука ставится заголовком и гарантированно
@@ -8569,8 +8273,9 @@ async def auth_tgwebapp(body: TgWebAppAuth):
     async with app.state.db.acquire() as conn:
         uid = await conn.fetchval(
             "SELECT user_id FROM users WHERE tg_id = $1 "
-            "AND COALESCE(is_deleted, FALSE) = FALSE",
-            int(tg_id),
+            "AND COALESCE(is_deleted,FALSE)=FALSE AND (credentials_changed_at IS NULL "
+            "OR credentials_changed_at < to_timestamp($2::double precision))",
+            int(tg_id),int(data["auth_date"]),
         )
     if not uid:
         log.info("auth_tgwebapp: tg_id=%s не зарегистрирован", tg_id)
@@ -8662,7 +8367,8 @@ async def _render_cabinet_response(
             dd["created_at"] = iso_utc(d["created_at"])
             # Цена подписки (для списка устройств) — серверно, единый источник с ботом
             # (device_service.device_price_label). price_tiers в JS не шлём.
-            dd["price_label"] = device_service.device_price_label(dd, _default_grid)
+            dd["price_label"] = f"Устройств: {dd['user_count']}"
+            dd["paid_until"] = iso_utc(dd["expires_at"]) if dd.get("expires_at") else None
             dd.pop("price_tiers", None)
             # Остаток ПЕР-ПОДПИСКИ для месячной (дней оплачено до истечения) — общий
             # хелпер с ботом. Считаем ДО pop(expires_at) (datetime не сериализуется в JS).
@@ -8699,7 +8405,7 @@ async def _render_cabinet_response(
         #               устройства (balance < daily_cost) ИЛИ уже есть
         #               приостановленные устройства (partial billing). На
         #               следующем списании часть устройств уйдёт на паузу —
-        #               предупреждаем заранее. Жёлтый «Пополните баланс».
+        #               предупреждаем заранее. Жёлтый «Продлите подписку».
         #   'active'  — баланса хватает на все устройства. Зелёный «Активен».
         # subscription_stopped ставит только billing-cron; warning считается
         # на лету по текущему балансу, чтобы юзер видел риск ДО полуночи.
@@ -8708,7 +8414,7 @@ async def _render_cabinet_response(
         # is_paused=TRUE, но auto_renew=TRUE — устройство хочет продлеваться, но
         # денег не хватило). Пауза от ВЫКЛЮЧЕННОГО пользователем автопродления
         # (is_paused=TRUE, auto_renew=FALSE) — осознанное действие, не повод для
-        # «Пополните баланс» (баг: при огромном балансе бейдж горел из-за этого).
+        # «Продлите подписку» (баг: при огромном балансе бейдж горел из-за этого).
         any_paused = any(
             d.get("is_paused") and d.get("auto_renew") for d in devices_list
         )
@@ -8856,11 +8562,7 @@ async def _render_cabinet_response(
         promo_mode=bool(getattr(config, "PROMO_MODE", False)),
         # welcome-бонус для блока «Привяжи Telegram» в ЛК (динамический,
         # та же логика что в bot.welcome_bonus_amount).
-        welcome_bonus_amount=float(
-            0 if not config.balance_bonus_enabled()
-            else config.BONUS_SUBSCRIBE_PROMO if getattr(config, "PROMO_MODE", False)
-            else getattr(config, "BONUS_SUBSCRIBE", 0)
-        ),
+        welcome_bonus_amount=0,
         has_welcome_bonus=bool(user.get("bonus_given")),
         # sub_trial: заметная кнопка «Получить бонус» (новым с go-live, ещё не получавшим,
         # при настроенном welcome-тарифе). days — из карточки тарифа.
@@ -8977,7 +8679,7 @@ def _render_status_badge(sub_status: str) -> str:
                 '<i class="fa-solid fa-circle-xmark mr-1"></i>Остановлен</div>')
     if sub_status == "warning":
         return ('<div class="bg-gray-800 px-3 py-1 rounded-full text-xs sm:text-sm text-amber-400 border border-amber-500/30 whitespace-nowrap">'
-                '<i class="fa-solid fa-triangle-exclamation mr-1"></i>Пополните баланс</div>')
+                '<i class="fa-solid fa-triangle-exclamation mr-1"></i>Продлите подписку</div>')
     return ('<div class="bg-gray-800 px-3 py-1 rounded-full text-xs sm:text-sm text-green-400 border border-green-500/30 whitespace-nowrap">'
             '<i class="fa-solid fa-circle-check mr-1"></i>Активен</div>')
 
@@ -8985,7 +8687,7 @@ def _render_status_badge(sub_status: str) -> str:
 def _render_expires_badge(label: str, sub_status: str) -> str:
     """Badge в правом верхнем углу карточки баланса:
       • stopped → красный «Остановлен» (флаг ставится billing-cron'ом)
-      • warning → жёлтый «Пополните баланс» (balance < daily_cost или есть
+      • warning → жёлтый «Продлите подписку» (balance < daily_cost или есть
         приостановленные устройства; списание на след. cron частично упадёт)
       • active + есть label → зелёный «Активно до: ДД.ММ.ГГГГ»
       • active + нет label → ничего (нет устройств → дата неизвестна)
@@ -9001,7 +8703,7 @@ def _render_expires_badge(label: str, sub_status: str) -> str:
         return (
             '<div class="absolute top-4 right-4 z-10 bg-amber-500/15 border border-amber-500/30 '
             'text-amber-300 text-xs font-semibold px-2.5 py-1 rounded-full whitespace-nowrap">'
-            '<i class="fa-solid fa-triangle-exclamation mr-1"></i>Пополните баланс'
+            '<i class="fa-solid fa-triangle-exclamation mr-1"></i>Продлите подписку'
             '</div>'
         )
     if not label:
@@ -9243,6 +8945,10 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                 </button>
             </div>
         """
+    if is_email_only or is_tg_only:
+        link_block += ('<button type="button" class="w-full text-center border border-blue-500/40 rounded-xl '
+                       'text-blue-300 p-3 mt-4" onclick="openAccountMerge('
+                       + ('true' if is_tg_only else 'false') + ')">Объединить Telegram и почту</button>')
     tg_link_block = link_block
 
     # ── Bonus-block: «🎁 Привяжи Telegram — получи X₽» ──
@@ -9835,7 +9541,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                         <h2 class="text-xl font-bold leading-tight">Мои подписки</h2>
                         <p class="text-xs text-gray-400 mt-0.5">Активно <span id="device-count">0</span></p>
                     </div>
-                    <button onclick="openAddDeviceModal()" class="text-sm bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 px-3 py-1.5 rounded-lg transition font-semibold whitespace-nowrap"><i class="fa-solid fa-plus mr-1"></i> Добавить</button>
+                    <button onclick="openTopupModal()" class="text-sm bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 px-3 py-1.5 rounded-lg transition font-semibold whitespace-nowrap"><i class="fa-solid fa-plus mr-1"></i> Добавить</button>
                 </div>
 
                 <div id="device-list" class="space-y-2"></div>
@@ -9939,6 +9645,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                     <h3 class="text-xl font-bold"><i class="fa-regular fa-envelope text-blue-400 mr-2"></i>Привязать Email</h3>
                     <button onclick="closeModals()" class="text-gray-400 hover:text-white"><i class="fa-solid fa-xmark text-xl"></i></button>
                 </div>
+                <button type="button" class="text-blue-300 mb-3 text-sm" onclick="openAccountMerge(true)">Уже есть аккаунт с почтой? Объединить</button>
                 <form id="link-email-step1" onsubmit="event.preventDefault(); linkEmailRequest(); return false;">
                     <p class="text-xs text-gray-400 mb-3">Привяжите email — это резервный способ войти в кабинет, если потеряете доступ к Telegram. Минимум 8 символов в пароле.</p>
                     <label class="block text-xs text-gray-400 mb-1" for="link-email-input">Email</label>
@@ -10099,7 +9806,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                     <button id="p-withdraw-btn" onclick="submitPartnerWithdraw()" class="w-full bg-amber-600 hover:bg-amber-500 text-white font-bold py-2.5 rounded-xl transition disabled:opacity-50 disabled:cursor-not-allowed">Создать заявку</button>
                 </div>
 
-                <div class="bg-gray-900/40 rounded-2xl p-4 mb-3">
+                <div hidden inert>
                     <p class="font-semibold text-sm mb-2">Перевести в баланс ЛК <span class="text-[11px] text-gray-400 font-normal">(без комиссии)</span></p>
                     <input type="number" step="0.000001" min="0" id="p-transfer-amount" oninput="partnerTransferPreview()" placeholder="Сумма (USDT)" class="w-full bg-gray-900 border border-gray-600 text-white text-sm rounded-xl px-3 py-2.5 mb-2 focus:outline-none focus:border-green-500">
                     <p class="text-xs text-gray-400 mb-2" id="p-transfer-preview"></p>
@@ -10250,18 +9957,6 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
             </div>
         </div>
 
-        <!-- PAY_SITE_ONLY_ENABLED: в Mini App пополнение показываем как «на сайте» -->
-        <div id="paysite-modal" class="hidden fixed inset-x-0 bottom-0 z-50 p-4 pb-8 flex-col items-center">
-            <div class="bg-gray-800 w-full max-w-md rounded-3xl p-6 border border-gray-700 shadow-2xl">
-                <div class="flex justify-between items-center mb-4">
-                    <h3 class="text-xl font-bold">💳 Пополнение — на сайте</h3>
-                    <button onclick="closeModals()" class="text-gray-400 hover:text-white"><i class="fa-solid fa-xmark text-xl"></i></button>
-                </div>
-                <p class="text-sm text-gray-300 mb-4">Пополнить баланс можно в Личном кабинете <b>на сайте в браузере</b>. Откройте бота и нажмите «Личный кабинет» — там ваша личная ссылка на сайт.</p>
-                <a id="paysite-bot-link" href="{bot_url}" class="block text-center w-full bg-green-600 hover:bg-green-500 text-white font-bold py-3 rounded-xl"><i class="fa-solid fa-up-right-from-square mr-2"></i> Открыть бота</a>
-            </div>
-        </div>
-
         {google_link_block}
 
         <div id="refund-modal" class="hidden fixed inset-x-0 bottom-0 z-50 p-4 pb-8 flex-col items-center">
@@ -10309,8 +10004,8 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                     <button onclick="saveDeviceName()" class="bg-blue-600 px-4 py-2 rounded-xl text-white"><i class="fa-solid fa-check"></i></button>
                 </div>
 
-                <button id="btn-resume-device" onclick="resumeCurrentDevice()" class="hidden w-full bg-green-600 hover:bg-green-500 text-white font-bold py-3 px-4 rounded-xl transition mb-3 text-left">
-                    <i class="fa-solid fa-play mr-2"></i> Возобновить подписку <span id="resume-note" class="text-xs text-green-100/80 block mt-1 font-normal">Спишется плата за остаток дня</span>
+                <button style="display:none" disabled id="btn-resume-device" onclick="resumeCurrentDevice()" class="hidden w-full bg-green-600 hover:bg-green-500 text-white font-bold py-3 px-4 rounded-xl transition mb-3 text-left">
+                    Продлить подписку <span id="resume-note"></span>
                 </button>
 
                 <button id="btn-app-picker" onclick="openConnectionsModal()" class="w-full bg-green-600/20 border border-green-500/30 text-green-400 hover:bg-green-600/30 font-semibold py-3 px-4 rounded-xl transition mb-3 text-left">
@@ -10328,13 +10023,13 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                         <div class="text-sm font-semibold"><i class="fa-solid fa-tags mr-1 text-purple-400"></i> Тариф</div>
                         <div id="current-plan-label" class="text-xs text-gray-400"></div>
                     </div>
-                    <button onclick="openChangePlanModal()" class="w-full bg-purple-600/20 border border-purple-500/30 text-purple-300 hover:bg-purple-600/30 font-semibold py-2 px-3 rounded-xl transition text-sm">
-                        <i class="fa-solid fa-tags mr-1"></i> Другие тарифы
+                    <button onclick="closeModals();openTopupModal()" class="w-full bg-purple-600/20 border border-purple-500/30 text-purple-300 hover:bg-purple-600/30 font-semibold py-2 px-3 rounded-xl transition text-sm">
+                        Тарифы и продление
                     </button>
                 </div>
 
                 <!-- Месячный (обход) тариф: изменить число пользователей → доплата разницы -->
-                <div id="manage-users-block" class="hidden mb-3 bg-gray-900/60 rounded-xl p-3 border border-gray-700">
+                <div style="display:none" inert id="manage-users-block" class="hidden mb-3 bg-gray-900/60 rounded-xl p-3 border border-gray-700">
                     <!-- Прогресс по квоте трафика (учитывается 100% входящий + 100% исходящий) -->
                     <div id="quota-wrap" class="hidden mb-3">
                         <div class="flex justify-between items-center mb-1">
@@ -10367,7 +10062,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                     <p id="buygb-quota-note" class="hidden text-xs text-gray-400 mt-2"></p>
                 </div>
 
-                <div class="mb-3 bg-gray-900/60 rounded-xl p-3 border border-gray-700">
+                <div hidden inert class="mb-3 bg-gray-900/60 rounded-xl p-3 border border-gray-700">
                     <label class="flex items-center justify-between cursor-pointer">
                         <span class="text-sm font-semibold"><i class="fa-solid fa-rotate mr-1 text-purple-400"></i> Автопродление</span>
                         <input type="checkbox" id="autorenew-toggle" onchange="toggleAutoRenew()" class="w-5 h-5 accent-purple-500 cursor-pointer">
@@ -12090,20 +11785,10 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                         // Phase 5: бейдж месячной/обход-подписки (БС) — общий
                         // список, отдельной вкладки нет (решение UX).
                         let bypassHtml = '';
-                        if (d.is_bonus) {{
-                            // Бонусное устройство (пробный/промо/подарок) — бадж «🎁 Бонус».
-                            // После истечения срока и конверсии is_bonus=FALSE → бадж сам
-                            // станет Сутки/Месяц по тарифу-приёмнику (без спец-логики).
-                            bypassHtml = '<span class="text-[9px] bg-fuchsia-500/20 text-fuchsia-300 px-2 py-0.5 rounded border border-fuchsia-500/30 ml-2 uppercase font-bold tracking-wider whitespace-nowrap">🎁 Бонус</span>';
-                        }} else if (d.is_bypass || d.billing_period === 'month') {{
-                            bypassHtml = '<span class="text-[9px] bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded border border-emerald-500/30 ml-2 uppercase font-bold tracking-wider whitespace-nowrap">🏳️ Месяц</span>';
-                        }} else {{
-                            bypassHtml = '<span class="text-[9px] bg-gray-500/20 text-gray-300 px-2 py-0.5 rounded border border-gray-500/30 ml-2 uppercase font-bold tracking-wider whitespace-nowrap">Сутки</span>';
+                        if (d.paid_until) {{
+                            bypassHtml = '<span class="text-xs text-gray-400 ml-2">до ' +
+                                esc(ImperiaTime.format(d.paid_until,"date")) + '</span>';
                         }}
-                        // Справа — ЦЕНА подписки (вместо остатка ГБ: трафик теперь виден
-                        // в карточке устройства). Серверный d.price_label (ед. источник с
-                        // ботом): «X.XX₽/сутки» / «N₽/мес» / «🎁 бонус». Короче ГБ-строки →
-                        // имя устройства меньше обрезается.
                         const priceHtml = d.price_label
                             ? `<div class="text-xs text-gray-300 mt-0.5 whitespace-nowrap">${{esc(d.price_label)}}</div>`
                             : '';
@@ -12146,45 +11831,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                 alert("Реферальная ссылка скопирована!");
             }}
 
-            async function openLinkTgModal() {{
-                const menu = document.getElementById('settings-menu');
-                if (menu) menu.classList.add('hidden');
-                try {{
-                    const r = await fetch('/api/auth/tg_link', {{
-                        method: 'POST',
-                        headers: {{'Content-Type': 'application/json'}},
-                    }});
-                    const j = await r.json();
-                    if (j.status !== 'ok') {{
-                        alert(j.msg || 'Ошибка при создании токена');
-                        return;
-                    }}
-                    document.getElementById('tg-link-app').href = j.tg_app_url;
-                    document.getElementById('tg-link-web').href = j.tg_url;
-                    document.getElementById('tg-link-attach').value = j.attach_cmd;
-                    const t = document.getElementById('tg-link-copy-text');
-                    if (t) t.innerText = 'Скопировать команду /attach';
-                    openModal('tg-link-modal');
-                }} catch (e) {{
-                    alert('Ошибка сети. Попробуйте позже.');
-                }}
-            }}
-
-            async function copyAttachCmd() {{
-                const v = document.getElementById('tg-link-attach').value;
-                if (!v) return;
-                try {{
-                    await navigator.clipboard.writeText(v);
-                }} catch (e) {{
-                    prompt('Скопируйте команду:', v);
-                    return;
-                }}
-                const t = document.getElementById('tg-link-copy-text');
-                if (t) {{
-                    t.innerText = 'Скопировано ✓';
-                    setTimeout(() => {{ t.innerText = 'Скопировать команду /attach'; }}, 2000);
-                }}
-            }}
+            function openLinkTgModal() {{ openAccountMerge(false); }}
 
             // REG-013: smart password change. Поле «Текущий пароль» скрыто
             // если у юзера password_hash IS NULL (свежая reactivation /
@@ -13276,15 +12923,8 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
             let IS_MINIAPP = false;
             try {{ IS_MINIAPP = sessionStorage.getItem('siha_ctx_tg') === '1'; }} catch (e) {{}}
             const PAY_HIDE = PAY_SITE_ONLY && IS_MINIAPP;
-            function showPaySiteNote() {{ openModal('paysite-modal'); }}
-            try {{
-                if (PAY_HIDE) {{
-                    var _tb = document.getElementById('topup-btn');
-                    if (_tb) _tb.innerHTML = '<i class="fa-solid fa-up-right-from-square mr-2"></i> На сайте';
-                }}
-            }} catch (e) {{}}
-
             {_BILLING_JS}
+            {_MERGE_JS}
 
             function openPaymentUrl(url) {{
                 try {{

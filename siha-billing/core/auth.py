@@ -88,6 +88,22 @@ async def _get_user_epoch(user_id: int) -> int:
         return 0
 
 
+async def account_generation(uid: int, pool=None) -> int | None:
+    """Durable, transactional revocation, including during Redis outages."""
+    from core import db
+    async with asyncio.timeout(4):
+        if pool is None:
+            pool = await db.get_pool()
+        return await pool.fetchval("""SELECT auth_generation FROM users WHERE user_id=$1
+            AND NOT is_deleted AND merged_into_user_id IS NULL""", int(uid))
+
+
+def current_entry(token, generation):
+    if generation is None or not token:
+        return False
+    return token.startswith(str(generation)+".") or (generation == 0 and "." not in token)
+
+
 async def create_session_cookie(user_id: int, entry_token: str | None = None) -> str:
     """Sprint 3.B.fix3: в payload пишем CURRENT user-epoch (из Redis) +
     опционально entry_token. На read проверяем оба:
@@ -95,13 +111,16 @@ async def create_session_cookie(user_id: int, entry_token: str | None = None) ->
       - cookie.et и entry:tg:{et} нет в Redis → revoked (бот выдал новый)
     Любой fail → сессия невалидна."""
     uid = int(user_id)
-    payload: dict = {"uid": uid, "v": 2, "ep": await _get_user_epoch(uid)}
+    generation = await account_generation(uid)
+    if generation is None or (entry_token and not current_entry(entry_token,generation)):
+        raise ValueError("Учётные данные изменились. Войдите заново.")
+    payload: dict = {"uid":uid,"v":2,"ep":await _get_user_epoch(uid),"generation":generation}
     if entry_token:
         payload["et"] = entry_token
     return _serializer_v2.dumps(payload)
 
 
-async def read_session_token(token: str) -> int | None:
+async def read_session_token(token: str, *, pool=None) -> int | None:
     """Возвращает user_id, если кука валидна и не revoked. Иначе None.
     Sprint 3.A.1: v2 primary, v1 fallback.
     Sprint 3.B.fix3: проверяем оба revocation-механизма:
@@ -130,6 +149,13 @@ async def read_session_token(token: str) -> int | None:
     # 1. Epoch check — «Выйти со всех устройств» bumps epoch для юзера.
     #    Старые cookie (ep < current) → revoked. Backward-compat: cookie без 'ep'
     #    считается ep=0, current_epoch=0 пока никто не нажимал logout_all.
+    try:
+        version = await account_generation(uid,pool)
+    except Exception as exc:
+        log.error("session check unavailable: %s",type(exc).__name__)
+        return None
+    if version is None or data.get("generation",0)!=version:
+        return None
     cookie_ep = int(data.get("ep", 0))
     current_ep = await _get_user_epoch(uid)
     cookie_et = data.get("et")
@@ -148,8 +174,6 @@ async def read_session_token(token: str) -> int | None:
         except Exception as e:
             log.warning("read_session: redis fail on et check (%s) — assume revoked", e)
             return None
-        log.info("read_session et check: cookie_et_prefix=%s redis_returned=%s",
-                 cookie_et[:8], redis_uid)
         if redis_uid != str(uid):
             log.info("read_session: revoked by entry_token (uid=%s, redis=%s)",
                      uid, redis_uid)
@@ -159,7 +183,8 @@ async def read_session_token(token: str) -> int | None:
 
 async def read_session(request: Request) -> int | None:
     """Достаёт user_id из cookie-сессии. None если нет / просрочена / revoked."""
-    return await read_session_token(request.cookies.get(config.SESSION_COOKIE_NAME, ""))
+    return await read_session_token(request.cookies.get(config.SESSION_COOKIE_NAME, ""),
+                                    pool=getattr(request.app.state, "db", None))
 
 
 async def peek_session_data(request: Request) -> dict | None:

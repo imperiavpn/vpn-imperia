@@ -293,7 +293,7 @@ async def _set_bonus_expiry_reactivate(conn, device_id: str, new_exp) -> tuple[i
     Общий хвост для extend_device_free_days (относит.) и extend_device_to (абсолют.).
     Возврат (user_id, device_short) — для лога действия в истории у вызывающего."""
     row = await conn.fetchrow(
-        "SELECT user_id, device_short, term_blocked, COALESCE(is_paused, FALSE) AS is_paused "
+        "SELECT user_id, device_short, panel_email, term_blocked, COALESCE(is_paused, FALSE) AS is_paused "
         "FROM devices WHERE id = $1", device_id)
     if not row:
         raise DeviceError("Устройство не найдено")
@@ -313,7 +313,7 @@ async def _set_bonus_expiry_reactivate(conn, device_id: str, new_exp) -> tuple[i
             if user_short and dshort:
                 from panel import xray_api, xray_retry
                 from stores import server_store
-                email = users_store.email_for_device(user_short, dshort)
+                email = row.get("panel_email") or users_store.email_for_device(user_short, dshort)
                 if await server_store.get_active_servers():
                     _acc, failed = await xray_api.bulk_toggle_on_all_servers(
                         [email], enable=True)
@@ -1156,7 +1156,7 @@ async def add_debug_device(conn, plan_id: int, name: str = "debug",
 async def delete_device(conn, user_id: int, device_id: str) -> None:
     user_short = await conn.fetchval("SELECT user_short FROM users WHERE user_id = $1", user_id)
     drow = await conn.fetchrow(
-        "SELECT device_short FROM devices WHERE id = $1 AND user_id = $2",
+        "SELECT device_short, panel_email FROM devices WHERE id = $1 AND user_id = $2",
         device_id, user_id,
     )
     if not drow or not drow["device_short"]:
@@ -1167,7 +1167,7 @@ async def delete_device(conn, user_id: int, device_id: str) -> None:
     # юзер мог накатить ещё трафика, а ON DELETE CASCADE сейчас сотрёт
     # snapshots вместе с устройством.
     if user_short:
-        email = users_store.email_for_device(user_short, device_short)
+        email = drow.get("panel_email") or users_store.email_for_device(user_short, device_short)
         await _capture_device_traffic_now(conn, device_id, user_id, email)
 
     async with conn.transaction():
@@ -1192,7 +1192,7 @@ async def delete_device(conn, user_id: int, device_id: str) -> None:
 
     metrics.devices_deleted_total.inc()
     if user_short and device_short:
-        email = users_store.email_for_device(user_short, device_short)
+        email = drow.get("panel_email") or users_store.email_for_device(user_short, device_short)
         try:
             failed_ids = await xray_api.remove_client_by_email(email)
             # Sprint 4.A: упавшие — в retry, чтобы клиент-зомби не остался.
@@ -1253,7 +1253,7 @@ _ROTATE_FK_CLEAR_TABLES = ("device_ip_log", "device_hwids", "device_hwid_blocks"
 async def update_device_key(conn, user_id: int, device_id: str) -> dict:
     """Ротирует UUID устройства. Возвращает {new_device_id, sub_url}."""
     row = await conn.fetchrow(
-        """SELECT d.id, d.device_short, d.short_id, d.plan_id, u.user_short,
+        """SELECT d.id, d.panel_email, d.device_short, d.short_id, d.plan_id, u.user_short,
                   COALESCE(p.is_bypass, FALSE) AS is_bypass,
                   p.data_quota_gb, p.quota_tiers,
                   COALESCE(d.user_count, 1) AS user_count,
@@ -1280,7 +1280,7 @@ async def update_device_key(conn, user_id: int, device_id: str) -> dict:
     )
 
     new_device_id = await _gen_unique_device_id(conn)
-    email = users_store.email_for_device(user_short, device_short)
+    email = row.get("panel_email") or users_store.email_for_device(user_short, device_short)
     # Эффективный ТЕКУЩИЙ vless-id клиента на нодах: у мигрированного устройства
     # (ленивый short_uuid) нода держит client_uuid (HEX12), а device_id/URL ещё длинный.
     # Ротируем именно с него (иначе legacy-путь искал бы клиента по несуществующему id).
@@ -1421,7 +1421,7 @@ async def _resync_device_plan_servers(conn, user_id: int, device_id: str,
     не добавить клиента на сервер, считая его уже там)."""
     from stores import server_store  # локально: избегаем циклов
     row = await conn.fetchrow(
-        """SELECT d.device_short, d.short_id, d.assigned_server_ids,
+        """SELECT d.panel_email, d.device_short, d.short_id, d.assigned_server_ids,
                   d.synced_server_ids, COALESCE(d.user_count, 1) AS user_count,
                   u.user_short
              FROM devices d JOIN users u ON u.user_id = d.user_id
@@ -1434,7 +1434,7 @@ async def _resync_device_plan_servers(conn, user_id: int, device_id: str,
     device_short = row["device_short"] or await users_store.ensure_device_short(
         conn, device_id, user_id,
     )
-    email = users_store.email_for_device(user_short, device_short)
+    email = row.get("panel_email") or users_store.email_for_device(user_short, device_short)
 
     new_ids = await server_store.resolve_servers_for_plan(conn, int(new_plan["id"]))
     if not new_ids:
@@ -1665,7 +1665,7 @@ async def change_user_count(conn, user_id: int, device_id: str,
     вступает сразу. Цена — из сетки тарифа (без хардкода)."""
     new_count = max(1, int(new_count or 1))
     row = await conn.fetchrow(
-        """SELECT d.id, d.user_id, d.device_short, d.short_id,
+        """SELECT d.id, d.user_id, d.panel_email, d.device_short, d.short_id,
                   COALESCE(d.user_count, 1) AS user_count, d.plan_id,
                   COALESCE(d.data_quota_gb_bonus, 0) AS bonus,
                   COALESCE(p.billing_period, 'day') AS billing_period,
@@ -1742,7 +1742,7 @@ async def change_user_count(conn, user_id: int, device_id: str,
         new_gb = bypass.tier_quota_gb(new_count, qtiers, row["data_quota_gb"])
         if new_gb != old_gb:
             from stores import server_store
-            email = users_store.email_for_device(
+            email = row.get("panel_email") or users_store.email_for_device(
                 row["user_short"], row["device_short"] or row["short_id"])
             try:
                 origin_ids = await server_store.origin_server_ids(conn)
@@ -2454,7 +2454,7 @@ async def rebalance_device(conn, device_id: str, *,
     (add_client_to_all_servers сам отфильтрует несуществующие через
     get_active_servers)."""
     row = await conn.fetchrow(
-        """SELECT d.id, d.plan_id, d.device_short,
+        """SELECT d.id, d.plan_id, d.panel_email, d.device_short,
                   d.assigned_server_ids, d.synced_server_ids,
                   d.user_id, d.client_uuid, COALESCE(d.user_count, 1) AS user_count,
                   (SELECT p.terms->'pools' FROM subscriptions s JOIN subscription_periods p
@@ -2498,7 +2498,7 @@ async def rebalance_device(conn, device_id: str, *,
     device_short = row["device_short"] or await users_store.ensure_device_short(
         conn, device_id, user_id,
     )
-    email = users_store.email_for_device(user_short, device_short)
+    email = row.get("panel_email") or users_store.email_for_device(user_short, device_short)
 
     plan = await users_store.get_plan(conn, int(plan_id)) if plan_id else None
     period_pools = row.get("period_pools")
@@ -2875,7 +2875,7 @@ async def add_gb(conn, user_id: int, device_id: str, gb) -> float:
               AND COALESCE(p.is_bypass, FALSE) = TRUE
         RETURNING d.data_quota_gb_bonus AS bonus, p.data_quota_gb AS base,
                   p.quota_tiers, COALESCE(d.user_count, 1) AS user_count,
-                  u.user_short, d.device_short""",
+                  u.user_short, d.panel_email, d.device_short""",
         gb, device_id, user_id,
     )
     if not row:
@@ -2892,7 +2892,7 @@ async def add_gb(conn, user_id: int, device_id: str, gb) -> float:
     # откатывает уже начисленную квоту (досинкается reconcile'ом/следующим /sub).
     if config.SUB_CDN_ENABLED and row["user_short"] and row["device_short"]:
         from stores import server_store
-        email = users_store.email_for_device(row["user_short"], row["device_short"])
+        email = row.get("panel_email") or users_store.email_for_device(row["user_short"], row["device_short"])
         origin_ids = await server_store.origin_server_ids(conn)
         if origin_ids:
             try:
@@ -2918,7 +2918,7 @@ async def reprovision_origin_quota(conn, user_id: int, device_id: str) -> None:
         """SELECT COALESCE(p.is_bypass, FALSE) AS is_bypass,
                   COALESCE(d.data_quota_gb_bonus, 0) AS bonus, p.data_quota_gb AS base,
                   p.quota_tiers, COALESCE(d.user_count, 1) AS user_count,
-                  u.user_short, d.device_short
+                  u.user_short, d.panel_email, d.device_short
              FROM devices d JOIN plans p ON p.id = d.plan_id
              JOIN users u ON u.user_id = d.user_id
             WHERE d.id = $1 AND d.user_id = $2""",
@@ -2929,7 +2929,7 @@ async def reprovision_origin_quota(conn, user_id: int, device_id: str) -> None:
     base_gb = bypass.tier_quota_gb(
         row["user_count"], users_store._parse_price_tiers(row["quota_tiers"]), row["base"])
     from stores import server_store
-    email = users_store.email_for_device(row["user_short"], row["device_short"])
+    email = row.get("panel_email") or users_store.email_for_device(row["user_short"], row["device_short"])
     origin_ids = await server_store.origin_server_ids(conn)
     if origin_ids:
         try:
@@ -2963,7 +2963,7 @@ async def reset_and_carry_origin_quota(conn, user_id: int, device_id: str) -> No
         """SELECT COALESCE(p.is_bypass, FALSE) AS is_bypass,
                   COALESCE(d.data_quota_gb_bonus, 0) AS bonus, p.data_quota_gb AS base,
                   p.quota_tiers, COALESCE(d.user_count, 1) AS user_count,
-                  u.user_short, d.device_short
+                  u.user_short, d.panel_email, d.device_short
              FROM devices d JOIN plans p ON p.id = d.plan_id
              JOIN users u ON u.user_id = d.user_id
             WHERE d.id = $1 AND d.user_id = $2""",
@@ -2974,7 +2974,7 @@ async def reset_and_carry_origin_quota(conn, user_id: int, device_id: str) -> No
     base_gb = bypass.tier_quota_gb(
         row["user_count"], users_store._parse_price_tiers(row["quota_tiers"]), row["base"])
     from stores import server_store
-    email = users_store.email_for_device(row["user_short"], row["device_short"])
+    email = row.get("panel_email") or users_store.email_for_device(row["user_short"], row["device_short"])
     origin_ids = await server_store.origin_server_ids(conn)
     if int(base_gb or 0) <= 0 or not origin_ids:
         # Безлимитный тариф (нет квоты) или нет origin — переносить нечего.
@@ -3060,7 +3060,7 @@ async def apply_resume_xray(conn, user_id: int, enable_device_ids=None,
     rows = await conn.fetch(
         """SELECT d.id, COALESCE(d.is_paused, FALSE) AS is_paused,
                   COALESCE(p.billing_period, 'day') AS billing_period,
-                  u.user_short, d.device_short
+                  u.user_short, d.panel_email, d.device_short
              FROM devices d JOIN users u ON u.user_id = d.user_id
              LEFT JOIN plans p ON p.id = d.plan_id
             WHERE d.id = ANY($1::text[])""", all_ids)
@@ -3072,7 +3072,7 @@ async def apply_resume_xray(conn, user_id: int, enable_device_ids=None,
         r = state.get(str(did))
         if not r or not r["user_short"] or not r["device_short"]:
             return None
-        return users_store.email_for_device(r["user_short"], r["device_short"])
+        return r.get("panel_email") or users_store.email_for_device(r["user_short"], r["device_short"])
 
     enable_emails = [e for e in (_email(d) for d in enable_ids) if e]
     if enable_emails:
@@ -3251,7 +3251,7 @@ def _quota_from_row(row, used_map: dict[str, int]) -> dict:
     total = bypass.effective_quota_gb(base, row["bonus"])
     used_bytes = 0
     if row["user_short"] and row["device_short"]:
-        email = users_store.email_for_device(row["user_short"], row["device_short"])
+        email = row.get("panel_email") or users_store.email_for_device(row["user_short"], row["device_short"])
         used_bytes = used_map.get(email, 0)
     return bypass.quota_progress(used_bytes, total)
 
@@ -3266,7 +3266,7 @@ async def bypass_quota_usage(conn, user_id: int, device_id: str) -> dict | None:
                   COALESCE(d.user_count, 1) AS user_count,
                   COALESCE(d.data_quota_gb_bonus, 0) AS bonus,
                   CASE WHEN ap.id IS NULL THEN p.data_quota_gb ELSE ap.quota_gb END data_quota_gb,
-                  CASE WHEN ap.id IS NULL THEN p.quota_tiers END quota_tiers, u.user_short, d.device_short,
+                  CASE WHEN ap.id IS NULL THEN p.quota_tiers END quota_tiers, u.user_short, d.panel_email, d.device_short,
                   p.billing_period, d.term_used_bytes
              FROM devices d JOIN plans p ON p.id = d.plan_id
              LEFT JOIN subscriptions sub ON sub.device_id=d.id
@@ -3306,7 +3306,7 @@ async def bypass_quota_usage_map(conn, user_id: int) -> dict[str, dict]:
         """SELECT d.id AS device_id, COALESCE(d.user_count, 1) AS user_count,
                   COALESCE(d.data_quota_gb_bonus, 0) AS bonus,
                   CASE WHEN ap.id IS NULL THEN p.data_quota_gb ELSE ap.quota_gb END data_quota_gb,
-                  CASE WHEN ap.id IS NULL THEN p.quota_tiers END quota_tiers, u.user_short, d.device_short,
+                  CASE WHEN ap.id IS NULL THEN p.quota_tiers END quota_tiers, u.user_short, d.panel_email, d.device_short,
                   p.billing_period, d.term_used_bytes
              FROM devices d JOIN plans p ON p.id = d.plan_id
              LEFT JOIN subscriptions sub ON sub.device_id=d.id

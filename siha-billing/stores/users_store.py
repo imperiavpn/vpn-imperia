@@ -24,6 +24,15 @@ from decimal import Decimal
 from core import config
 
 
+def term_price_label(plan):
+    prices = _parse_price_tiers(plan.get("price_tiers"))
+    if not prices:
+        return "Цена недоступна"
+    price = min(Decimal(str(v)) for v in prices.values())
+    prefix = "от " if len(prices)>1 else ""
+    return f"{prefix}{price:.2f} ₽ за {int(plan['duration_days'])} дн."
+
+
 def _parse_price_tiers(raw):
     """plans.price_tiers (JSONB) → dict {N: цена}. asyncpg отдаёт JSONB строкой —
     парсим; пусто/битый → {} (fallback на business_settings в вызывающем)."""
@@ -1911,330 +1920,10 @@ async def attach_tg_via_token(
     sender_username: str | None,
     token: str,
 ) -> dict:
-    """Привязка TG к email-аккаунту по one-time token (+ merge при конфликте).
-
-    Возможные status:
-      expired       — токен не найден или просрочен
-      already_used  — к email-аккаунту уже привязан TG (не этот sender)
-      self          — sender уже == email-юзер (та же запись)
-      support_needed — оба аккаунта имеют баланс, merge запрещён
-      ok            — привязка/merge прошёл успешно
-
-    При ok также возвращает:
-      user_id      — итоговый ЛК
-      email        — email юзера (для приветствия)
-      merged       — True если был merge (один из двух удалён)
-      drop_user_id — user_id удалённого аккаунта или None
-    """
-    from core import audit_log
-
-
-    async with conn.transaction():
-        email_user = await conn.fetchrow(
-            """SELECT user_id, email, tg_id,
-                      balance_main, balance_bonus,
-                      bonus_given, email_bonus_given, phone_bonus_given,
-                      password_hash, email_verified_at,
-                      tg_link_token_expires_at
-               FROM users
-               WHERE tg_link_token = $1
-               FOR UPDATE""",
-            token,
-        )
-        if not email_user:
-            return {"status": "expired"}
-        from datetime import datetime as _dt
-        if email_user["tg_link_token_expires_at"] \
-                and utc_now() > email_user["tg_link_token_expires_at"]:
-            await conn.execute(
-                "UPDATE users SET tg_link_token = NULL, "
-                "tg_link_token_expires_at = NULL WHERE user_id = $1",
-                email_user["user_id"],
-            )
-            return {"status": "expired"}
-        if email_user["tg_id"] and email_user["tg_id"] != sender_tg_id:
-            return {"status": "already_used"}
-        if email_user["tg_id"] == sender_tg_id:
-            await conn.execute(
-                "UPDATE users SET tg_link_token = NULL, "
-                "tg_link_token_expires_at = NULL WHERE user_id = $1",
-                email_user["user_id"],
-            )
-            return {"status": "self",
-                    "user_id": email_user["user_id"],
-                    "email": email_user["email"]}
-
-        sender = await conn.fetchrow(
-            """SELECT user_id, balance_main, balance_bonus, email,
-                      bonus_given, email_bonus_given, phone_bonus_given,
-                      password_hash, email_verified_at
-               FROM users WHERE tg_id = $1 FOR UPDATE""",
-            sender_tg_id,
-        )
-
-        # REG-035: если у sender (TG-юзер) уже есть свой email, и token
-        # ведёт к ДРУГОМУ email-аккаунту — отказ. Иначе merge перетёр бы
-        # email_A на email_B, потерял password_hash / email_verified_at
-        # этого аккаунта или конфликтнулся с merge-логикой.
-        if (sender is not None and sender["email"]
-                and email_user["email"]
-                and sender["email"].lower() != email_user["email"].lower()):
-            return {"status": "tg_has_other_email",
-                    "sender_email": sender["email"],
-                    "email": email_user["email"]}
-
-        if sender is None:
-            await conn.execute(
-                """UPDATE users SET tg_id = $1,
-                                    username = COALESCE(username, $2),
-                                    tg_link_token = NULL,
-                                    tg_link_token_expires_at = NULL,
-                                    is_deleted = FALSE,
-                                    is_inactive = FALSE,
-                                    broadcast_failures = 0,
-                                    inactive_since = NULL
-                   WHERE user_id = $3""",
-                sender_tg_id, sender_username, email_user["user_id"],
-            )
-            # REG-027: новый tg_id попадает в identity_history.
-            # REG-042: НЕ наследуем received_bonus от email_user.bonus_given
-            # — иначе чистый TG не сможет получить свой welcome-бонус при
-            # «апгрейде» email-only до email+TG. Inheritance в remember_identity
-            # сработает только если в history был TRUE именно по этому tg_id.
-            await remember_identity(
-                conn, int(email_user["user_id"]), "tg", int(sender_tg_id),
-            )
-            # REG-041: log в transactions для ЛК.
-            await conn.execute(
-                """INSERT INTO transactions (user_id, type, title, description)
-                   VALUES ($1, 'action', $2, $3)""",
-                int(email_user["user_id"]),
-                "Telegram привязан",
-                f"К аккаунту привязан Telegram tg_id={sender_tg_id}.",
-            )
-            return {"status": "ok",
-                    "user_id": email_user["user_id"],
-                    "email": email_user["email"],
-                    "merged": False,
-                    "drop_user_id": None}
-
-        if sender["user_id"] == email_user["user_id"]:
-            await conn.execute(
-                "UPDATE users SET tg_link_token = NULL, "
-                "tg_link_token_expires_at = NULL WHERE user_id = $1",
-                email_user["user_id"],
-            )
-            return {"status": "self",
-                    "user_id": email_user["user_id"],
-                    "email": email_user["email"]}
-
-        from decimal import Decimal as _D
-        zero = _D("0")
-        email_bal = (email_user["balance_main"] or zero) \
-                  + (email_user["balance_bonus"] or zero)
-        bot_bal = (sender["balance_main"] or zero) \
-                + (sender["balance_bonus"] or zero)
-
-        if email_bal > 0 and bot_bal > 0:
-            return {"status": "support_needed"}
-
-        # REG-015 antifraud: bonus flags переносятся на keep по OR-логике.
-        # Сценарий А (юзер привязывает email с историей бонусов к новому TG):
-        #   email.bonus_given=TRUE, sender.bonus_given=FALSE → keep.bonus_given=TRUE
-        #   (повторный subscribe-бонус не выдастся через TG).
-        # Сценарий Б (бонус уже получен на новом TG, потом привязка email):
-        #   email.bonus_given=FALSE, sender.bonus_given=TRUE → keep.bonus_given=TRUE
-        #   (бонус не отбираем — OR сохраняет любой TRUE).
-        # email_bonus_given / phone_bonus_given — аналогично, защита от
-        # повторного 5₽ email-бонуса и phone-бонуса.
-        merged_bonus = bool(email_user["bonus_given"]) or bool(sender["bonus_given"])
-        merged_email_bonus = (bool(email_user["email_bonus_given"])
-                              or bool(sender["email_bonus_given"]))
-        merged_phone_bonus = (bool(email_user["phone_bonus_given"])
-                              or bool(sender["phone_bonus_given"]))
-
-        # BUG-9 (REG-017): UNIQUE constraints на email и tg_id срабатывают
-        # немедленно (Postgres не deferred). UPDATE keep SET email=drop.email
-        # пока drop ещё в БД с тем же email → ошибка. Решение — сначала
-        # NULL'им конфликтующее поле у drop, затем UPDATE keep, затем чистим
-        # связанные таблицы и DELETE drop. Всё в той же transaction()
-        # — атомарно, если упадёт на любом шаге, состояние откатится.
-        # REG-022: password_hash тоже переносится drop → keep (если у keep
-        # пустой). Иначе при merge bot_bal>0 keep=TG-юзер без пароля,
-        # а email-юзер (drop) теряет свой password_hash → невозможно
-        # войти через сайт. COALESCE — keep'овский имеет приоритет
-        # если оба заданы.
-        merged_password = sender["password_hash"] or email_user["password_hash"]
-        # REG-024 email_verified_at: при merge keep=TG юзер получает email
-        # без подтверждения — на сайте login падает с «Email не подтверждён».
-        # Переносим email_verified_at вместе с email (COALESCE если keep уже
-        # подтверждал свой email раньше).
-        merged_email_verified_at = (
-            sender["email_verified_at"] or email_user["email_verified_at"]
-        )
-        if bot_bal > 0:
-            keep_id = sender["user_id"]
-            drop_id = email_user["user_id"]
-            kept_email = email_user["email"]
-            merged_password = sender["password_hash"] or email_user["password_hash"]
-            # Освобождаем UNIQUE(email) у drop, иначе UPDATE keep упадёт.
-            await conn.execute(
-                "UPDATE users SET email = NULL WHERE user_id = $1",
-                drop_id,
-            )
-            await conn.execute(
-                """UPDATE users SET email = $1,
-                                    bonus_given = $3,
-                                    email_bonus_given = $4,
-                                    phone_bonus_given = $5,
-                                    password_hash = COALESCE(password_hash, $6),
-                                    email_verified_at = COALESCE(email_verified_at, $7),
-                                    tg_link_token = NULL,
-                                    tg_link_token_expires_at = NULL
-                   WHERE user_id = $2""",
-                kept_email, keep_id,
-                merged_bonus, merged_email_bonus, merged_phone_bonus,
-                merged_password, merged_email_verified_at,
-            )
-        else:
-            keep_id = email_user["user_id"]
-            drop_id = sender["user_id"]
-            merged_password = email_user["password_hash"] or sender["password_hash"]
-            # Освобождаем UNIQUE(tg_id) у drop, иначе UPDATE keep упадёт.
-            await conn.execute(
-                "UPDATE users SET tg_id = NULL WHERE user_id = $1",
-                drop_id,
-            )
-            await conn.execute(
-                """UPDATE users SET tg_id = $1,
-                                    username = COALESCE(username, $2),
-                                    bonus_given = $4,
-                                    email_bonus_given = $5,
-                                    phone_bonus_given = $6,
-                                    password_hash = COALESCE(password_hash, $7),
-                                    email_verified_at = COALESCE(email_verified_at, $8),
-                                    tg_link_token = NULL,
-                                    tg_link_token_expires_at = NULL,
-                                    is_deleted = FALSE,
-                                    is_inactive = FALSE,
-                                    broadcast_failures = 0,
-                                    inactive_since = NULL
-                   WHERE user_id = $3""",
-                sender_tg_id, sender_username, keep_id,
-                merged_bonus, merged_email_bonus, merged_phone_bonus,
-                merged_password, merged_email_verified_at,
-            )
-        # REG-024 identity_history: переносим записи drop→keep + добавляем
-        # текущие связки (email/tg) если ещё не были записаны.
-        await conn.execute(
-            "UPDATE identity_history SET user_id = $1 WHERE user_id = $2",
-            keep_id, drop_id,
-        )
-        await remember_identity(conn, keep_id, "tg", sender_tg_id)
-        if email_user["email"]:
-            await remember_identity(conn, keep_id, "email", email_user["email"])
-
-        # REG-039: фиксируем флаг «у drop были ресурсы» ДО удаления/переноса.
-        # Если есть хоть одно устройство/транзакция/платёж — реально было что
-        # «объединять», и в UX покажем «Аккаунты объединены». Иначе drop был
-        # пустой /start-болванкой → простое «привязан» без лишнего текста.
-        _drop_had_resources = bool(await conn.fetchval(
-            """SELECT 1 WHERE EXISTS (SELECT 1 FROM devices WHERE user_id = $1)
-                          OR EXISTS (SELECT 1 FROM transactions WHERE user_id = $1)
-                          OR EXISTS (SELECT 1 FROM payments WHERE user_id = $1)""",
-            drop_id,
-        ))
-
-        try:
-            await stop_subscription_xray_remove(conn, [drop_id])
-        except Exception as e:
-            import logging
-            logging.getLogger("users_store").warning(
-                "xray-remove on merge failed (drop=%s): %s", drop_id, e,
-            )
-
-        # REG-017 ACID merge — переносим историю drop → keep, удаляем drop'овские
-        # ресурсы. Всё внутри уже-открытой conn.transaction() (выше). Порядок:
-        #   1. UPDATE transactions / payments → keep  (история переезжает к
-        #      основному аккаунту, чтобы юзер видел весь свой past).
-        #   2. DELETE devices, device_traffic_snapshots, device_ip_log, notification_log
-        #      от drop (эти данные привязаны к старому VPN-аккаунту, не нужны).
-        #   3. INSERT tariff_access drop → keep ON CONFLICT DO NOTHING
-        #      (если у keep уже есть доступ к плану — не дублируем).
-        #   4. DELETE FROM users WHERE user_id = drop — CASCADE подчистит остальное.
-        # Если любой шаг упадёт, transaction откатится — атомарность гарантирована.
-        await conn.execute(
-            "UPDATE transactions SET user_id = $1 WHERE user_id = $2",
-            keep_id, drop_id,
-        )
-        await conn.execute(
-            "UPDATE payments SET user_id = $1 WHERE user_id = $2",
-            keep_id, drop_id,
-        )
-        await conn.execute("DELETE FROM devices WHERE user_id = $1", drop_id)
-        # notification_log имеет UNIQUE(user_id, kind, ref_key) — UPDATE мог бы
-        # упасть на конфликте с keep'овскими записями; история уведомлений
-        # drop'а не критична → DELETE.
-        await conn.execute(
-            "DELETE FROM notification_log WHERE user_id = $1", drop_id,
-        )
-        # tariff_access: переносим уникальные (план, юзер); если уже есть у keep — пропуск.
-        try:
-            await conn.execute(
-                """INSERT INTO tariff_access (user_id, plan_id)
-                   SELECT $1, plan_id FROM tariff_access WHERE user_id = $2
-                   ON CONFLICT DO NOTHING""",
-                keep_id, drop_id,
-            )
-            await conn.execute(
-                "DELETE FROM tariff_access WHERE user_id = $1", drop_id,
-            )
-        except Exception as e:
-            import logging
-            logging.getLogger("users_store").warning(
-                "tariff_access merge failed (drop=%s → keep=%s): %s",
-                drop_id, keep_id, e,
-            )
-        await conn.execute("DELETE FROM users WHERE user_id = $1", drop_id)
-
-        await audit_log.log_action(
-            conn, f"user:{sender_tg_id}", "user.merge.attach",
-            target=f"user_id={keep_id}",
-            details={"keep": keep_id, "drop": drop_id,
-                     "email_bal": float(email_bal), "bot_bal": float(bot_bal)},
-        )
-
-        # REG-041: log в transactions для ЛК.
-        await conn.execute(
-            """INSERT INTO transactions (user_id, type, title, description)
-               VALUES ($1, 'action', $2, $3)""",
-            int(keep_id),
-            "Telegram привязан" + (" + объединение" if _drop_had_resources else ""),
-            f"К аккаунту привязан Telegram tg_id={sender_tg_id}."
-            + (f" Объединён с аккаунтом #{drop_id} (баланс/подписки перенесены)."
-               if _drop_had_resources else ""),
-        )
-
-        keep_email = await conn.fetchval(
-            "SELECT email FROM users WHERE user_id = $1", keep_id,
-        )
-        # REG-039: «Аккаунты объединены» в UX означает что у drop'а было что
-        # перенести (баланс/устройства/история). Если drop был полностью
-        # пустой (типичный сценарий: /start создал пустую users-запись, юзер
-        # сразу делает /attach — drop = sender пустой) — это просто привязка,
-        # а не объединение. Возвращаем merged=False для корректного текста
-        # в _send_attach_result. Балансы проверены выше; здесь — devices/
-        # transactions/payments через EXISTS (короткий запрос).
-        # ВАЖНО: запрос ПОСЛЕ переноса transactions/payments → keep, поэтому
-        # делаем по статусу drop_had_balance + devices (devices мы DELETE'нули,
-        # но запрос идёт ПОСЛЕ delete — поэтому используем фактический флаг).
-        # В чистом виде используем заранее посчитанные балансы.
-        drop_had_balance = (bot_bal > 0) if drop_id == sender["user_id"] else (email_bal > 0)
-        return {"status": "ok",
-                "user_id": keep_id,
-                "email": keep_email,
-                "merged": bool(drop_had_balance or _drop_had_resources),
-                "drop_user_id": drop_id}
+    """Only prove control of a private chat. A browser preview and confirmation are mandatory."""
+    from stores.account_merge import bot_challenge
+    otp = await bot_challenge(conn, token, sender_tg_id)
+    return {"status": "proof", "code": otp} if otp else {"status": "expired"}
 
 
 async def stop_subscription_xray_disable(conn, user_ids: list[int]) -> int:
@@ -2257,7 +1946,7 @@ async def stop_subscription_xray_disable(conn, user_ids: list[int]) -> int:
     # в audit — иначе rollback полного стопа ошибочно «воскресил» бы
     # устройство, которое было легитимно приостановлено ещё раньше.
     rows = await conn.fetch(
-        """SELECT u.user_short, d.device_short, d.id AS device_id
+        """SELECT d.panel_email, u.user_short, d.device_short, d.id AS device_id
            FROM devices d
            JOIN users u ON u.user_id = d.user_id
            WHERE d.user_id = ANY($1::bigint[])
@@ -2279,7 +1968,7 @@ async def stop_subscription_xray_disable(conn, user_ids: list[int]) -> int:
     servers = await server_store.get_active_servers()
     if not servers:
         return 0
-    emails = [email_for_device(r["user_short"], r["device_short"]) for r in rows]
+    emails = [r.get("panel_email") or email_for_device(r["user_short"], r["device_short"]) for r in rows]
     # Audit-запись ДО bulk_toggle — единственный источник правды для
     # rollback_billing.py. Формат: одна строка на юзера,
     # details.emails = массив отключаемых email, details.servers = список
@@ -2296,7 +1985,7 @@ async def stop_subscription_xray_disable(conn, user_ids: list[int]) -> int:
         """INSERT INTO audit_log (who, action, target, details)
            SELECT 'billing', 'billing_xray_disable', d.user_id::text,
                   jsonb_build_object(
-                    'emails',  array_agg(u.user_short || '_' || d.device_short ORDER BY d.id),
+                    'emails',  array_agg(d.panel_email ORDER BY d.id),
                     'servers', $2::int[]
                   )
              FROM devices d
@@ -2350,7 +2039,7 @@ async def pause_devices_xray_disable(conn, device_ids: list[str]) -> int:
     if not device_ids:
         return 0
     rows = await conn.fetch(
-        """SELECT u.user_short, d.device_short, d.id AS device_id, d.user_id
+        """SELECT d.panel_email, u.user_short, d.device_short, d.id AS device_id, d.user_id
            FROM devices d
            JOIN users u ON u.user_id = d.user_id
            WHERE d.id = ANY($1::text[])
@@ -2372,7 +2061,7 @@ async def pause_devices_xray_disable(conn, device_ids: list[str]) -> int:
     if not servers:
         return 0
     server_ids = [int(s["id"]) for s in servers]
-    emails = [email_for_device(r["user_short"], r["device_short"]) for r in rows]
+    emails = [r.get("panel_email") or email_for_device(r["user_short"], r["device_short"]) for r in rows]
     # Audit ДО HTTP — как в stop_...: одна запись на юзера, INSERT ... SELECT
     # на стороне БД (без Python-JSONB-codec). Дополнительно device_ids —
     # чтобы при разборе было видно какие именно устройства приостановлены.
@@ -2380,7 +2069,7 @@ async def pause_devices_xray_disable(conn, device_ids: list[str]) -> int:
         """INSERT INTO audit_log (who, action, target, details)
            SELECT 'billing', 'billing_xray_pause', d.user_id::text,
                   jsonb_build_object(
-                    'emails',     array_agg(u.user_short || '_' || d.device_short ORDER BY d.id),
+                    'emails',     array_agg(d.panel_email ORDER BY d.id),
                     'servers',    $2::int[],
                     'device_ids', array_agg(d.id ORDER BY d.id)
                   )
@@ -2422,27 +2111,8 @@ def split_charge(to_charge: float, main: float, bonus: float) -> tuple[float, fl
 
 
 async def charge_balance(conn, user_id: int, amount: float) -> tuple[float, float]:
-    """Списать `amount` рублей, расходуя сначала основной баланс, потом бонусный.
-    Возвращает (списано_с_main, списано_с_bonus). Если средств не хватает —
-    обнуляет оба и возвращает фактически списанные суммы (без записи в transactions —
-    это делает вызывающий код, чтобы корректно записать причину)."""
-    async with conn.transaction():
-        row = await conn.fetchrow(
-            "SELECT balance_main::float8 AS m, balance_bonus::float8 AS b "
-            "FROM users WHERE user_id = $1 FOR UPDATE",
-            int(user_id),
-        )
-        if not row:
-            return 0.0, 0.0
-        main, bonus = float(row["m"]), float(row["b"])
-        from_main, from_bonus = split_charge(amount, main, bonus)
-        new_main = round(main - from_main, 2)
-        new_bonus = round(bonus - from_bonus, 2)
-        await conn.execute(
-            "UPDATE users SET balance_main = $1, balance_bonus = $2 WHERE user_id = $3",
-            Decimal(str(new_main)), Decimal(str(new_bonus)), int(user_id),
-        )
-    return from_main, from_bonus
+    """Legacy wallet mutations are retired. Use the fixed-term order flow."""
+    raise ValueError("Списания со старого кошелька отключены. Используйте заказ на тариф.")
 
 
 async def get_user_card(conn, user_id) -> dict | None:

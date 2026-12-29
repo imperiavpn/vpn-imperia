@@ -163,7 +163,7 @@ async def _delete_user_devices(sem, uid: int, n_devices: int) -> dict:
                     "SELECT user_short FROM users WHERE user_id = $1", uid,
                 )
                 device_rows = await conn.fetch(
-                    "SELECT id, device_short FROM devices "
+                    "SELECT id, panel_email, device_short FROM devices "
                     "WHERE user_id = $1 AND device_short IS NOT NULL",
                     uid,
                 )
@@ -173,7 +173,7 @@ async def _delete_user_devices(sem, uid: int, n_devices: int) -> dict:
             for drow in device_rows:
                 did = drow["id"]
                 dshort = drow["device_short"]
-                email = users_store.email_for_device(user_short, dshort) \
+                email = drow.get("panel_email") or users_store.email_for_device(user_short, dshort) \
                     if user_short else None
                 try:
                     async with pool.acquire() as conn:
@@ -324,12 +324,12 @@ async def _soft_delete_user(sem, uid: int) -> dict:
                     "SELECT user_short FROM users WHERE user_id = $1", uid,
                 )
                 device_rows = await conn.fetch(
-                    "SELECT device_short FROM devices "
+                    "SELECT panel_email, device_short FROM devices "
                     "WHERE user_id = $1 AND device_short IS NOT NULL",
                     uid,
                 )
                 xray_emails = [
-                    users_store.email_for_device(user_short, r["device_short"])
+                    r.get("panel_email") or users_store.email_for_device(user_short, r["device_short"])
                     for r in device_rows if user_short
                 ]
                 device_ids = await users_store.soft_delete_user(conn, uid)

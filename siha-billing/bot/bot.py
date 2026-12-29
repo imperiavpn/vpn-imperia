@@ -88,22 +88,8 @@ def _start_metrics_server() -> None:
 
 # ──────────── Контент ────────────
 def welcome_bonus_amount() -> float:
-    """REG-043: PROMO_MODE=True повышает welcome TG-бонус.
-    В режиме sub_trial (3-й бонус) баланс-бонусы заменены пробной подпиской → 0
-    (кнопка «🎁 Бонус» / оффер «подписка на канал» скрывается: она рисуется только
-    при amount>0)."""
-    if not config.balance_bonus_enabled():
-        return 0.0
-    return float(config.BONUS_SUBSCRIBE_PROMO if config.PROMO_MODE
-                 else config.BONUS_SUBSCRIBE)
-
-
-def legacy_channel_bonus_amount() -> float:
-    """Сумма бонуса за подписку на канал для СТАРЫХ юзеров (до go-live) — выдаётся даже в
-    режиме sub_trial (переходный период). В отличие от welcome_bonus_amount НЕ гейтится
-    balance_bonus_enabled (в sub_trial он False). Правится в business_settings (BONUS_SUBSCRIBE)."""
-    return float(config.BONUS_SUBSCRIBE_PROMO if config.PROMO_MODE
-                 else config.BONUS_SUBSCRIBE)
+    """Compatibility placeholder for retired welcome wallet templates."""
+    return 0.0
 
 
 def render(text: str, **ctx) -> str:
@@ -312,7 +298,7 @@ async def _get_menu_state(tg_id: int | None) -> dict:
     # sub_trial: баланс-бонусы off → прячем кнопку/команду «🎁 Бонус» у всех
     # (единый чок-пойнт: menu_kb, inline_menu_kb, update_user_commands читают
     # bonus_given отсюда). Пробную кнопку добавляем отдельно (см. trial_store).
-    if not config.balance_bonus_enabled():
+    if not welcome_bonus_amount():
         state["bonus_given"] = True
     return state
 
@@ -920,74 +906,6 @@ def _welcome_bonus_offer_text() -> str:
 # (cmd:promo → cb_inline_cmd → _open_promo_fsm, тот же flow, что /promo).
 
 
-async def _maybe_grant_legacy_channel_bonus(bot: Bot, tg_id: int) -> None:
-    """Переходный период sub_trial: СТАРЫЙ юзер (рег. до MODE3_TRIAL_SINCE), ещё не получивший
-    денежный бонус за подписку на канал, получает его АВТОМАТИЧЕСКИ при заходе в бота, если
-    подписан. Новые (после go-live) — только 1-дневный триал. Событийно (не скан); throttle
-    раз/сутки + eligibility атомарным SQL-claim'ом (race-safe); getChatMember вне транзакции;
-    fail-soft. Вызывается fire-and-forget из act_main_menu."""
-    try:
-        if config.bonus_mode() != "sub_trial":
-            return  # обычный режим — работает штатная кнопка «проверить подписку»
-        amount = legacy_channel_bonus_amount()
-        if amount <= 0:
-            return
-        since = trial_store.parse_since(config.MODE3_TRIAL_SINCE)
-        if since is None:
-            return
-        user_id = await _resolve_user_id(tg_id)
-        if not user_id:
-            return
-        pool = await db.get_pool()
-        async with pool.acquire() as conn:
-            # Атомарный claim: только СТАРЫЙ (created_at<since), не получавший бонус, и не
-            # проверявшийся сутки. RETURNING → выиграл ровно один (защита от гонки кликов).
-            claimed = await conn.fetchval(
-                "UPDATE users SET channel_bonus_checked_at = NOW() "
-                "WHERE user_id = $1 AND COALESCE(bonus_given, FALSE) = FALSE "
-                "  AND created_at IS NOT NULL AND created_at < $2 "
-                "  AND (channel_bonus_checked_at IS NULL "
-                "       OR channel_bonus_checked_at < NOW() - INTERVAL '1 day') "
-                "RETURNING user_id", user_id, since)
-            if not claimed:
-                return
-        # getChatMember — сеть, вне транзакции. Не подписан → выходим (перепроверим завтра).
-        if not await check_channel_subscription(bot, tg_id):
-            return
-        granted = False
-        async with pool.acquire() as conn:
-            async with conn.transaction():
-                await db.lock_user(conn, user_id)
-                already = await conn.fetchval(
-                    "SELECT bonus_given FROM users WHERE user_id = $1", user_id)
-                if not already:
-                    already = await users_store.identity_received_bonus(conn, "tg", int(tg_id))
-                if not already:
-                    await users_store.add_balance(
-                        conn, user_id, amount, "Бонус за подписку", "Подписка на канал",
-                        is_bonus=True)
-                    await conn.execute(
-                        "UPDATE users SET bonus_given = TRUE WHERE user_id = $1", user_id)
-                    await users_store.mark_identity_bonused(conn, user_id, "tg", int(tg_id))
-                    granted = True
-        if not granted:
-            return
-        try:
-            metrics.bonuses_granted_total.labels(type="subscribe").inc()
-        except Exception:
-            pass
-        try:
-            await update_user_commands(bot, tg_id, tg_id)  # убрать /bonus из меню
-        except Exception:
-            pass
-        await bot.send_message(
-            tg_id,
-            f"🎁 Бонус за подписку на канал начислен: <b>+{amount:.0f}₽</b> на баланс.",
-            parse_mode="HTML")
-    except Exception as e:
-        log.warning("legacy channel bonus check failed tg=%s: %s", tg_id, e)
-
-
 def _trial_os_kb() -> InlineKeyboardMarkup:
     """Выбор ОС для пробного доступа (минуем имя/тариф → сразу ОС → выдача)."""
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -1170,6 +1088,8 @@ def _tier_button_label(plan, n: int, price: float, *, mark: bool = False) -> str
 
 
 def _plan_price_str(p) -> str:
+    if p.get("billing_period") == "term":
+        return users_store.term_price_label(p)
     """Подпись цены тарифа: подневный → «X.XX ₽/день», месячный → «от N ₽/мес».
     Единый источник — bypass.plan_price_label (тест test_plan_price_label)."""
     grid = bypass.effective_tier_prices(
@@ -1300,85 +1220,28 @@ async def _drop_bot_updates(handler, event, data):
 
 
 async def _try_link_email_account(message: types.Message, link_token: str) -> bool:
-    """Привязка TG к email-аккаунту по one-time токену из ЛК.
-    Тонкая обёртка над users_store.attach_tg_via_token — единая точка merge-
-    логики (используется и /start link_*, и /attach <TOKEN>).
-    Возвращает True если cmd_start больше ничего делать не должен."""
-    pool = await db.get_pool()
-    async with pool.acquire() as conn:
-        result = await users_store.attach_tg_via_token(
-            conn,
-            sender_tg_id=message.from_user.id,
-            sender_username=message.from_user.username or message.from_user.first_name,
-            token=link_token,
-        )
-    await _send_attach_result(message, result)
-    # REG-016: после успешного attach/merge bonus_given может поменяться
-    # (antifraud OR-merge в attach_tg_via_token). Переустанавливаем per-chat
-    # команды чтобы /bonus актуально скрылся / показался.
-    if result.get("status") in ("ok", "self"):
-        await update_user_commands(message.bot, message.chat.id, message.from_user.id)
-    # При expired продолжаем регистрацию TG как обычно (старая совместимость
-    # /start link_OLD-TOKEN). При остальных статусах cmd_start завершается.
-    return result["status"] != "expired"
-
-
-async def _send_attach_result(message: types.Message, result: dict) -> None:
-    """Форматирует ответ юзеру по статусу attach_tg_via_token."""
-    status = result["status"]
-    if status == "expired":
-        await message.answer(
-            "❌ Ссылка устарела или неверна. Откройте кабинет и сгенерируйте новую."
-        )
-        return
-    if status == "already_used":
-        await message.answer(
-            "⚠️ Эта ссылка уже использована — TG к этому аккаунту уже привязан."
-        )
-        return
-    if status == "support_needed":
-        await message.answer(
-            "⚠️ На обоих аккаунтах есть баланс. Объединение запрещено.\n\n"
-            f"Свяжитесь с поддержкой: {config.SUPPORT_URL}"
-        )
-        return
-    if status == "tg_has_other_email":
-        # REG-035: TG-юзер уже привязал свой email — нельзя «угнать» его
-        # в другой email-аккаунт через /attach.
-        sender_email = result.get("sender_email") or ""
-        target_email = result.get("email") or ""
-        await message.answer(
-            f"⚠️ К этому Telegram уже привязан email "
-            f"<code>{sender_email}</code>. Сначала отвяжите его "
-            f"в ЛК (⋯ → «Сменить email»), затем повторите /attach.\n\n"
-            f"Привязка к <code>{target_email}</code> отклонена.",
-            parse_mode="HTML",
-        )
-        return
-    if status == "self":
-        email = result.get("email") or ""
-        await message.answer(
-            f"✅ Вы уже привязаны к этому аккаунту <code>{email}</code>.",
-            parse_mode="HTML",
-            reply_markup=await menu_kb("main", message.from_user.id),
-        )
-        return
-    if status == "ok":
-        email = result.get("email") or ""
-        merged = result.get("merged")
-        prefix = "✅ <b>Telegram привязан</b>"
-        if email:
-            prefix += f" к аккаунту <code>{email}</code>"
-        prefix += "."
-        if merged:
-            prefix += "\n\nАккаунты объединены — второй (без баланса) удалён."
-        await message.answer(
-            prefix + "\n\nДоступные бонусы — в меню ниже.",
-            parse_mode="HTML",
-            reply_markup=await menu_kb("main", message.from_user.id),
-        )
-        return
-    await message.answer("❌ Не удалось привязать. Попробуйте ещё раз позже.")
+    if message.chat.type != "private":
+        await message.answer("Подтверждение доступно только в личном чате с ботом.")
+        return True
+    try:
+        async with asyncio.timeout(10):
+            pool = await db.get_pool()
+            async with pool.acquire(timeout=4) as conn:
+                result = await users_store.attach_tg_via_token(
+                    conn, message.from_user.id, message.from_user.username, link_token)
+        if result["status"] != "proof":
+            await message.answer("Ссылка недействительна. Начните заново в личном кабинете.")
+            return True
+        async with asyncio.timeout(10):
+            await message.answer(
+                "Объединение Telegram и почты. Только если вы сами начали объединение, "
+                f"введите в том же кабинете код <code>{result['code']}</code>. "
+                "Не пересылайте его никому. Если запрос не ваш, проигнорируйте сообщение.",
+                parse_mode="HTML", protect_content=True)
+    except Exception as exc:
+        log.error("account link failed cause=%s",type(exc).__name__)
+        await message.answer("Не удалось подтвердить Telegram. Начните заново в кабинете.")
+    return True
 
 
 # Sprint 3.B.fix9: slash-команды из bot-меню. Каждая просто вызывает соответствующий
@@ -1690,7 +1553,7 @@ async def _register_new_tg_user(
     # Мод-режим: bonus_subscribe-кнопку из редактируемого текста показываем ТОЛЬКО в cpa
     # (в sub_trial/revshare баланс-бонусы off → прячем, как act_main_menu:3703). Оффер-текст
     # 100₽ тоже добавляется кодом по режиму (не вшит в текст) — _welcome_bonus_offer_text.
-    skip = None if config.balance_bonus_enabled() else {"bonus_subscribe"}
+    skip = {"bonus_subscribe"}
     text, inline_kb = extract_inline_buttons(text, skip_actions=skip)
     text += _welcome_bonus_offer_text()  # cpa → оффер 100₽; sub_trial/revshare → пусто
     rows = list(inline_kb.inline_keyboard) if inline_kb else []
@@ -1831,29 +1694,13 @@ async def cmd_start(message: types.Message, bot: Bot, state: FSMContext):
 
 @dp.message(Command("attach"))
 async def cmd_attach(message: types.Message, state: FSMContext):
-    """Привязка существующего email-кабинета к этому TG. Поддерживает merge —
-    если у TG уже есть свой ЛК, при одном из двух аккаунтов без баланса
-    второй удаляется, identifier'ы объединяются."""
+    """Only provide a one-time challenge. Confirmation belongs to the original browser."""
     await state.clear()
     parts = (message.text or "").split(maxsplit=1)
-    token = parts[1].strip() if len(parts) > 1 else ""
-    if not token:
-        await message.answer(
-            "Использование: <code>/attach &lt;TOKEN&gt;</code>\n\n"
-            "Команду можно получить в кабинете на sihavpn.site:\n"
-            "⋯ → «Привязать Telegram» → «Скопировать команду».",
-            parse_mode="HTML",
-        )
+    if len(parts)!=2:
+        await message.answer("Откройте личный кабинет → Объединить аккаунты.")
         return
-    pool = await db.get_pool()
-    async with pool.acquire() as conn:
-        result = await users_store.attach_tg_via_token(
-            conn,
-            sender_tg_id=message.from_user.id,
-            sender_username=message.from_user.username or message.from_user.first_name,
-            token=token,
-        )
-    await _send_attach_result(message, result)
+    await _try_link_email_account(message, parts[1].strip())
 
 
 async def _open_promo_fsm(message: types.Message, state: FSMContext) -> None:
@@ -1983,19 +1830,8 @@ async def _try_activate_promo(message: types.Message, code: str) -> None:
                     reply_markup=_home_kb(),
                 )
                 return
-            try:
-                result = await promo_store.activate(conn, user_id, code)
-            except promo_store.PromoError as e:
-                await message.answer(f"❌ {e.msg}", reply_markup=_home_kb())
-                return
-        credited = int(result["bonus_credited"])
-        await message.answer(
-            f"✅ <b>Промокод активирован!</b>\n\n"
-            f"Начислено: <b>+{credited}₽</b> на бонусный баланс\n"
-            f"Код: <code>{result['code']}</code>",
-            parse_mode="HTML",
-            reply_markup=_home_kb(),
-        )
+            await message.answer("Промокоды старого кошелька отключены.", reply_markup=_home_kb())
+            return
     except Exception:
         log.exception("promo activate failed uid=%s", message.from_user.id)
         await message.answer("❌ Внутренняя ошибка. Попробуй позже.", reply_markup=_home_kb())
@@ -2227,76 +2063,9 @@ async def callback_check_sub_bonus(callback: types.CallbackQuery, bot: Bot):
 
 
 async def _callback_check_sub_bonus_impl(callback: types.CallbackQuery, bot: Bot):
-    if not await check_channel_subscription(bot, callback.from_user.id):
-        await callback.answer("❌ Вы ещё не подписались на канал!", show_alert=True)
-        return
-    # Sprint 1.C: lock + повторная проверка bonus_given под lock'ом —
-    # защита от двойного бонуса при двух быстрых кликах.
-    pool = await db.get_pool()
-    bonus_granted = False
-    async with pool.acquire() as conn:
-        user_id = await ensure_user(conn, callback.from_user.id,
-                                    callback.from_user.username or callback.from_user.first_name)
-        async with conn.transaction():
-            await db.lock_user(conn, user_id)
-            already_locked = await conn.fetchval(
-                "SELECT bonus_given FROM users WHERE user_id = $1",
-                user_id,
-            )
-            # REG-042 antifraud для TG-бонуса под lock'ом — только tg-канал.
-            if not already_locked:
-                already_locked = await users_store.identity_received_bonus(
-                    conn, "tg", callback.from_user.id,
-                )
-            # welcome_bonus_amount()==0 в режиме sub_trial → бонус не выдаём
-            # (оффер и так скрыт; это защита от /bonus вручную / стухшей кнопки).
-            if not already_locked and welcome_bonus_amount() > 0:
-                amount = welcome_bonus_amount()
-                await users_store.add_balance(
-                    conn, user_id, amount,
-                    "Бонус за подписку", "Подписка на канал",
-                    is_bonus=True,
-                )
-                await conn.execute(
-                    "UPDATE users SET bonus_given = TRUE WHERE user_id = $1",
-                    user_id,
-                )
-                # REG-042: помечаем ТОЛЬКО tg-identity (не email) — чтобы
-                # email-bonus оставался доступным независимо.
-                await users_store.mark_identity_bonused(
-                    conn, user_id, "tg", callback.from_user.id,
-                )
-                bonus_granted = True
-    if not bonus_granted:
-        text = await msg("bonus_already_got")
-        text, inline_kb = extract_inline_buttons(text)
-        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=inline_kb)
-        return
-    metrics.bonuses_granted_total.labels(type="subscribe").inc()
-    # Sprint 3.B.fix11: убираем /bonus из per-chat меню — юзер его уже получил.
-    await update_user_commands(bot, callback.message.chat.id, callback.from_user.id)
-    text = await msg("bonus_granted", amount=f"{welcome_bonus_amount():.0f}")
-    text, inline_kb = extract_inline_buttons(text)
-    # edit_text может только один reply_markup — inline_kb приоритет.
-    if inline_kb:
-        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=inline_kb)
-    else:
-        await callback.message.edit_text(text, parse_mode="HTML")
-    # Bug-fix: edit_text не меняет reply-клавиатуру юзера — она осталась
-    # с прошлого сообщения с «🎁 Бонус». Отдельным follow-up отправляем
-    # обновлённую клавиатуру: menu_kb → _get_menu_state видит уже
-    # закоммиченный bonus_given=TRUE и скроет кнопку бонуса.
-    try:
-        await callback.message.answer(
-            "🏠 Главное меню",
-            reply_markup=await menu_kb("main", callback.from_user.id),
-        )
-    except Exception as e:
-        log.warning("bonus follow-up menu_kb fail cb uid=%s: %s",
-                    callback.from_user.id, e)
+    await cb_balance_topup(callback)
 
 
-# ──────────── Действия кнопок ────────────
 def _mini_app_url() -> str:
     """URL для меню-кнопки «🌐 Кабинет» → тот же Main Mini App, что кнопка «Open».
     Прямой `{CABINET_BASE_URL}/tgapp` (зарегистрированный в BotFather Main App
@@ -2350,26 +2119,8 @@ async def _lk_base_url(conn) -> str:
 
 
 async def _entry_token_url(uid: int, *, reuse: bool = True, anchor: str = "") -> str:
-    """Ссылка на ЛК НА САЙТЕ через entry_token (как act_cabinet) — для выноса
-    пополнения из Telegram (PAY_SITE_ONLY_ENABLED). `reuse=True`: переиспользуем
-    активный токен юзера (`entry:user:{uid}`), если он есть, — чтобы «Пополнить» не
-    убивало ссылку «Личный кабинет» и наоборот; нет активного → минтим новый
-    (ротация старого, семантика act_cabinet). `anchor` (напр. '#topup') — фрагмент
-    для авто-открытия нужной секции ЛК на сайте."""
-    token = None
-    if reuse:
-        try:
-            token = await redis_store.get(f"entry:user:{uid}")
-        except Exception:
-            token = None
-    if not token:
-        token = secrets.token_urlsafe(32)
-        ttl = config.ENTRY_TOKEN_TTL_DAYS * 86400
-        old = await redis_store.getdel(f"entry:user:{uid}")
-        if old:
-            await redis_store.delete(f"entry:tg:{old}")
-        await redis_store.setex(f"entry:tg:{token}", str(uid), ttl)
-        await redis_store.setex(f"entry:user:{uid}", token, ttl)
+    from stores import entry_tokens
+    token = await entry_tokens.mint_or_reuse(redis_store,uid,config.ENTRY_TOKEN_TTL_DAYS,reuse=reuse)
     pool = await db.get_pool()
     async with pool.acquire() as conn:
         lk_base = await _lk_base_url(conn)
@@ -2422,14 +2173,8 @@ async def act_cabinet(message: types.Message, bot: Bot):
     #     (юзер всегда имеет один активный токен)
     # uid = user_id из БД (для email+TG ≠ tg_id). Web-сторона по этому
     # ключу создаёт сессию, ей нужен PK таблицы users, не tg_id.
-    new_token = secrets.token_urlsafe(32)
-    ttl_seconds = config.ENTRY_TOKEN_TTL_DAYS * 86400
-    # Атомарно: убиваем старый токен (если был), пишем новый + индекс per-user
-    old_token = await redis_store.getdel(f"entry:user:{uid}")
-    if old_token:
-        await redis_store.delete(f"entry:tg:{old_token}")
-    await redis_store.setex(f"entry:tg:{new_token}", str(uid), ttl_seconds)
-    await redis_store.setex(f"entry:user:{uid}", new_token, ttl_seconds)
+    from stores import entry_tokens
+    new_token = await entry_tokens.mint_or_reuse(redis_store,uid,config.ENTRY_TOKEN_TTL_DAYS,reuse=False)
     # Sprint 3.B.fix4: инвалидируем legacy magic_token из БД — все старые
     # ссылки `/cabinet/{magic_token}` (в скриншотах, истории браузера) тоже
     # перестают работать. Хотим единого источника истины: «нажал ЛК → старое мертво».
@@ -2486,102 +2231,9 @@ async def act_bonus_subscribe(message: types.Message, bot: Bot):
 
 
 async def _act_bonus_subscribe_impl(message: types.Message, bot: Bot):
-    pool = await db.get_pool()
-    async with pool.acquire() as conn:
-        user_id = await ensure_user(conn, message.from_user.id,
-                                    message.from_user.username or message.from_user.first_name)
-        row = await conn.fetchrow(
-            "SELECT bonus_given FROM users WHERE user_id = $1", user_id,
-        )
-        already = bool(row and row["bonus_given"])
-        # REG-042 antifraud для TG-бонуса — ТОЛЬКО tg-канал:
-        #   1. users.bonus_given (флаг получения TG-бонуса).
-        #   2. identity_history по tg_id (вечный blocklist для tg).
-        # email_bonus_given и email-identity не учитываем — апгрейд
-        # email→email+TG разрешён (юзер получает свой TG-бонус).
-        if not already:
-            already = await users_store.identity_received_bonus(
-                conn, "tg", message.from_user.id,
-            )
-            if already:
-                await conn.execute(
-                    "UPDATE users SET bonus_given = TRUE WHERE user_id = $1",
-                    user_id,
-                )
-    if already:
-        # REG-018: даже если /bonus отвечает «уже получили» — обновляем
-        # chat-menu (вдруг там осталась /bonus из прошлого session'а,
-        # когда bonus_given был FALSE).
-        await update_user_commands(bot, message.chat.id, message.from_user.id)
-        await _answer_msg(message, "bonus_already_got")
-        return
-    if not await check_channel_subscription(bot, message.from_user.id):
-        await message.answer(
-            "📢 Для получения бонуса нужно подписаться на канал!\n\n"
-            "После подписки нажми <b>«Я подписался!»</b>",
-            reply_markup=subscribe_kb(), parse_mode="HTML",
-        )
-        return
-    # Sprint 1.C: lock + повторная проверка bonus_given под lock'ом — защита от
-    # двойного бонуса при двух одновременных нажатиях кнопки.
-    bonus_granted = False
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            await db.lock_user(conn, user_id)
-            already_locked = await conn.fetchval(
-                "SELECT bonus_given FROM users WHERE user_id = $1",
-                user_id,
-            )
-            # REG-042 antifraud для TG-бонуса под lock'ом — только tg-канал.
-            if not already_locked:
-                already_locked = await users_store.identity_received_bonus(
-                    conn, "tg", message.from_user.id,
-                )
-            # welcome_bonus_amount()==0 в режиме sub_trial → бонус не выдаём
-            # (оффер и так скрыт; это защита от /bonus вручную / стухшей кнопки).
-            if not already_locked and welcome_bonus_amount() > 0:
-                amount = welcome_bonus_amount()
-                await users_store.add_balance(conn, user_id, amount,
-                                  "Бонус за подписку", "Подписка на канал",
-                                  is_bonus=True)
-                await conn.execute(
-                    "UPDATE users SET bonus_given = TRUE WHERE user_id = $1",
-                    user_id,
-                )
-                await users_store.mark_identity_bonused(
-                    conn, user_id, "tg", message.from_user.id,
-                )
-                bonus_granted = True
-    if not bonus_granted:
-        await _answer_msg(message, "bonus_already_got")
-        return
-    metrics.bonuses_granted_total.labels(type="subscribe").inc()
-    # Sprint 3.B.fix11: убираем /bonus из per-chat меню.
-    await update_user_commands(bot, message.chat.id, message.from_user.id)
-    text = await msg("bonus_granted", amount=f"{welcome_bonus_amount():.0f}")
-    text, inline_kb = extract_inline_buttons(text)
-    # Bug-fix: reply-клавиатура должна перестроиться из свежего state
-    # (bonus_given=TRUE уже закоммичен) — иначе кнопка «🎁 Бонус» повиснет.
-    # menu_kb внутри читает БД (не кэш) — SELECT увидит уже свежий флаг.
-    fresh_menu = await menu_kb("main", message.from_user.id)
-    if inline_kb:
-        # У bonus_granted есть [[…|cmd:…]] — inline имеет приоритет. При клике
-        # инлайн-кнопки «Получить бонус» (message = _EditProxy) правим welcome на
-        # месте — одно эволюционирующее сообщение, без follow-up. Reply-keyboard
-        # follow-up нужен только когда шлём НОВОЕ сообщение (команда /bonus):
-        # иначе на нижней клавиатуре повиснет старая кнопка «🎁 Бонус».
-        await message.answer(text, parse_mode="HTML", reply_markup=inline_kb)
-        if not isinstance(message, _EditProxy):
-            try:
-                await message.answer("🏠 Главное меню", reply_markup=fresh_menu)
-            except Exception as e:
-                log.warning("bonus follow-up menu_kb fail uid=%s: %s",
-                            message.from_user.id, e)
-    else:
-        await message.answer(text, parse_mode="HTML", reply_markup=fresh_menu)
+    await billing_menu(message)
 
 
-# ─── Баланс ───
 def balance_kb(site_only: bool = True) -> InlineKeyboardMarkup:
     # site_only (PAY_SITE_ONLY_ENABLED И юзер ещё не платил) → кнопка ведёт на сайт
     # (ссылку строит cb_balance_topup, здесь только подпись-сигнал); платившим/флаг
@@ -2695,7 +2347,7 @@ async def _expire_pay_message(message: types.Message, amount: float,
 
 def _topup_again_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="💸 Пополнить снова", callback_data="bal:topup")],
+        [InlineKeyboardButton(text="Тарифы и билеты", callback_data="bal:topup")],
         [_HOME_BTN],
     ])
 
@@ -2983,7 +2635,7 @@ async def _render_devices_list(user_id: int, page: int = 0) -> tuple[str, Inline
         ))
     if not devices:
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="➕ Добавить подписку", callback_data="dev:add")],
+            [InlineKeyboardButton(text="➕ Добавить подписку", callback_data="bal:topup")],
             [_HOME_BTN],
         ])
         return "📱 <b>У вас пока нет подписок.</b>\n\nДобавьте первую:", kb
@@ -3012,7 +2664,7 @@ async def _render_devices_list(user_id: int, page: int = 0) -> tuple[str, Inline
         # Цена подписки вместо бейджа (по просьбе заказчика): подневный —
         # «X.XX₽/сутки», месячный — «<цена по тиру user_count>₽/мес», бонус —
         # «🎁 бонус». Чистая device_service.device_price_label.
-        price_label = device_service.device_price_label(d, _default_grid)
+        price_label = f"устройств: {d.get('user_count') or 1}"
         label = (
             f"{pause_prefix}{_device_status_icon(d['os'])} {d.get('device_short') or '—'} "
             f"{d['name'] or ''} · {d.get('plan_name') or '—'} · {price_label}"
@@ -3022,7 +2674,7 @@ async def _render_devices_list(user_id: int, page: int = 0) -> tuple[str, Inline
     pag = _pagination_row("dev:list", page, total_pages)
     if pag:
         rows.append(pag)
-    rows.append([InlineKeyboardButton(text="➕ Добавить подписку", callback_data="dev:add")])
+    rows.append([InlineKeyboardButton(text="➕ Добавить подписку", callback_data="bal:topup")])
     rows.append([_HOME_BTN])
 
     # «активно X из Y»: активно = не глобальный стоп и не на паузе.
@@ -3047,36 +2699,15 @@ async def act_devices(message: types.Message, bot: Bot):
 def _device_actions_kb(device_id: str, auto_renew: bool = True,
                        is_paused: bool = False,
                        billing_period: str = "day") -> InlineKeyboardMarkup:
-    ar_label = ("🔁 Автопродление: ✅ вкл" if auto_renew
-                else "🔁 Автопродление: ❌ выкл")
-    rows = []
-    # «Возобновить»: подневные — partial-billing пауза (is_paused + ✓автопродление);
-    # месячные — только при ✗автопродлении (с галочкой возвращаются сами при
-    # пополнении). Единое правило — device_service.show_resume_button (тест=бой).
-    if device_service.show_resume_button(is_paused, auto_renew, billing_period):
-        rows.append([InlineKeyboardButton(
-            text="▶️ Возобновить", callback_data=f"dev:resume:{device_id}")])
-    rows += [
+    rows = [
         [InlineKeyboardButton(text="🔗 Получить ссылку и QR-код",
                               callback_data=f"dev:qr:{device_id}")],
         [InlineKeyboardButton(text="📱 Подключённые устройства", callback_data=f"dev:conns:{device_id}")],
         [InlineKeyboardButton(text="✏️ Переименовать", callback_data=f"dev:rename:{device_id}")],
         [InlineKeyboardButton(text="🔄 Обновить ключ", callback_data=f"dev:upkey:{device_id}")],
     ]
-    # Месячный (обход) тариф — вместо «Сменить тариф» кнопка «Изменить кол-во
-    # пользователей» (разный биллинг; тариф между дневным/месячным не меняем).
-    if billing_period == "month":
-        rows.append([InlineKeyboardButton(
-            text="👥 Докупить устройства",
-            callback_data=f"dev:users:{device_id}")])
-        rows.append([InlineKeyboardButton(
-            text="➕ Докупить трафик",
-            callback_data=f"dev:buygb:{device_id}")])
-    else:
-        rows.append([InlineKeyboardButton(
-            text="🏷 Сменить тариф", callback_data=f"dev:plan:{device_id}")])
     rows += [
-        [InlineKeyboardButton(text=ar_label, callback_data=f"dev:autorenew:{device_id}")],
+        [InlineKeyboardButton(text="Тарифы и продление",callback_data="bal:topup")],
         [InlineKeyboardButton(text="🗑 Удалить", callback_data=f"dev:del:{device_id}")],
         [InlineKeyboardButton(text="« К списку", callback_data="dev:list"),
          _HOME_BTN],
@@ -3085,15 +2716,8 @@ def _device_actions_kb(device_id: str, auto_renew: bool = True,
 
 
 def _device_status_label(is_paused: bool, auto_renew: bool = True) -> str:
-    """Человекочитаемый статус устройства для бота (карточка/список).
-    Пауза (is_paused=TRUE) выставляется биллингом при нехватке средств ИЛИ
-    когда юзер выключил автопродление (F3) — различаем по auto_renew, чтобы
-    показать верную причину."""
-    if not is_paused:
-        return "🟢 Активно"
-    if auto_renew:
-        return "🔴 Неактивно (пополните баланс)"
-    return "🔴 Отключено (автопродление выкл)"
+    """Legacy auto_renew is historical, not a reason to prompt for payment."""
+    return "🔴 Приостановлено" if is_paused else "🟢 Активно"
 
 
 async def _device_connections(conn, device_id: str) -> dict | None:
@@ -3136,17 +2760,12 @@ def _device_view_text(d: dict, quota: dict | None = None,
         # у новых подписок там «any», а fp подбирается по UA запроса — строка клиенту
         # ничего не говорит. Само поле d['os'] живо (иконка статуса, легаси-подписки).
         f"Тариф: {d.get('plan_name') or '—'}"
-        + (f" ({d['plan_price']:.2f}₽/день)" if d.get('plan_price') else "")
+        + f" · устройств: {d.get('user_count') or 1}"
         + sub_left_line
         + quota_line
         + conns_line
         + f"\nСтатус: {_device_status_label(is_paused, auto_renew)}"
         + f"\nДобавлено: {d['created']}"
-        + f"\nАвтопродление: {'✅ вкл' if auto_renew else '❌ выкл'}"
-        + (" (удалится после истечения оплаченного периода)"
-           if d.get("delete_on_expiry")
-           else ("" if auto_renew or is_paused
-                 else " (отключится в следующее списание)"))
     )
 
 
@@ -3306,6 +2925,15 @@ async def cb_dev_conns(callback: types.CallbackQuery):
     except TelegramBadRequest:
         await callback.message.answer("\n".join(lines), parse_mode="HTML", reply_markup=kb)
     await callback.answer()
+
+
+@dp.callback_query(F.data.startswith(("dev:users:","dev:setusers:","dev:buygb:","dev:gbpick:",
+    "dev:gbcustom:","dev:autorenew:","dev:resume:","dev:plan:","dev:planset:","dev:arenoff:",
+    "dev:add","dev_add","dev_sug:")))
+async def retired_wallet_controls(callback: types.CallbackQuery, state: FSMContext):
+    """Also handle old inline keyboards already delivered to Telegram."""
+    await state.clear()
+    await cb_balance_topup(callback)
 
 
 @dp.callback_query(F.data.startswith("dev:users:"))
@@ -4121,9 +3749,7 @@ async def _edit_or_answer(message: types.Message, text: str, kb: InlineKeyboardM
 @dp.callback_query(F.data == "dev:add")
 async def cb_dev_add(callback: types.CallbackQuery, state: FSMContext):
     # Экран «Новое устройство» с 2 кнопками (edit-in-place, не новое сообщение).
-    await state.clear()
-    await _edit_or_answer(callback.message, await msg("device_add_choose"), _add_entry_kb())
-    await callback.answer()
+    await retired_wallet_controls(callback,state)
 
 
 @dp.callback_query(F.data == "dev:addquick")
@@ -4924,7 +4550,6 @@ async def _partner_screen(user_id: int):
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🎟 Мои промокоды", callback_data="partner:codes")],
         [InlineKeyboardButton(text="💸 Вывести USDT", callback_data="partner:withdraw")],
-        [InlineKeyboardButton(text="🔄 В баланс ЛК", callback_data="partner:transfer")],
         [_HOME_BTN],
     ])
     return "\n".join(lines), kb
@@ -5164,51 +4789,16 @@ async def _partner_do_withdraw(message: types.Message, state: FSMContext, memo: 
 
 @dp.callback_query(F.data == "partner:transfer")
 async def cb_partner_transfer(callback: types.CallbackQuery, state: FSMContext):
-    uid, is_p = await _resolve_partner(callback.from_user.id)
-    if not uid or not is_p:
-        await callback.answer("Недоступно.", show_alert=True)
-        return
-    await state.set_state(PartnerFSM.t_amount)
-    await callback.message.edit_text(
-        "🔄 <b>Перевод в баланс ЛК</b> (без комиссии, по курсу).\n\n"
-        "Введи сумму (USDT):\n\nОтмена: /cancel", parse_mode="HTML")
-    await callback.answer()
+    await state.clear()
+    await callback.answer("Переводы в прежний кошелёк отключены.", show_alert=True)
 
 
 @dp.message(PartnerFSM.t_amount)
 async def partner_t_amount(message: types.Message, state: FSMContext):
-    txt = (message.text or "").strip().replace(",", ".")
-    if txt.lower() in ("/cancel", "отмена"):
-        await state.clear()
-        await message.answer("Отменено.")
-        return
-    try:
-        amt = float(txt)
-    except ValueError:
-        await message.answer("Введи число, напр. 5")
-        return
     await state.clear()
-    uid = await _resolve_user_id(message.from_user.id)
-    pool = await db.get_pool()
-    try:
-        async with pool.acquire() as conn:
-            res = await partner_store.transfer_to_balance(conn, uid, amt)
-    except partner_store.PartnerError as e:
-        await message.answer(f"❌ {e.msg}")
-        return
-    except Exception as e:
-        log.exception("partner transfer (bot) failed")
-        await message.answer(f"❌ Ошибка: {e}")
-        return
-    await message.answer(
-        f"✅ Зачислено <b>{res['rub']:.2f}₽</b> на баланс "
-        f"({res['usdt']} USDT × {res['rate']:.2f}).", parse_mode="HTML")
+    await message.answer("Переводы в прежний кошелёк отключены.")
 
 
-# ─── Прочие пункты меню ───
-# Sprint 14: используют _answer_msg чтобы [[Текст|cmd:NAME]] в тексте
-# превращались в inline-кнопки. Без _answer_msg juzer увидит «[[...]]»
-# raw text — что юзер и наблюдал на скринах.
 async def act_rules(message: types.Message, bot: Bot):
     await _answer_msg(message, "rules")
 
@@ -5225,65 +4815,14 @@ async def act_help(message: types.Message, bot: Bot):
 
 
 async def act_main_menu(message: types.Message, bot: Bot, page: int = 0):
-    # Переходный период sub_trial: старому юзеру, ещё не получившему бонус за подписку на
-    # канал, авто-начисляем при заходе, если подписан (fire-and-forget — не блокируем меню).
-    asyncio.create_task(_maybe_grant_legacy_channel_bonus(bot, message.from_user.id))
-    # Sprint 14: показываем баланс + статистику. Формат «время осталось» —
-    # тот же что в ЛК (utils.format_subscription_left): до 45 дней в днях,
-    # дальше «≈ 1,5 месяца», «≈ 2 года» и т.д.
     pool = await db.get_pool()
-    async with pool.acquire() as conn:
+    async with pool.acquire(timeout=4) as conn:
         user_id = await ensure_user(conn, message.from_user.id,
                                     message.from_user.username or message.from_user.first_name)
-        row = await conn.fetchrow(
-            """SELECT (balance_main + balance_bonus)::float8 AS total,
-                      COALESCE(bonus_given, FALSE) AS bonus_given
-               FROM users WHERE user_id = $1""", user_id,
-        )
-        balance_total = float(row["total"]) if row else 0.0
-        bonus_given = bool(row["bonus_given"]) if row else False
-        sub_stopped = bool(await conn.fetchval(
-            "SELECT COALESCE(subscription_stopped, FALSE) "
-            "FROM users WHERE user_id = $1", user_id,
-        ))
-        # Дневная стоимость + остаток подписки (прогноз отключения ПОСЛЕДНЕЙ платной
-        # подписки) + счётчики — одним запросом (users_store.subscription_overview).
-        # funds = partial-billing пауза (is_paused И автопродление — нехватка средств,
-        # тревога); ручная пауза (auto_renew=FALSE) в жёлтый НЕ переводит.
-        ov = await users_store.subscription_overview(conn, user_id, balance_total)
-    device_count = ov["device_count"]
-    funds_paused = ov["funds_paused"]
-    active_count = ov["active_count"]
-    daily_cost = ov["eff_daily_cost"]
-    days_left = ov["days_left"]
-    _has_active = active_count > 0
-    # daily_cost==0 но есть активное устройство → days_left=∞ → «без ограничений»
-    # (не «—»). «—» только когда подписки нет вовсе.
-    time_left = (utils.format_subscription_left(days_left, approx=ov["days_approx"])
-                 if (daily_cost > 0 or _has_active) else "—")
-    daily_cost_str = f"{daily_cost:.2f}" if daily_cost > 0 else "0"
-    # Общий индикатор (device_service.menu_status_dot): 🟢 всё активно /
-    # 🟡 часть на паузе от нехватки / 🔴 глобальный стоп или всё стоит.
-    # Синтезируем список статусов из счётчиков — чистая функция = боевой путь.
-    _statuses = (["paused_funds"] * funds_paused
-                 + ["active"] * active_count)
-    status_dot = device_service.menu_status_dot(sub_stopped, _statuses)
-
-    text = await msg(
-        "main_menu",
-        tg_id=message.from_user.id,
-        balance_total=f"{balance_total:.2f}",
-        device_count=device_count,
-        daily_cost=daily_cost_str,
-        time_left=time_left,
-    )
-    # Индикатор статуса перед заголовком (детерминированно, независимо от того,
-    # правил ли админ шаблon main_menu в админке).
-    text = f"{status_dot} {text}"
-    # Если юзер уже получил bonus — прячем bonus_subscribe-кнопку из inline.
-    skip = {"bonus_subscribe"} if bonus_given else None
-    text, inline_kb = extract_inline_buttons(text, skip_actions=skip)
-    # ID пользователя строкой под заголовком, замазан спойлером (виден по тапу).
+        active = await conn.fetchval("""SELECT count(*) FROM subscriptions
+            WHERE user_id=$1 AND paid_until>now()""",user_id,timeout=4)
+    text = f"<b>Главное меню</b>\nПодписок с действующим сроком: {active}"
+    inline_kb = None
     text = _ensure_id_line(text, message.from_user.id)
     # Главное меню инлайновое: правится «как страница» (edit-in-place через
     # _EditProxy) и, в отличие от reply-клавиатуры, видно в web/desktop Telegram.
@@ -5833,39 +5372,9 @@ async def on_text(message: types.Message, bot: Bot, state: FSMContext):
 @dp.callback_query(F.data.startswith("cmd:"))
 async def cb_inline_cmd(callback: types.CallbackQuery, bot: Bot, state: FSMContext):
     action = callback.data[len("cmd:"):]
-    # Sprint 14: специальный action add_device — запускает FSM добавления
-    # устройства (нужен state, поэтому не идёт через ACTION_HANDLERS).
-    if action == "add_device":
-        await state.clear()
-        # Экран «Новое устройство» с 2 кнопками (edit-in-place, не плодим).
-        target = _EditProxy(callback.message, callback.from_user)
-        await target.answer(await msg("device_add_choose"), parse_mode="HTML",
-                            reply_markup=_add_entry_kb())
-        await callback.answer()
+    if action in ("add_device","add_device_quick","add_device_name"):
+        await retired_wallet_controls(callback,state)
         return
-    # Sprint 14: «быстрое» добавление — пропускаем шаг имени (пустое name),
-    # сразу к выбору ОС. Юзер потом сможет переименовать через ⚙ Управление.
-    if action == "add_device_quick":
-        await state.clear()
-        await state.update_data(name="")
-        # Выбор ОС отключён (DEVICE_OS_PICKER_ENABLED=False) → минуем ОС, сразу к
-        # тарифу (как в dev:addquick из раздела «Подписки»; раньше этот путь из
-        # главного меню гейт пропускал и всё равно спрашивал ОС — баг).
-        if not config.DEVICE_OS_PICKER_ENABLED:
-            user_id = await _resolve_user_id(callback.from_user.id)
-            if not user_id:
-                await callback.answer("Аккаунт не найден.", show_alert=True)
-                return
-            await _goto_plan_picker(callback.message, user_id, state)
-            await callback.answer()
-            return
-        await state.set_state(AddDevice.waiting_os)
-        target = _EditProxy(callback.message, callback.from_user)
-        await target.answer(await msg("device_choose_os"), reply_markup=_os_picker_kb())
-        await callback.answer()
-        return
-    # Sprint 14: action topup — переадресует на cb_balance_topup (тот же flow что
-    # и кнопка «💸 Пополнить» в меню баланса).
     if action == "topup":
         await state.clear()
         await cb_balance_topup(callback)

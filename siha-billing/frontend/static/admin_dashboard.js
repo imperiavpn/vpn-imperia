@@ -1767,6 +1767,25 @@ function userDisplayName(u){
 window._detailDevicesCache = window._detailDevicesCache || {};
 window._detailUidCache = null;
 
+function mergeSummary(records){
+  if(!records?.length) return '<p class="text-sm text-gray-400">Объединений пока нет.</p>';
+  return records.map(({when,kept,source,report:r})=>{
+    const ids=source ? '№'+source+' → №'+kept : 'Привязка Telegram к №'+kept;
+    const subs=r.subscriptions.map(s=>'<li>#'+Number(s.id)+' · '+esc(s.name)+' · '+Number(s.tier)+
+      ' устр. · '+(s.quota_gb?esc(s.quota_gb)+' ГБ':'безлимит')+' · до '+esc(ImperiaTime.format(s.paid_until))+'</li>').join('');
+    return '<div class="text-sm py-3 border-t border-gray-700 break-words">'+
+      '<strong>'+esc(ids)+'</strong> · '+esc(ImperiaTime.format(when))+
+      '<p class="text-gray-400">Состояние при объединении · Telegram ID '+esc(r.telegram)+'</p>'+
+      '<ul class="my-2">'+subs+'</ul><p>Заказов: '+Number(r.orders)+' · платежей: '+Number(r.payments)+
+      ' · билетов: '+Number(r.tickets)+' · остаток: '+esc(r.carry)+' ₽</p>'+
+      '<p>Реферальные средства: '+esc(r.available)+' ₽ · резерв: '+esc(r.reserved)+' ₽ · долг: '+esc(r.debt)+' ₽</p>'+
+      '<p>Промокодов: '+Number(r.promotions)+' · триал '+(r.trial_used?'использован':'не использован')+
+      ' · пригласил '+(r.inviter?'№'+esc(r.inviter):'—')+'</p>'+
+      '<p>Номера: '+esc(r.phone_options.join(', ')||'—')+' · основной: '+esc(r.phone||'—')+'</p>'+
+      (r.blocked||r.restricted?'<p class="text-amber-300">Ограничения сохранены</p>':'')+'</div>';
+  }).join('');
+}
+
 async function openUserDetail(uid){
   showModal('detail-modal');
   document.getElementById('detail-body').innerHTML='<div class="text-gray-500 text-center py-8">Загрузка...</div>';
@@ -1975,11 +1994,13 @@ async function openUserDetail(uid){
     ${_sec('traffic',  '<i class="fa-solid fa-layer-group text-emerald-400"></i>', 'Трафик',    `<span id="drill-user-total-${u.user_id}"></span>`,
       `<div id="drill-wrap-${u.user_id}" class="space-y-1"><div class="text-gray-500 text-xs">Загрузка…</div></div>`)}
     ${_sec('referral', '<i class="fa-solid fa-users text-cyan-400"></i>', 'Партнёрка / Рефералы', `(${transpCount})`, transpHtml)}
+    ${_sec("merges", '<i class="fa-solid fa-link text-blue-400"></i>', "Объединения аккаунтов", `(${(j.merges||[]).length})`, `<fieldset class="min-w-0" data-admin-help="Здесь сохранены данные на момент подтверждения. Сроки и номера билетов не пересчитываются. Ноль означает, что таких записей не было."><legend class="text-xs text-gray-400">История объединений</legend>${mergeSummary(j.merges)}</fieldset>`)}
     ${_sec('history',  '<i class="fa-solid fa-clock-rotate-left text-purple-400"></i>', 'История', `(${histCount})`, histHtml)}
     ${_sec('tariffs',  '<i class="fa-solid fa-tags text-orange-400"></i>', 'Доступ к тарифам', '',
       `<div id="ta-wrap-${u.user_id}"><div class="text-gray-500 text-xs">Загрузка…</div></div>`)}
     ${_sec('private',  '<i class="fa-solid fa-lock text-yellow-400"></i>', 'Приватные тарифы', '',
       `<div id="uap-list" class="space-y-1"><div class="text-gray-500 text-xs">Загрузка…</div></div>`)}`;
+  window.AdminHelp?.init(document.getElementById('detail-body'));
   loadTariffAccess(u.user_id);
   loadUserAllowedPlans(u.user_id);
   loadTrafficDrilldown(u.user_id);
