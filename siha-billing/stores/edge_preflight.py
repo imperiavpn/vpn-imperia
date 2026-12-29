@@ -96,20 +96,28 @@ async def _probe_one(domain: str, ip: str, path: str, *, timeout: int,
 
 
 async def run_preflight(domain: str, targets, *, purpose: str, sub_path: str,
-                        timeout: int = 6, concurrency: int = 20) -> list[dict]:
+                        timeout: int = 6, concurrency: int = 10, verify_target=None) -> list[dict]:
     """Проверить КАЖДУЮ цель (`targets` — [{ip, server_id, is_master, name?}]) curl'ом
     с мастера. Параллельно (ограничение `concurrency`). Возвращает список результатов
     с classify. Чистого состояния не держит; сеть — единственный сайд-эффект."""
-    path = probe_path(purpose, sub_path)
-    sem = asyncio.Semaphore(max(1, concurrency))
+    from stores.node_orchestrator import run_bulk
+    path = probe_path(purpose, sub_path) if verify_target is None else None
 
     async def _one(t: dict) -> dict:
-        async with sem:
-            rc, code = await _probe_one(domain, t["ip"], path, timeout=timeout)
+        if verify_target is not None:
+            try:
+                async with asyncio.timeout(timeout):
+                    await verify_target(t)
+                return dict(t, ok=True, status="ok", reason="TLS и адрес отправителя проверены")
+            except ValueError as exc:
+                return dict(t, ok=False, status="proxy_fail", reason=str(exc))
+        rc, code = await _probe_one(domain, t["ip"], path, timeout=timeout)
         status, reason = classify_probe(rc, code)
         return {"ip": t["ip"], "server_id": t.get("server_id"),
                 "is_master": bool(t.get("is_master")), "name": t.get("name") or "",
                 "status": status, "reason": reason, "http_code": code, "rc": rc}
 
-    results = await asyncio.gather(*[_one(t) for t in targets])
+    results = await run_bulk(list(targets), _one, operation="edge-preflight",
+                             limit=max(1, min(10, concurrency)),
+                             failure=lambda t, reason: dict(t, ok=False, status="proxy_fail", reason=reason))
     return sort_results(list(results))

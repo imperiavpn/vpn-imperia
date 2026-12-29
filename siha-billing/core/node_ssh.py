@@ -148,7 +148,7 @@ UFW_WINDOW = 32
 _IDLE_SECONDS = 50
 _EDGE = {"edge-route", "set-edge-site"}
 _SHARED = _EDGE | {
-    "ping", "status", "audit-ssh", "net-stabilize", "update-agent",
+    "ping", "status", "audit-ssh", "harden-ssh", "net-stabilize", "update-agent",
     "install-egress-key", "egress-setup-bek", "net-stabilize-bek", "update-agent-bek",
 }
 _sessions = {}
@@ -214,7 +214,7 @@ async def _connection(ssh, endpoint, reuse, **kwargs):
 
     # Invalidate on pin replacement (including atomic rename), account or key change.
     path = kwargs["known_hosts"]
-    stat = os.stat(path)
+    stat = await asyncio.to_thread(os.stat, path)
     identity = (path, stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns,
                 kwargs["username"], hashlib.sha256(config.NODE_SSH_KEY.encode()).digest())
     cached = _sessions.pop(endpoint, None)
@@ -252,7 +252,7 @@ async def _wait_for_window(endpoint):
         await asyncio.sleep(max(0, timer.when() - endpoint[0].time()))
 
 
-async def run(server: dict, verb: str, *args, timeout: int | None = None) -> NodeResult:
+async def run(server: dict, verb: str, *args, timeout: int | None = None, bulk_panel: bool = False) -> NodeResult:
     """Execute one forced command. Once handed to AsyncSSH it must never be replayed."""
     if not config.NODE_SSH_ENABLED:
         return NodeResult(ok=False, error="NODE_SSH_ENABLED=false")
@@ -266,7 +266,7 @@ async def run(server: dict, verb: str, *args, timeout: int | None = None) -> Nod
     except NodeSSHError as exc:
         return NodeResult(ok=False, error=str(exc))
 
-    shared = verb in _SHARED
+    shared = verb in _SHARED or (bulk_panel and verb == "set-panel-proxy")
     retries = max(1, int(config.NODE_SSH_RETRIES))
     if shared:
         retries = min(retries, 2)
@@ -279,7 +279,7 @@ async def run(server: dict, verb: str, *args, timeout: int | None = None) -> Nod
         except ImportError:
             return NodeResult(ok=False, error="asyncssh не установлен")
         try:
-            client_key = asyncssh.import_private_key(config.NODE_SSH_KEY)
+            client_key = await asyncio.to_thread(asyncssh.import_private_key, config.NODE_SSH_KEY)
         except Exception as exc:
             return NodeResult(ok=False, error=f"ключ: {type(exc).__name__}")
 
@@ -288,7 +288,7 @@ async def run(server: dict, verb: str, *args, timeout: int | None = None) -> Nod
                 await _wait_for_window(endpoint)
             sent = False
             try:
-                hosts = edge_hosts(host, port) if shared else config.NODE_SSH_KNOWN_HOSTS
+                hosts = await asyncio.to_thread(edge_hosts, host, port) if shared else config.NODE_SSH_KNOWN_HOSTS
                 # Registration runs separately without access to the owner's pin store.
                 # Preserve one-shot connections there. Never pool an unchecked transport.
                 enrollment = verb in {"install-egress-key", "egress-setup-bek"} and not os.getenv("IMPERIA_OWNER_DIR")

@@ -15,6 +15,8 @@ Fail-soft: если Redis недоступен — log.warning + None, /sub от
 на DB-path как раньше (Sprint 3.B и до). Никогда не должно ломать /sub.
 """
 
+import asyncio
+import hashlib
 import ipaddress
 import json
 import logging
@@ -259,31 +261,94 @@ async def mark_stale_response(device_id: str) -> bool:
         return False
 
 
-async def mark_all_stale_response() -> int:
-    """МЯГКИЙ флаш ВСЕХ записей /sub (кнопка «сбросить весь кэш подписок»): SCAN по
-    `sub:resp:*`, каждую помечаем `stale=True` (KEEPTTL, тело остаётся как last-good).
-    В отличие от жёсткого `invalidate_all_response_cache` (delete-all → thundering-herd
-    на след. рефреше) — устройства мигрируют на новый конфиг постепенно, serve-stale.
-    Возвращает число помеченных. Редкая админ-операция (не на каждый запрос). fail-soft."""
-    n = 0
+# Avoid overwriting a fresh /sub rebuild or resurrecting a key that expired during SCAN.
+_MARK_IF_UNCHANGED = """
+if redis.call('GET',KEYS[1]) ~= ARGV[1] then return 0 end
+redis.call('SET',KEYS[1],ARGV[2],'KEEPTTL')
+return 1
+"""
+
+
+def _stale_updates(keys, values):
+    updates, failed = [], 0
+    for key, raw in zip(keys, values):
+        if raw is None:
+            continue
+        try:
+            if isinstance(raw, Exception):
+                raise raw
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise ValueError("invalid cache entry")
+            if not data.get("stale"):
+                data["stale"] = True
+                updates.append((key, raw, json.dumps(data)))
+        except Exception as exc:
+            failed += 1
+            log.warning("cache_flush read key_ref=%s cause=%s", _cache_ref(key), type(exc).__name__)
+    return updates, failed
+
+
+def _cache_ref(key):
+    return hashlib.sha256(str(key).encode()).hexdigest()[:12]
+
+
+async def _stale_batch(redis, keys, report):
+    async with redis.pipeline(transaction=False) as pipe:
+        for key in keys:
+            pipe.get(key)
+        values = await pipe.execute(raise_on_error=False)
+    updates, errors = await asyncio.to_thread(_stale_updates, keys, values)
+    report["failed"] += errors
+    if not updates:
+        return
+    async with redis.pipeline(transaction=False) as pipe:
+        for key, before, after in updates:
+            pipe.eval(_MARK_IF_UNCHANGED, 1, key, before, after)
+        writes = await pipe.execute(raise_on_error=False)
+    for (key, _, _), result in zip(updates, writes):
+        if isinstance(result, Exception):
+            report["failed"] += 1
+            log.warning("cache_flush write key_ref=%s cause=%s", _cache_ref(key), type(result).__name__)
+        elif result:
+            report["marked"] += 1
+        else:
+            report["changed"] += 1
+
+
+async def flush_response_report():
+    report = dict(marked=0, failed=0, changed=0, scanned=0, complete=False)
+    batch = []
+
+    async def flush():
+        try:
+            async with asyncio.timeout(6):
+                await _stale_batch(redis, batch, report)
+        except Exception as exc:
+            report["failed"] += len(batch)
+            log.error("cache_flush batch_end=%d cause=%s", report["scanned"], type(exc).__name__)
+        batch.clear()
+
     try:
-        r = await _get_redis()
-        async for key in r.scan_iter(match="sub:resp:*", count=500):
-            try:
-                raw = await r.get(key)
-                if not raw:
-                    continue
-                d = json.loads(raw)
-                if d.get("stale"):
-                    continue
-                d["stale"] = True
-                await r.set(key, json.dumps(d), keepttl=True)
-                n += 1
-            except Exception:
-                continue   # одну запись не смогли — не роняем весь проход
-    except Exception as e:
-        log.warning("mark_all_stale_response fail: %s", e)
-    return n
+        async with asyncio.timeout(45):
+            redis = await _get_redis()
+            async for key in redis.scan_iter(match="sub:resp:*", count=256):
+                report["scanned"] += 1
+                batch.append(key)
+                if len(batch) >= 64:
+                    await flush()
+            if batch:
+                await flush()
+            report["complete"] = True
+    except Exception as exc:
+        log.error("cache_flush interrupted scanned=%d marked=%d cause=%s",
+                  report["scanned"], report["marked"], type(exc).__name__)
+    return report
+
+
+async def mark_all_stale_response() -> int:
+    """Keep the original count API for configuration invalidation."""
+    return (await flush_response_report())["marked"]
 
 
 async def invalidate_device(device_id: str) -> None:

@@ -16,6 +16,9 @@ Sprint 1.A.4: skeleton. Реальные задачи будут добавля�
 """
 
 import asyncio
+import hashlib
+import json
+from weakref import WeakValueDictionary
 import logging
 import os
 import time
@@ -26,7 +29,7 @@ from arq.cron import cron
 
 from core import config
 
-from core import db
+from core import db, arq_client
 
 from stores import device_service
 
@@ -365,6 +368,68 @@ async def nightly_node_restart(ctx) -> dict:
     return res
 
 
+# Two assignment jobs may overlap, but a device and its remote operations must not.
+_DEVICE_TIMEOUT = 60
+
+
+async def _device_batch(ctx, candidates, operation, apply, stats, started):
+    from panel import xray_api
+    from core import audit_log
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max(0, 260 - (time.monotonic() - started))  # ARQ job_timeout = 300, reserve room for the report.
+    slots = ctx.setdefault("device_slots", asyncio.Semaphore(5))
+    panels = ctx.setdefault("panel_slots", asyncio.Semaphore(10))
+    locks = ctx.setdefault("device_locks", WeakValueDictionary())
+    panel_locks = ctx.setdefault("panel_locks", WeakValueDictionary())
+
+    async def one(dev):
+        failure_list = []
+        ref = hashlib.sha256(str(dev["id"]).encode()).hexdigest()[:16]
+        result = {"device_ref":ref, "nodes":failure_list}
+        lock = locks.setdefault(dev["id"], asyncio.Lock())
+        try:
+            async with asyncio.timeout_at(deadline), lock, slots, asyncio.timeout(_DEVICE_TIMEOUT):
+                if loop.time() >= deadline:
+                    raise TimeoutError
+                with xray_api.assignment_panels(panels, failure_list, panel_locks):
+                    outcome = await apply(dev)
+                result["status"] = "failed" if failure_list else outcome
+                if failure_list:
+                    result["cause"] = "partial_panel_failure"
+        except Exception as exc:
+            result.update(status="failed", cause=type(exc).__name__)
+        return result
+
+    rows = await asyncio.gather(*(one(d) for d in candidates), return_exceptions=True)
+    for i, row in enumerate(rows):
+        if isinstance(row, BaseException):
+            row = rows[i] = dict(index=i, status="failed", cause=type(row).__name__)
+        stats["scanned"] += 1
+        stats[row["status"]] += 1
+        if row["status"] == "failed":
+            log.error("assignment op=%s plan=%s ref=%s cause=%s nodes=%s", operation,
+                      stats.get("plan_id"), row.get("device_ref", i), row["cause"], row.get("nodes"))
+    elapsed = time.monotonic() - started
+    summary = dict(stats, ok=not stats["failed"], elapsed_s=round(elapsed, 2))
+    report = dict(summary, results=rows)
+    log.info("assignments op=%s summary=%s", operation, summary)
+    try:
+        metrics.arq_job_duration_seconds.labels(job_name=operation).observe(elapsed)
+        metrics.arq_jobs_total.labels(job_name=operation, result="ok" if summary["ok"] else "partial").inc()
+    except Exception as exc:
+        log.warning("assignment metrics op=%s cause=%s", operation, type(exc).__name__)
+    if ctx.get("assignment_worker"):
+        await audit_log.log_action_bounded(ctx["db"], "assignment-worker", operation + ".result",
+                                           details=summary)
+        try:
+            async with asyncio.timeout(5):
+                await ctx["redis"].set("report:" + ctx["job_id"], await asyncio.to_thread(json.dumps, report),
+                                       ex=3600)
+        except Exception as exc:
+            log.error("assignment report storage op=%s cause=%s", operation, type(exc).__name__)
+    return report
+
+
 async def nightly_rebalance(ctx, manual: bool = False) -> dict:
     """8.3: перераспределение устройств между серверами Smart Routing'а.
 
@@ -410,103 +475,44 @@ async def nightly_rebalance(ctx, manual: bool = False) -> dict:
 
     stats = {"scanned": 0, "no_op": 0, "rebalanced": 0,
              "hysteresis_blocked": 0, "skipped": 0, "failed": 0}
-    async with pool.acquire() as conn:
+    async with asyncio.timeout(15), pool.acquire() as conn:
         candidates = await device_service.list_devices_needing_rebalance(
             conn, limit=batch,
         )
 
-    if not candidates:
-        log.info("nightly_rebalance: устройств-кандидатов нет")
-        return {"ok": True, "elapsed_s": 0, **stats}
+    resolve_cache = {}
+    plan_locks = {}
 
-    log.info("nightly_rebalance: старт, кандидатов=%d, batch=%d, hysteresis=%s",
-             len(candidates), batch, config.SMART_ROUTING_HYSTERESIS_ENABLED)
-
-    # Кэш резолвов по plan_id — за прогон один и тот же план встречается
-    # многократно, DB-круг ронять смысла нет. Гистерезис применяется per-device
-    # (зависит от assigned + device traffic), поэтому НЕ кэшируется.
-    resolve_cache: dict[int, list[int]] = {}
-
-    for dev in candidates:
-        stats["scanned"] += 1
-        device_id = dev["id"]
-        plan_id = int(dev["plan_id"])
+    async def apply(dev):
+        device_id, plan_id = dev["id"], int(dev["plan_id"])
         assigned = list(dev["assigned_server_ids"] or [])
-        try:
+        # One lookup per plan, including when several devices share a cold cache.
+        async with plan_locks.setdefault(plan_id, asyncio.Lock()):
             if plan_id not in resolve_cache:
-                async with pool.acquire() as conn:
-                    resolve_cache[plan_id] = await _ss.resolve_servers_for_plan(
-                        conn, plan_id,
-                    )
-            raw_new_ids = resolve_cache[plan_id]
-
-            # 8.3.2: гистерезис + ping-pong защита. Работает per-device, потому
-            # что зависит от assigned этого device'а и его трафика. Возвращает
-            # финальный set (возможно = assigned, тогда rebalance не сработает).
-            if assigned and raw_new_ids and config.SMART_ROUTING_HYSTERESIS_ENABLED:
-                async with pool.acquire() as conn:
-                    new_ids = await _ss.apply_hysteresis_filter(
-                        conn, plan_id, raw_new_ids, assigned,
-                        device_id=device_id,
-                    )
-            else:
-                new_ids = raw_new_ids
-
-            # Дёшёвый short-circuit: если финальный резолв совпал с assigned —
-            # rebalance не нужен, только touch last_rebalanced_at.
-            if assigned and set(new_ids) == set(assigned):
-                async with pool.acquire() as conn:
-                    await conn.execute(
-                        "UPDATE devices SET last_rebalanced_at = NOW() WHERE id = $1",
-                        device_id,
-                    )
-                # Отличаем «резолв и так совпал» от «гистерезис заблокировал».
-                if raw_new_ids and set(raw_new_ids) != set(assigned):
-                    stats["hysteresis_blocked"] += 1
-                else:
-                    stats["no_op"] += 1
-                continue
-
-            # Пустой резолв — тариф без биндингов; rebalance_device вернёт
-            # skipped=True с reason'ом. touch метку чтобы не долбить его
-            # в каждый прогон. Админ увидит через метрики что план сломан.
-            async with pool.acquire() as conn:
-                # Передаём УЖЕ отфильтрованный гистерезисом new_ids, чтобы
-                # rebalance_device не звал resolve повторно и не откатывал
-                # решение фильтра.
-                result = await device_service.rebalance_device(
-                    conn, device_id, actor="nightly",
-                    resolved_ids=new_ids if raw_new_ids else None,
-                )
+                try:
+                    async with pool.acquire() as conn:
+                        resolve_cache[plan_id] = await _ss.resolve_servers_for_plan(conn, plan_id)
+                except Exception as exc:
+                    log.error("rebalance resolve plan=%d cause=%s", plan_id, type(exc).__name__)
+                    resolve_cache[plan_id] = None
+            raw = resolve_cache[plan_id]
+        if raw is None:
+            raise RuntimeError("plan lookup failed")
+        async with pool.acquire() as conn:
+            selected = raw
+            if assigned and raw and config.SMART_ROUTING_HYSTERESIS_ENABLED:
+                selected = await _ss.apply_hysteresis_filter(conn, plan_id, raw, assigned, device_id=device_id)
+            if assigned and set(selected) == set(assigned):
+                await conn.execute("UPDATE devices SET last_rebalanced_at = NOW() WHERE id = $1", device_id)
+                return "hysteresis_blocked" if raw and set(raw) != set(assigned) else "no_op"
+            result = await device_service.rebalance_device(
+                conn, device_id, actor="nightly", resolved_ids=selected if raw else None)
             if result.get("skipped"):
-                stats["skipped"] += 1
-                async with pool.acquire() as conn:
-                    await conn.execute(
-                        "UPDATE devices SET last_rebalanced_at = NOW() WHERE id = $1",
-                        device_id,
-                    )
-            elif result.get("added") or result.get("removed"):
-                stats["rebalanced"] += 1
-            else:
-                stats["no_op"] += 1
-        except Exception as e:
-            stats["failed"] += 1
-            log.warning("nightly_rebalance device_id=%s failed: %s",
-                        device_id, e)
+                await conn.execute("UPDATE devices SET last_rebalanced_at = NOW() WHERE id = $1", device_id)
+                return "skipped"
+            return "rebalanced" if result.get("added") or result.get("removed") else "no_op"
 
-    elapsed = time.monotonic() - started
-    log.info("nightly_rebalance: %s за %.2fs", stats, elapsed)
-    try:
-        metrics.arq_job_duration_seconds.labels(
-            job_name="nightly_rebalance"
-        ).observe(elapsed)
-        metrics.arq_jobs_total.labels(
-            job_name="nightly_rebalance",
-            result="ok" if not stats["failed"] else "partial",
-        ).inc()
-    except Exception:
-        pass
-    return {"ok": True, "elapsed_s": round(elapsed, 2), **stats}
+    return await _device_batch(ctx, candidates, "nightly_rebalance", apply, stats, started)
 
 
 async def resync_plan_assignments(ctx, plan_id: int) -> dict:
@@ -531,58 +537,25 @@ async def resync_plan_assignments(ctx, plan_id: int) -> dict:
     stats = {"plan_id": int(plan_id), "scanned": 0, "no_op": 0,
              "resynced": 0, "skipped": 0, "failed": 0}
 
-    async with pool.acquire() as conn:
+    async with asyncio.timeout(15), pool.acquire() as conn:
         direct_ids, pools = await _ss.plan_routing_data(conn, int(plan_id))
         candidates = await device_service.list_plan_devices_for_resync(
             conn, int(plan_id), limit=batch,
         )
 
-    if not candidates:
-        log.info("resync_plan_assignments: plan_id=%s — устройств нет", plan_id)
-        return {"ok": True, "elapsed_s": 0, **stats}
-
-    log.info("resync_plan_assignments: plan_id=%s старт, устройств=%d, direct=%s, пулов=%d",
-             plan_id, len(candidates), direct_ids, len(pools))
-
-    for dev in candidates:
-        stats["scanned"] += 1
-        device_id = dev["id"]
+    async def apply(dev):
         assigned = list(dev["assigned_server_ids"] or [])
-        try:
-            sticky = _ss.sticky_resolution(assigned, direct_ids, pools)
-            # Short-circuit: состав не изменился → ничего не трогаем.
-            if assigned and set(sticky) == set(assigned):
-                stats["no_op"] += 1
-                continue
-            async with pool.acquire() as conn:
-                result = await device_service.rebalance_device(
-                    conn, device_id, actor="resync",
-                    resolved_ids=sticky if sticky else None,
-                )
-            if result.get("skipped"):
-                stats["skipped"] += 1
-            elif result.get("added") or result.get("removed") or result.get("deferred_remove"):
-                stats["resynced"] += 1
-            else:
-                stats["no_op"] += 1
-        except Exception as e:
-            stats["failed"] += 1
-            log.warning("resync_plan_assignments plan_id=%s device_id=%s failed: %s",
-                        plan_id, device_id, e)
+        sticky = _ss.sticky_resolution(assigned, direct_ids, pools)
+        if assigned and set(sticky) == set(assigned):
+            return "no_op"
+        async with pool.acquire() as conn:
+            result = await device_service.rebalance_device(
+                conn, dev["id"], actor="resync", resolved_ids=sticky if sticky else None)
+        if result.get("skipped"):
+            return "skipped"
+        return "resynced" if any(result.get(k) for k in ("added", "removed", "deferred_remove")) else "no_op"
 
-    elapsed = time.monotonic() - started
-    log.info("resync_plan_assignments: plan_id=%s %s за %.2fs", plan_id, stats, elapsed)
-    try:
-        metrics.arq_job_duration_seconds.labels(
-            job_name="resync_plan_assignments"
-        ).observe(elapsed)
-        metrics.arq_jobs_total.labels(
-            job_name="resync_plan_assignments",
-            result="ok" if not stats["failed"] else "partial",
-        ).inc()
-    except Exception:
-        pass
-    return {"ok": True, "elapsed_s": round(elapsed, 2), **stats}
+    return await _device_batch(ctx, candidates, "resync_plan_assignments", apply, stats, started)
 
 
 _RECONCILE_LOCK_KEY = "arq:lock:reconcile_pending_payments"
@@ -717,6 +690,43 @@ async def shutdown(ctx) -> None:
     pool = ctx.get("db")
     if pool is not None:
         await pool.close()
+
+
+async def _assignment_start(ctx):
+    for name in ("httpx", "httpcore", "asyncssh"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+    async with asyncio.timeout(10):
+        ctx["db"] = await db.get_pool()
+        await ctx["db"].fetchval("SELECT 1")
+    ctx.update(assignment_worker=True, device_slots=asyncio.Semaphore(5),
+               panel_slots=asyncio.Semaphore(10), device_locks=WeakValueDictionary(),
+               panel_locks=WeakValueDictionary())
+    log.info("assignment worker ready queue=%s", arq_client.ASSIGN_QUEUE)
+
+
+async def _assignment_stop(ctx):
+    from core import http_client
+    async with asyncio.timeout(10):
+        await http_client.close_xray_client()
+        await db.close_pool()
+
+
+class AssignmentWorkerSettings:
+    """Isolated manual assignments only. No inherited cron, billing, bots or metrics listener."""
+    redis_settings = arq_client._redis_settings()
+    queue_name = arq_client.ASSIGN_QUEUE
+    health_check_key = arq_client.ASSIGN_HEARTBEAT
+    health_check_interval = 5
+    functions = [nightly_rebalance, resync_plan_assignments]
+    cron_jobs = []
+    on_startup = _assignment_start
+    on_shutdown = _assignment_stop
+    max_jobs = 2
+    job_timeout = 300
+    keep_result = 0  # Stable in-flight IDs. Separate sanitized reports expire in an hour.
+    max_tries = 1
+    retry_jobs = False
+    timezone = UTC
 
 
 class WorkerSettings:

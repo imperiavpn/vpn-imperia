@@ -9,6 +9,7 @@ Redis).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from arq import create_pool
@@ -37,11 +38,54 @@ async def get_pool():
     return _pool
 
 
+# Isolated queue. Never let the limited admin worker consume payment or cron jobs.
+ASSIGN_QUEUE = "imperia:assignments:v1"
+ASSIGN_HEARTBEAT = ASSIGN_QUEUE + ":health"
+ASSIGN_JOBS = {"nightly_rebalance", "resync_plan_assignments"}
+
+
+class AssignmentUnavailable(RuntimeError):
+    """Safe, operator-facing error without credentials or raw connection details."""
+
+
+async def require_assignment_worker():
+    try:
+        async with asyncio.timeout(4):
+            redis = await get_pool()
+            if await redis.pttl(ASSIGN_HEARTBEAT) > 0:
+                return redis
+    except Exception as exc:
+        log.error("assignments heartbeat failure cause=%s", type(exc).__name__)
+        raise AssignmentUnavailable("Не удалось проверить воркер назначений. Проверьте Redis.") from exc
+    log.error("assignments heartbeat missing")
+    raise AssignmentUnavailable("Воркер назначений недоступен. Проверьте imperia-assignments.service.")
+
+
+async def enqueue_assignment(job_name, **kwargs):
+    if job_name not in ASSIGN_JOBS:
+        raise ValueError("unexpected assignment job")
+    redis = await require_assignment_worker()
+    identity = f"{ASSIGN_QUEUE}:{job_name}:{int(kwargs.get('plan_id', 0))}"
+    try:
+        async with asyncio.timeout(4):
+            job = await redis.enqueue_job(job_name, _queue_name=ASSIGN_QUEUE, _job_id=identity,
+                                          _expires=3600, **kwargs)
+    except Exception as exc:
+        log.error("assignments enqueue job=%s cause=%s", identity, type(exc).__name__)
+        raise AssignmentUnavailable("Redis не подтвердил постановку задачи. Проверьте журнал воркера.") from exc
+    if job is None:
+        log.warning("assignments duplicate job=%s", identity)
+        raise AssignmentUnavailable("Эта задача уже в очереди или выполняется.")
+    return job
+
+
 async def enqueue(job_name: str, *args, **kwargs):
     """Поставить задачу в очередь. Fail-soft: при любой ошибке (Redis лёг,
     сеть) логируем WARNING и возвращаем None — вызывающий поток продолжает
     работу. Возвращает arq Job или None."""
     try:
+        if job_name in ASSIGN_JOBS:
+            return await enqueue_assignment(job_name, **kwargs)
         pool = await get_pool()
         return await pool.enqueue_job(job_name, *args, **kwargs)
     except Exception as e:

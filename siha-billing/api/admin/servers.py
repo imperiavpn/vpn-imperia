@@ -53,19 +53,24 @@ _BG_TASKS: set = set()
 _PROVISION_VERBS = frozenset({"make-exit", "link-origin", "make-lifeline", "migrate-sockets", "status"})
 
 
-async def _enqueue_resync_plans(plan_ids) -> int:
-    """Fire-and-forget enqueue липкого ресинка assigned для набора тарифов
-    (пропагация изменения конфигурации). Дедуп по plan_id. Fail-soft: enqueue
-    никогда не роняет сохранение (arq_client.enqueue уже глотает ошибки)."""
-    uniq = {int(p) for p in (plan_ids or [])}
-    if not uniq:
-        return 0
+async def _queue_plans(plan_ids):
     from core import arq_client
-    n = 0
-    for pid in uniq:
-        if await arq_client.enqueue("resync_plan_assignments", plan_id=pid):
-            n += 1
-    return n
+
+    async def one(pid):
+        try:
+            job = await arq_client.enqueue_assignment("resync_plan_assignments", plan_id=pid)
+            return {"id":pid, "ok":True, "job":job.job_id}
+        except arq_client.AssignmentUnavailable as exc:
+            log.error("resync plan=%s not queued: %s", pid, exc)
+            return {"id":pid, "ok":False, "error":str(exc)}
+
+    return await node_orchestrator.run_bulk(
+        sorted({int(pid) for pid in plan_ids}), one, operation="resync.enqueue", total=15, limit=5,
+        failure=lambda pid, reason: dict(id=pid, ok=False, error=reason))
+
+
+async def _enqueue_resync_plans(plan_ids) -> int:
+    return sum(row["ok"] for row in await _queue_plans(plan_ids or []))
 
 
 @router.get("/api/servers")
@@ -732,8 +737,9 @@ async def api_servers_set_panel_proxy_all(request: Request):
     allow_ip = (node_cfg.PANEL_PROXY_MASTER_IP or "").strip()
     who = audit_log.admin_who(request)
     import secrets as _secrets
-    async with request.app.state.db.acquire() as conn:
-        rows = await conn.fetch("SELECT id, name, panel_proxy_path FROM servers ORDER BY id")
+    async with asyncio.timeout(8), request.app.state.db.acquire() as conn:
+        rows = await conn.fetch("SELECT id, name, host, ssh_port, panel_proxy_path FROM servers ORDER BY id")
+    per_node = max(node_cfg.NODE_BULK_PER_NODE_TIMEOUT, node_orchestrator._bulk_timeout())
 
     async def _one(row) -> dict:
         sid = int(row["id"])
@@ -745,19 +751,20 @@ async def api_servers_set_panel_proxy_all(request: Request):
             # КОРОТКИЙ пер-нода предел (НЕ NODE_PROVISION_TIMEOUT=150с): ноды параллельны,
             # зависшая/недоступная не должна тянуть весь запрос за таймаут прокси (→ HTML-504
             # → «Unexpected token '<'» на фронте). Живая нода отвечает <10с.
-            async with asyncio.timeout(node_cfg.NODE_BULK_PER_NODE_TIMEOUT):
+            async with asyncio.timeout(per_node):
                 res = await node_orchestrator.push_panel_proxy(
-                    sid, proxy_path, allow_ip, dry_run=dry_run, remove=remove, actor=who)
+                    sid, proxy_path, allow_ip, dry_run=dry_run, remove=remove, actor=who, server=row)
             return {"server_id": sid, "name": name, "ok": bool(res.get("ok")),
                     "msg": (res.get("error") or (res.get("data") or {}).get("msg")
                             or ("dry-run: план построен" if dry_run else "готово"))}
         except TimeoutError:
+            log.error("panel_proxy timeout server=%s", sid)
             return {"server_id": sid, "name": name, "ok": False,
-                    "msg": f"таймаут >{node_cfg.NODE_BULK_PER_NODE_TIMEOUT}с (нода недоступна?)"}
-        except Exception as e:                            # noqa: BLE001 — одна нода не валит остальные
-            return {"server_id": sid, "name": name, "ok": False, "msg": f"ошибка: {e}"}
+                    "msg": f"таймаут >{per_node:g}с (нода недоступна?)"}
 
-    results = list(await asyncio.gather(*[_one(r) for r in rows])) if rows else []
+    results = await node_orchestrator.run_bulk(
+        rows, _one, operation="panel-proxy-all",
+        failure=lambda row, error: dict(server_id=row["id"], name=row["name"], ok=False, msg=error))
     ok_count = sum(1 for r in results if r["ok"])
     await audit_log.log_action_bounded(
         request.app.state.db, who, "server.set_panel_proxy_all",
@@ -783,13 +790,16 @@ async def api_sub_cache_flush_all(request: Request):
     from stores import sub_cache
     who = audit_log.admin_who(request)
     try:
-        n = await sub_cache.mark_all_stale_response()
+        report = await sub_cache.flush_response_report()
         await audit_log.log_action_bounded(
             request.app.state.db, who, "sub_cache.flush_all",
-            target="all", details={"marked": int(n)},
-            timeout=node_cfg.NODE_AUDIT_TIMEOUT)
-        return {"status": "ok", "marked": int(n),
-                "msg": f"Помечено несвежими {n} записей — пересоберутся постепенно (serve-stale)."}
+            target="all", details=report, timeout=node_cfg.NODE_AUDIT_TIMEOUT)
+        ok = report["complete"] and not report["failed"]
+        msg = (f"Помечено несвежими {report['marked']}, ошибок {report['failed']}. "
+               f"Обновлено или истекло во время проверки {report['changed']}.")
+        if not report["complete"]:
+            msg += " Сброс прерван. Проверьте доступность Redis и журнал админки."
+        return {"status": "ok" if ok else "error", **report, "msg": msg}
     except Exception as e:
         log.exception("sub-cache flush-all failed: %s", e)
         return {"status": "error", "msg": f"Внутренняя ошибка: {e}"}
@@ -1157,10 +1167,9 @@ async def api_nodes_update_agents(request: Request):
             result = await node_orchestrator.update_all_agents(actor=who)
             if result.get("code") == "select_agent_token":
                 return {"status": "error", "code": result["code"], "msg": result["error"]}
-            # Каскад к БЕКАМ: обновить их агент через exit (IP бека заблокирован для мастера).
-            bek = await node_orchestrator.update_bek_agents_all(actor=who)
-        result["bek_results"] = bek.get("results", [])
-        bek_upd, bek_fail = bek.get("updated", 0), bek.get("failed", 0)
+        backs = result.get("bek_results", [])
+        bek_fail = sum(not b["ok"] for b in backs)
+        bek_upd = len(backs) - bek_fail
         await audit_log.log_action_bounded(
             request.app.state.db, who, "nodes.update_agents",
             details={"updated": result.get("updated"), "failed": result.get("failed"),
@@ -1550,22 +1559,16 @@ async def api_rebalance_run(request: Request):
     повторно. Fire-and-forget: прогресс в логах sihaworker (`[SmartRouting]…`)."""
     if not _is_authed(request):
         return _need_login_json()
+    from core import arq_client
     try:
-        from core import arq_client
-        job = await arq_client.enqueue("nightly_rebalance", manual=True)
-        async with request.app.state.db.acquire() as conn:
-            await audit_log.log_action(
-                conn, audit_log.admin_who(request),
-                "rebalance.run_all",
-                target="all_devices",
-                details={"queued": bool(job),
-                         "job_id": getattr(job, "job_id", None)},
-            )
-        if not job:
-            return {"status": "error",
-                    "msg": "Не удалось поставить задачу (Redis недоступен?)"}
-        return {"status": "ok", "queued": True,
-                "msg": "Ребаланс запущен в фоне. Прогресс — в логах sihaworker."}
+        job = await arq_client.enqueue_assignment("nightly_rebalance", manual=True)
+        await audit_log.log_action_bounded(
+            request.app.state.db, audit_log.admin_who(request), "rebalance.run_all",
+            target="all_devices", details={"queued": True, "job_id": job.job_id})
+        return {"status":"ok", "queued":True, "job":job.job_id,
+                "msg":"Ребаланс поставлен в очередь. Результат — в журнале аудита."}
+    except arq_client.AssignmentUnavailable as exc:
+        return {"status":"error", "queued":False, "msg":str(exc)}
     except Exception as e:
         log.exception("api_rebalance_run failed: %s", e)
         return {"status": "error", "msg": f"Внутренняя ошибка: {e}"}
@@ -1581,22 +1584,26 @@ async def api_resync_run(request: Request):
     кнопка — прогнать вручную после серии правок. Enqueue по каждому тарифу."""
     if not _is_authed(request):
         return _need_login_json()
+    from core import arq_client
     try:
-        async with request.app.state.db.acquire() as conn:
-            plan_rows = await conn.fetch("SELECT id FROM plans")
-        plan_ids = [int(r["id"]) for r in plan_rows]
-        n = await _enqueue_resync_plans(plan_ids)
-        async with request.app.state.db.acquire() as conn:
-            await audit_log.log_action(
-                conn, audit_log.admin_who(request),
-                "resync.run_all", target="all_plans",
-                details={"plans": len(plan_ids), "queued": n},
-            )
-        if not n:
-            return {"status": "error",
-                    "msg": "Не удалось поставить задачи (Redis недоступен?)"}
-        return {"status": "ok", "queued": True,
-                "msg": f"Пере-синк запущен для {n} тариф(ов). Прогресс — в логах sihaworker."}
+        await arq_client.require_assignment_worker()
+        async with asyncio.timeout(8), request.app.state.db.acquire() as conn:
+            plan_ids = await conn.fetch("SELECT id FROM plans ORDER BY id")
+        if not plan_ids:
+            return {"status": "ok", "queued": False, "msg": "Тарифов пока нет. Синхронизировать нечего."}
+        report = await _queue_plans([r["id"] for r in plan_ids])
+        n = sum(row["ok"] for row in report)
+        await audit_log.log_action_bounded(
+            request.app.state.db, audit_log.admin_who(request), "resync.run_all",
+            target="all_plans", details={"plans":len(report), "queued":n,
+            "failed":[row["id"] for row in report if not row["ok"]]})
+        errors = [f"#{row['id']} — {row['error']}" for row in report if not row["ok"]]
+        msg = f"В очередь поставлено {n} из {len(report)} тарифов. Результаты — в журнале аудита."
+        if errors:
+            msg += "\n" + "\n".join(errors[:10])
+        return {"status":"error" if errors else "ok", "queued":bool(n), "results":report, "msg":msg}
+    except arq_client.AssignmentUnavailable as exc:
+        return {"status":"error", "queued":False, "msg":str(exc)}
     except Exception as e:
         log.exception("api_resync_run failed: %s", e)
         return {"status": "error", "msg": f"Внутренняя ошибка: {e}"}

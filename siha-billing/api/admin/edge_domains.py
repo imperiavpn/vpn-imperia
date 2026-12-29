@@ -433,14 +433,15 @@ async def api_edge_domain_preflight(request: Request):
                 "msg": "Нет целей для проверки. Добавь цели домена или проверь кандидатов (scope=candidates)."}
     for t in targets:
         t["name"] = "мастер" if t["is_master"] else name_by_sid.get(t.get("server_id"), t["ip"])
-    results=[]
-    async with request.app.state.db.acquire() as conn:
-        for t in targets:
-            try:
-                await edge_flow.verify(conn,d,[t],edge_flow.upstream(state["items"]))
-                results.append(dict(t,ok=True,status="ok",reason="TLS и адрес отправителя проверены"))
-            except ValueError as exc:
-                results.append(dict(t,ok=False,status="proxy_fail",reason=str(exc)))
+    # Use one snapshot. Do not retain a pool connection during SSH or HTTPS probes.
+    by_id = {int(s["id"]): s for s in servers}
+
+    async def verify_target(target):
+        await edge_flow.verify(None, d, [target], edge_flow.upstream(state["items"]), servers=by_id)
+
+    results = await edge_preflight.run_preflight(
+        d["name"], targets, purpose=d["purpose"], sub_path=d.get("sub_path") or "",
+        verify_target=verify_target, concurrency=10, timeout=65)
     summary = edge_preflight.summarize(results)
     async with request.app.state.db.acquire() as conn:
         await audit_log.log_action(

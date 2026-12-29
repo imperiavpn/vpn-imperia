@@ -15,6 +15,7 @@ BYPASS-логика (старая, на bypass_ips) убрана — её зам
 
 import asyncio
 import contextvars
+from contextlib import contextmanager
 import json
 import logging
 import os
@@ -37,6 +38,45 @@ from stores.server_store import get_active_servers, server_load_map_cached
 
 warnings.filterwarnings("ignore", message="Unverified HTTPS request")
 log = logging.getLogger(__name__)
+
+
+# Only the assignment worker sets this context. Regular /sub and admin calls
+# retain their existing budgets, return types and retry policy.
+_assignment = contextvars.ContextVar("assignment_panels", default=None)
+
+
+@contextmanager
+def assignment_panels(slots, failures, locks=None):
+    token = _assignment.set((slots, failures, locks if locks is not None else {}))
+    try:
+        yield
+    finally:
+        _assignment.reset(token)
+
+
+def assignment_failure(server, phase, cause):
+    ctx = _assignment.get()
+    if ctx is not None:
+        ctx[1].append({"server_id":server["id"], "step":phase, "cause":cause})
+        log.warning("assignment panel=%s step=%s cause=%s", server["id"], phase, cause)
+
+
+async def assignment_gather(servers, work, phase, fallback, *, timeout=15):
+    slots, _, locks = _assignment.get()
+
+    async def one(server):
+        # Wait for the individual panel before claiming a global slot. Concurrent
+        # devices must not race each other on a read-modify-write of the same inbound.
+        lock = locks.setdefault(server["id"], asyncio.Lock())
+        async with lock, slots, asyncio.timeout(timeout):
+            return await work(server)
+
+    results = await asyncio.gather(*(one(s) for s in servers), return_exceptions=True)
+    for i, value in enumerate(results):
+        if isinstance(value, BaseException):
+            assignment_failure(servers[i], phase, type(value).__name__)
+            results[i] = fallback(servers[i])
+    return results
 
 
 def _lldiag_on() -> bool:
@@ -2388,6 +2428,7 @@ async def add_client_to_all_servers(client_uuid: str, email: str,
         auth = await get_auth_kwargs(client, server)
         if not auth:
             log.warning("Пропускаю %s — нет авторизации", server["name"])
+            assignment_failure(server, "add", "auth")
             return [], server["id"]
         try:
             mode = await _detect_mode(client, base_url, auth, server)
@@ -2419,6 +2460,7 @@ async def add_client_to_all_servers(client_uuid: str, email: str,
                     limits=server_limits,
                 )
                 if not ok:
+                    assignment_failure(server, "add", "attachments")
                     await log_error(
                         "Не удалось зарегистрировать клиента (v3.2)",
                         source="xray_api", server_name=server.get("name"),
@@ -2427,6 +2469,7 @@ async def add_client_to_all_servers(client_uuid: str, email: str,
                     )
                     return [], server["id"]
                 if err.startswith("flow-sync-failed:"):
+                    assignment_failure(server, "add", "flow")
                     # attach прошёл — не роняем ноду из-за косметического сбоя flow.
                     await log_error(
                         "Flow не синхронизирован (привязки применены, ссылки отданы)",
@@ -2436,6 +2479,7 @@ async def add_client_to_all_servers(client_uuid: str, email: str,
                     )
                 panel_links, link_err = await _v32_get_links(client, base_url, auth, email)
                 if link_err:
+                    assignment_failure(server, "add", "links")
                     _note_link_failure(server, email, link_err)
                 return _apply_overrides_to_links(
                     panel_links, server, inbounds, overrides,
@@ -2452,6 +2496,7 @@ async def add_client_to_all_servers(client_uuid: str, email: str,
                     if not ok:
                         fails.append(f"inbound={inb['id']}: {err}")
                 if fails:
+                    assignment_failure(server, "add", "inbounds")
                     await log_error(
                         "Часть addClient'ов не удалась (legacy)",
                         source="xray_api", server_name=server.get("name"),
@@ -2465,6 +2510,7 @@ async def add_client_to_all_servers(client_uuid: str, email: str,
                     eligible_fresh or eligible, overrides,
                 ), None
         except Exception as e:
+            assignment_failure(server, "add", type(e).__name__)
             log.error("Ошибка Xray на %s: %s", server["name"], e)
             await log_error(
                 "Ошибка при добавлении клиента",
@@ -2473,9 +2519,10 @@ async def add_client_to_all_servers(client_uuid: str, email: str,
             )
             return [], server["id"]
 
-    results = await asyncio.gather(
-        *[_process_one(s) for s in servers], return_exceptions=False,
-    )
+    if _assignment.get() is not None:
+        results = await assignment_gather(servers, _process_one, "add", lambda s: ([], s["id"]))
+    else:
+        results = await asyncio.gather(*[_process_one(s) for s in servers], return_exceptions=False)
     gathered: list[str] = []
     failed_ids: list[int] = []
     for links_part, fail_id in results:
@@ -2541,20 +2588,25 @@ async def remove_client_by_email(email: str,
         base_url = _base_url(server)
         auth = await get_auth_kwargs(client, server)
         if not auth:
+            assignment_failure(server, "remove", "auth")
             return server["id"]
         try:
             mode = await _detect_mode(client, base_url, auth, server)
             if mode == MODE_V32:
                 ok, err = await _v32_delete(client, base_url, auth, email)
                 if not ok:
+                    assignment_failure(server, "remove", "delete")
                     log.info("%s: delete %s: %s", server["name"], email, err)
             else:
                 inbounds = await _fetch_inbounds(client, base_url, auth, server["name"])
                 for inb in inbounds:
                     for u in _uuids_with_email(inb, email):
-                        await _legacy_delete(client, base_url, auth, inb["id"], u)
+                        deleted = await _legacy_delete(client, base_url, auth, inb["id"], u)
+                        if _assignment.get() is not None and not deleted[0]:
+                            assignment_failure(server, "remove", "legacy_delete")
             return None
         except Exception as e:
+            assignment_failure(server, "remove", type(e).__name__)
             log.error("Ошибка удаления Xray на %s: %s", server["name"], e)
             await log_error(
                 "Ошибка при удалении клиента (по email)",
@@ -2563,9 +2615,10 @@ async def remove_client_by_email(email: str,
             )
             return server["id"]
 
-    results = await asyncio.gather(
-        *[_process_one(s) for s in servers], return_exceptions=False,
-    )
+    if _assignment.get() is not None:
+        results = await assignment_gather(servers, _process_one, "remove", lambda s: s["id"])
+    else:
+        results = await asyncio.gather(*[_process_one(s) for s in servers], return_exceptions=False)
     return [sid for sid in results if sid is not None]
 
 
@@ -2772,6 +2825,7 @@ async def _client_links_for_server(
     base_url = _base_url(server)
     auth = await get_auth_kwargs(client, server)
     if not auth:
+        assignment_failure(server, "links", "auth")
         return []
     try:
         mode = await _detect_mode(client, base_url, auth, server)
@@ -2802,6 +2856,7 @@ async def _client_links_for_server(
                 version=version,
             )
             if not ok:
+                assignment_failure(server, "links", "attachments")
                 await log_error(
                     "Не удалось синхронизировать привязки клиента (v3.2)",
                     source="xray_api", server_name=server.get("name"),
@@ -2821,6 +2876,7 @@ async def _client_links_for_server(
                 )
             panel_links, link_err = await _v32_get_links(client, base_url, auth, email)
             if link_err:
+                assignment_failure(server, "links", "fetch")
                 _note_link_failure(server, email, link_err)
             return _apply_overrides_to_links(
                 panel_links, server, inbounds, overrides, apply_client_stream,
@@ -2835,6 +2891,7 @@ async def _client_links_for_server(
                         client, base_url, auth, inb["id"], client_uuid, e,
                     )
                     if not ok:
+                        assignment_failure(server, "links", "legacy_add")
                         log.info(
                             "%s: addClient(legacy) inbound=%s: %s",
                             server["name"], inb["id"], err,
@@ -2847,6 +2904,7 @@ async def _client_links_for_server(
                 eligible = [inb for inb in inbounds_fresh if inb.get("id") in fresh_ids] or eligible
             return _build_links(client_uuid, email, server, eligible, overrides)
     except Exception as e:
+        assignment_failure(server, "links", type(e).__name__)
         # Транзиентный таймаут/сбой панели дальней ноды — ОЖИДАЕМ и само-лечится
         # (нода выпадает из выдачи, вернётся на рефреше; /sub отдаёт кэш) → WARNING,
         # не ERROR, чтобы журнал ошибок не засорялся. Реальные сбои — ERROR как было.
@@ -2974,13 +3032,21 @@ async def get_client_links_from_all_servers(client_uuid: str, email: str,
     await _set_template_cs_ctx()        # карта правок шаблонов (@tpl) → contextvar на сборку
     servers = await _resolve_servers(servers_filter)
     client = await http_client.get_xray_client()
-    results = await _gather_server_links_capped(
-        [_client_links_for_server(client, s, client_uuid=client_uuid,
-                                  email=email, tariff=tariff, overrides=overrides,
-                                  plain_client_stream=plain_cs, err_ctx=err_ctx)
-         for s in servers],
-        _server_fetch_budget(),
-    )
+    def fetch_links(s):
+        return _client_links_for_server(client, s, client_uuid=client_uuid, email=email,
+                                        tariff=tariff, overrides=overrides,
+                                        plain_client_stream=plain_cs, err_ctx=err_ctx)
+
+    budget = _server_fetch_budget()
+    if _assignment.get() is not None:
+        token = _PANEL_TIMEOUT_OVERRIDE.set(_sub_links_timeout())
+        try:
+            results = await assignment_gather(servers, fetch_links, "links", lambda s: None,
+                                              timeout=budget if budget > 0 else 15)
+        finally:
+            _PANEL_TIMEOUT_OVERRIDE.reset(token)
+    else:
+        results = await _gather_server_links_capped([fetch_links(s) for s in servers], budget)
     gathered: list[str] = []
     for part in results:
         if part:                       # None = нода вышла за бюджет (дропнута)
@@ -3457,9 +3523,10 @@ async def bulk_toggle_on_all_servers(emails: list[str], enable: bool,
     if not servers:
         return 0, []
     op = bulk_enable_clients if enable else bulk_disable_clients
-    results = await asyncio.gather(
-        *(op(s, emails) for s in servers), return_exceptions=True,
-    )
+    if _assignment.get() is not None:
+        results = await assignment_gather(servers, lambda s: op(s, emails), "toggle", lambda s: (0, "failed"))
+    else:
+        results = await asyncio.gather(*(op(s, emails) for s in servers), return_exceptions=True)
     accepted = 0
     failed_ids: list[int] = []
     for srv, res in zip(servers, results, strict=False):

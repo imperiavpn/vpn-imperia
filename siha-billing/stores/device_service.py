@@ -2322,6 +2322,7 @@ async def _current_hosting_server_ids(email: str, active_only: bool = True) -> s
         base_url = xray_api._base_url(server)
         auth = await xray_api.get_auth_kwargs(client, server)
         if not auth:
+            xray_api.assignment_failure(server, "hosting", "auth")
             return None
         try:
             mode = await xray_api._detect_mode(client, base_url, auth, server)
@@ -2330,6 +2331,7 @@ async def _current_hosting_server_ids(email: str, active_only: bool = True) -> s
                     client, base_url, auth, email,
                 )
                 if err:
+                    xray_api.assignment_failure(server, "hosting", "lookup")
                     return None
                 return server["id"] if client_obj else None
             # legacy: клиента с суффиксом _iN — сканим все inbounds
@@ -2342,11 +2344,15 @@ async def _current_hosting_server_ids(email: str, active_only: bool = True) -> s
                     return server["id"]
             return None
         except Exception as e:
+            xray_api.assignment_failure(server, "hosting", type(e).__name__)
             log.warning("_current_hosting_server_ids %s: %s",
                         server.get("name"), e)
             return None
 
-    results = await asyncio.gather(*(_one(s) for s in servers))
+    if xray_api._assignment.get() is not None:
+        results = await xray_api.assignment_gather(servers, _one, "hosting", lambda s: None)
+    else:
+        results = await asyncio.gather(*(_one(s) for s in servers))
     return {r for r in results if r is not None}
 
 
@@ -2688,9 +2694,14 @@ async def rebalance_device(conn, device_id: str, *,
         if _added_ok and await conn.fetchval(
                 "SELECT COALESCE(is_paused, FALSE) FROM devices WHERE id = $1", device_id):
             try:
-                await xray_api.bulk_toggle_on_all_servers(
+                toggled = await xray_api.bulk_toggle_on_all_servers(
                     [email], enable=False, servers_filter=_added_ok)
+                if xray_api._assignment.get() is not None:
+                    for sid in toggled[1]:
+                        xray_api.assignment_failure({"id":sid}, "toggle", "panel")
             except Exception as e:
+                for sid in _added_ok:
+                    xray_api.assignment_failure({"id":sid}, "toggle", type(e).__name__)
                 log.warning("[Rebalance] disable paused dev=%s on added %s fail: %s",
                             device_id, sorted(_added_ok), e)
 
@@ -2715,6 +2726,8 @@ async def rebalance_device(conn, device_id: str, *,
         except Exception as e:
             log.exception("[Rebalance] remove_client_by_email failed: %s", e)
             remove_failed = list(to_instant_remove)
+            for sid in remove_failed:
+                xray_api.assignment_failure({"id":sid}, "remove", type(e).__name__)
         for sid in remove_failed:
             await xray_retry.enqueue_op(
                 conn, "remove", sid, email,
@@ -2735,6 +2748,8 @@ async def rebalance_device(conn, device_id: str, *,
         else:
             fresh_links = []
     except Exception as e:
+        for sid in new_set:
+            xray_api.assignment_failure({"id":sid}, "links", type(e).__name__)
         log.warning("[Rebalance] refresh links failed: %s (продолжаем)", e)
         fresh_links = []
 

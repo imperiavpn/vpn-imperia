@@ -706,7 +706,99 @@ def partition_agent_targets(servers: list[dict]) -> tuple[list[dict], list[dict]
     return eligible, skipped
 
 
-async def update_all_agents(*, actor: str = "admin") -> dict:
+# Process-wide cap for concurrent admin requests in the same event loop.
+_BULK_LIMIT = 8
+_bulk_slots = {}
+
+
+async def run_bulk(items, work, *, operation, failure, limit=_BULK_LIMIT, total=None):
+    """Bound queue + work time, keep input order and preserve partial reports."""
+    loop = asyncio.get_running_loop()
+    group = (loop, limit)
+    slots = _bulk_slots.setdefault(group, asyncio.Semaphore(limit))
+    deadline = loop.time() + (total if total is not None else max(1, config.NODE_PROVISION_TIMEOUT - 15))
+
+    async def one(item):
+        async with asyncio.timeout_at(deadline), slots:
+            if loop.time() >= deadline:
+                raise TimeoutError
+            return await work(item)
+
+    outcomes = await asyncio.gather(*(one(item) for item in items), return_exceptions=True)
+    for i, outcome in enumerate(outcomes):
+        if isinstance(outcome, BaseException):
+            item = items[i]
+            cause = type(outcome).__name__
+            trace = outcome.__traceback__
+            while trace and trace.tb_next:
+                trace = trace.tb_next
+            location = f"{trace.tb_frame.f_code.co_name}:{trace.tb_lineno}" if trace else "queue"
+            target = item.get("id", item.get("server_id")) if hasattr(item, "get") else item
+            log.error("bulk op=%s target=%s index=%d cause=%s location=%s", operation, target, i, cause, location)
+            reason = ("Истёк лимит времени. Проверьте состояние перед повтором."
+                      if isinstance(outcome, TimeoutError) else f"Ошибка операции ({cause})")
+            outcomes[i] = failure(item, reason)
+    return outcomes
+
+
+def _node_row(srv):
+    return {"server_id": srv.get("id"), "name": _agent_target_name(srv)}
+
+
+def _failed_node(srv, reason):
+    return {**_node_row(srv), "ok": False, "error": reason, "msg": reason}
+
+
+def _relay_spec(srv, verb, options):
+    spec = {"bek_host": str(srv["bek_host"]).strip(), "bek_ssh_port": int(srv.get("bek_ssh_port") or 22)}
+    if verb == "update-agent":
+        url = (config.NODE_BEK_DEPLOY_BASE_URL or config.NODE_DEPLOY_BASE_URL or "").strip()
+        if url:
+            spec["base_url"] = url
+    else:
+        spec.update(options)
+    return spec
+
+
+async def _linked_bulk(servers, verb, arg, *, include_beks=True, options=None):
+    exits = [_node_row(s) for s in servers]
+    backs = {
+        i: dict(exit_id=s["id"], exit_name=_agent_target_name(s), bek_host=s["bek_host"])
+        for i, s in enumerate(servers) if include_beks and str(s.get("bek_host") or "").strip()
+    }
+
+    def failed(i, reason):
+        log.error("bulk op=%s server=%s failure=%s", verb, servers[i]["id"], reason)
+        if "ok" not in exits[i]:
+            exits[i].update(ok=False, error=reason, msg=reason)
+        if i in backs and "ok" not in backs[i]:
+            backs[i].update(ok=False, msg=reason)
+
+    async def one(i):
+        srv, row = servers[i], exits[i]
+        # Same task holds the EXIT lock from the first command to the last relay.
+        async with node_ssh.sequence(srv):
+            async with asyncio.timeout(_bulk_timeout()):
+                result = await node_ssh.run(srv, verb, arg)
+            row.update(ok=result.ok, msg=(result.data or {}).get("msg"), error=result.error)
+            if not result.ok:
+                log.warning("bulk op=%s server=%s exit_failed rc=%s", verb, srv["id"], getattr(result, "exit_status", None))
+            if i not in backs:
+                return
+            if not result.ok and (verb == "update-agent" or result.error):
+                backs[i].update(ok=False, skipped=True, msg="Пропущено из-за сбоя EXIT")
+                return
+            response = await _run_bek_verb_via_exit(
+                srv, verb + "-bek", _relay_spec(srv, verb, options), timeout=_bulk_timeout())
+            backs[i].update(ok=bool(response.get("ok")), msg=response.get("msg") or response.get("error"))
+            if not backs[i]["ok"]:
+                log.warning("bulk op=%s server=%s relay_failed", verb, srv["id"])
+
+    await run_bulk(range(len(servers)), one, operation=verb, failure=failed)
+    return exits, list(backs.values())
+
+
+async def update_all_agents(*, actor: str = "admin", include_beks: bool = True) -> dict:
     """Обновить node-agent (deploy/) на ВКЛЮЧЁННЫХ нодах ОДНОЙ операцией — глагол
     `update-agent` по forced-command SSH (нода сама тянет свежий тарбол с мастера
     и подменяет deploy/). Выбор раздачи задаётся в «Токены нод». Ноды обновляются параллельно,
@@ -720,7 +812,7 @@ async def update_all_agents(*, actor: str = "admin") -> dict:
     async with pool.acquire() as conn:
         default = await node_tokens.get_agent_default(conn)
         try:
-            url = node_tokens.agent_release(await node_tokens.list_db(conn),
+            url = await asyncio.to_thread(node_tokens.agent_release, await node_tokens.list_db(conn),
                                             config.APPAZ_PUBLISH_DIR_BASE, config.APPAZ_PUBLISH_BASE_URL,
                                             default=default)
         except ValueError as exc:
@@ -732,26 +824,13 @@ async def update_all_agents(*, actor: str = "admin") -> dict:
         return {"ok": False, "updated": 0, "failed": 0, "results": [], "skipped": skipped,
                 "error": "Нет включённых нод с ssh-хостом (все выключены/без адреса)."}
 
-    # Пер-нодовый потолок времени: недоступная ВКЛЮЧЁННАЯ нода не топит батч — по ней
-    # ❌ за ≤per_node, остальные доезжают (без этого ретраи одной ноды выбивали шлюзовой
-    # 504 до возврата бэкенда). Параллельно → общее время ≈ per_node, не ×N.
-    per_node = _bulk_timeout()
-
-    async def _one(srv: dict) -> dict:
-        row = {"server_id": srv.get("id"), "name": _agent_target_name(srv)}
-        try:
-            res = await asyncio.wait_for(node_ssh.run(srv, "update-agent", url), timeout=per_node)
-            return {**row, "ok": bool(res.ok), "msg": (res.data or {}).get("msg"), "error": res.error}
-        except TimeoutError:
-            return {**row, "ok": False, "msg": None, "error": f"таймаут >{per_node}с (нода недоступна?)"}
-
-    results = list(await asyncio.gather(*[_one(s) for s in eligible]))
-    failed = sum(1 for r in results if not r["ok"])
-    for r in results:
-        log.info("update_all_agents srv=%s actor=%s ok=%s err=%s",
-                 r["server_id"], actor, r["ok"], r["error"])
-    return {"ok": failed == 0, "updated": len(results) - failed,
-            "failed": failed, "results": results, "skipped": skipped}
+    results, backs = await _linked_bulk(eligible, "update-agent", url, include_beks=include_beks)
+    failed = sum(not r["ok"] for r in results)
+    bek_failed = sum(not r["ok"] for r in backs)
+    log.info("update_all_agents actor=%s exits=%d backs=%d failures=%d",
+             actor, len(results), len(backs), failed + bek_failed)
+    return {"ok": not (failed or bek_failed), "updated": len(results) - failed,
+            "failed": failed, "results": results, "skipped": skipped, "bek_results": backs}
 
 
 async def harden_ssh_all_nodes(*, dry_run: bool = False, actor: str = "admin") -> dict:
@@ -770,7 +849,7 @@ async def harden_ssh_all_nodes(*, dry_run: bool = False, actor: str = "admin") -
     if not eligible:
         return {"ok": False, "ok_count": 0, "failed": 0, "results": [], "skipped": skipped,
                 "error": "Нет включённых нод с ssh-хостом (все выключены/без адреса)."}
-    per_node = _bulk_timeout() if dry_run else max(10, min(int(config.NODE_SSH_TIMEOUT), 30))
+    per_node = _bulk_timeout()
 
     async def _one(srv: dict) -> dict:
         row = {"server_id": srv.get("id"), "name": _agent_target_name(srv)}
@@ -793,7 +872,8 @@ async def harden_ssh_all_nodes(*, dry_run: bool = False, actor: str = "admin") -
         except TimeoutError:
             return {**row, "ok": False, "error": f"таймаут >{per_node}с (нода недоступна?)"}
 
-    results = list(await asyncio.gather(*[_one(s) for s in eligible]))
+    results = await run_bulk(eligible, _one, operation="audit-ssh" if dry_run else "harden-ssh",
+                             failure=_failed_node)
     failed = sum(1 for r in results if not r["ok"])
     for r in results:
         log.info("harden_ssh_all_nodes srv=%s dry=%s actor=%s ok=%s pw=%s err=%s",
@@ -831,8 +911,7 @@ def net_stabilize_spec(*, dry_run: bool = True, detect: bool = False,
 
 
 def _bulk_timeout():
-    # HTTP handler runs EXIT and BACK waves sequentially under NODE_PROVISION_TIMEOUT.
-    # Bound each entire wave (including queue + UFW + connect) and leave time for DB work.
+    # Each link gets up to half of the handler budget per hop, including UFW and connect.
     budget = max(1, (config.NODE_PROVISION_TIMEOUT - 10) / 2)
     return min(budget, node_ssh.UFW_WINDOW + config.NODE_SSH_CONNECT_TIMEOUT + config.NODE_SSH_TIMEOUT)
 
@@ -870,9 +949,9 @@ async def _run_bek_verb_via_exit(exit_srv: dict, bek_verb: str, spec: dict, *, t
     relay = (asyncio.get_running_loop(), "relay", address)
     step = "очередь SSH"
     try:
-        async with asyncio.timeout(timeout), node_ssh._lock_for(("relay", address)):
-            await node_ssh._wait_for_window(relay)
-            async with node_ssh.sequence(exit_srv):
+        async with asyncio.timeout(timeout), node_ssh.sequence(exit_srv):
+            async with node_ssh._lock_for(("relay", address)):
+                await node_ssh._wait_for_window(relay)
                 step = "install-egress-key"
                 ik = await node_ssh.run(exit_srv, step, _spec_b64({"key": priv}))
                 if not ik.ok:
@@ -1048,35 +1127,9 @@ async def stabilize_net_all_nodes(*, dry_run: bool = True, accept_ra_off: bool =
     async with pool.acquire() as conn:
         servers = await server_store.list_servers(conn)
     eligible, skipped = partition_agent_targets(servers)
-    per_node = _bulk_timeout()
     spec = net_stabilize_spec(dry_run=dry_run, accept_ra_off=accept_ra_off)
-
-    async def _one(srv: dict) -> dict:
-        row = {"server_id": srv.get("id"), "name": _agent_target_name(srv)}
-        try:
-            res = await asyncio.wait_for(
-                node_ssh.run(srv, "net-stabilize", _spec_b64(spec)), timeout=per_node)
-            return {**row, "ok": bool(res.ok), "msg": (res.data or {}).get("msg"), "error": res.error}
-        except TimeoutError:
-            return {**row, "ok": False, "error": f"таймаут >{per_node}с (нода недоступна?)"}
-
-    results = list(await asyncio.gather(*[_one(s) for s in eligible])) if eligible else []
-
-    bek_results = []
-    if include_beks:
-        async def _bek(info: dict) -> dict:
-            row = {"exit_id": info["exit_id"], "exit_name": info["exit_name"], "bek_host": info["bek_host"]}
-            ex = await _exit_srv(info["exit_id"])
-            if not ex:
-                return {**row, "ok": False, "error": "exit-карточка не найдена"}
-            r = await _run_bek_verb_via_exit(
-                ex, "net-stabilize-bek",
-                {"bek_host": info["bek_host"], "bek_ssh_port": info["bek_ssh_port"], **spec},
-                timeout=per_node)
-            return {**row, "ok": bool(r.get("ok")), "msg": r.get("msg") or r.get("error")}
-        beks = beks_from_servers(servers)
-        bek_results = list(await asyncio.gather(*[_bek(b) for b in beks])) if beks else []
-
+    results, bek_results = await _linked_bulk(eligible, "net-stabilize", _spec_b64(spec),
+                                               include_beks=include_beks, options=spec)
     failed = sum(1 for r in results if not r["ok"]) + sum(1 for r in bek_results if not r["ok"])
     ok_count = (len(results) - sum(1 for r in results if not r["ok"])) + \
                (len(bek_results) - sum(1 for r in bek_results if not r["ok"]))
@@ -1168,7 +1221,8 @@ async def update_bek_agents_all(*, base_url: str | None = None, actor: str = "ad
                                    via_exit_id=info["exit_id"], base_url=base_url, actor=actor)
         return {**row, "ok": bool(r.get("ok")), "msg": r.get("msg") or r.get("error")}
 
-    results = list(await asyncio.gather(*[_one(b) for b in beks]))
+    results = await run_bulk(beks, _one, operation="update-agent-bek",
+                             failure=lambda b, reason: dict(b, ok=False, msg=reason))
     failed = sum(1 for r in results if not r["ok"])
     return {"ok": failed == 0, "updated": len(results) - failed, "failed": failed, "results": results}
 
@@ -1595,7 +1649,7 @@ def panel_proxy_spec(proxy_path: str, allow_ip: str = "", *,
     return spec
 
 
-async def push_panel_proxy(server_id, proxy_path: str, allow_ip: str = "", *,
+async def push_panel_proxy(server_id, proxy_path: str, allow_ip: str = "", *, server=None,
                            dry_run: bool = True, remove: bool = False,
                            actor: str = "admin") -> dict:
     """Назначить/снять на ноде (ЛЮБОЙ, не только origin — панели на всех нодах) nginx
@@ -1610,11 +1664,13 @@ async def push_panel_proxy(server_id, proxy_path: str, allow_ip: str = "", *,
     except ValueError as e:
         return {"ok": False, "error": str(e)}
     pool = await db.get_pool()
-    async with pool.acquire() as conn:
-        server = await server_store.get_server(conn, server_id)
+    bulk_panel = server is not None
+    if not bulk_panel:
+        async with pool.acquire() as conn:
+            server = await server_store.get_server(conn, server_id)
     if not server:
         return {"ok": False, "error": f"сервер #{server_id} не найден"}
-    r = await node_ssh.run(server, "set-panel-proxy", _spec_b64(spec))
+    r = await node_ssh.run(server, "set-panel-proxy", _spec_b64(spec), bulk_panel=bulk_panel)
     base = {"server_id": int(server_id), "dry_run": bool(dry_run),
             "remove": bool(remove)}
     if not r.ok:
@@ -1631,8 +1687,8 @@ async def push_panel_proxy(server_id, proxy_path: str, allow_ip: str = "", *,
                     new_val, int(server_id))
             await server_store.invalidate_servers()
         except Exception as e:                        # noqa: BLE001 — SSH уже применён
-            log.warning("panel-proxy: запись servers.panel_proxy_path #%s упала: %s",
-                        server_id, e)
+            log.error("panel-proxy persistence server=%s cause=%s", server_id, type(e).__name__)
+            return {"ok": False, **base, "error": "SSH выполнен, не удалось сохранить путь панели или обновить кэш"}
     return {"ok": True, **base, "data": r.data}
 
 

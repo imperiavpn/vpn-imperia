@@ -73,11 +73,12 @@ async def test_two_fast_bulk_cycles_and_concurrent_checks(monkeypatch, transport
 
     async def cycle():
         assert (await orch.stabilize_net_all_nodes(dry_run=False))["ok_count"] == 2
-        assert (await orch.update_all_agents())["updated"] == 1
-        assert (await orch.update_bek_agents_all())["updated"] == 1
+        updated = await orch.update_all_agents()
+        assert updated["updated"] == 1 and updated["bek_results"][0]["ok"]
 
     results = await asyncio.gather(cycle(), cycle(), ssh.run(NODE, "edge-route"),
-        ssh.run({**NODE, "id": 20}, "ping"), ssh.run(NODE, "status"), ssh.run(NODE, "audit-ssh"))
+        ssh.run({**NODE, "id": 20}, "ping"), ssh.run(NODE, "status"), ssh.run(NODE, "audit-ssh"),
+        ssh.run(NODE, "harden-ssh", "fake"), ssh.run(NODE, "set-panel-proxy", "fake", bulk_panel=True))
     assert all(r.ok for r in results[2:])
     for verb in ("net-stabilize", "update-agent", "net-stabilize-bek", "update-agent-bek"):
         assert calls.count(verb) == 2

@@ -31,8 +31,9 @@ def upstream(rows):
     raise ValueError('Нет разрешённого исходящего IPv4 мастера. Проверьте маршрут и флаг «Исходящий».')
 
 
-async def route(c,t,ip):
-    server=await server_store.get_server(c,t['server_id'])
+async def route(c,t,ip,*,servers=None):
+    server = (servers.get(t['server_id']) if servers is not None
+              else await server_store.get_server(c,t['server_id']))
     if not server or not server['is_active'] or not inv.public(server['host']):
         raise ValueError('Проверьте активность ноды и её IP.')
     result=await node_ssh.run(server,'edge-route',ip)
@@ -59,16 +60,27 @@ async def probe(name,target,source):
     process=await asyncio.create_subprocess_exec('/usr/bin/curl','-q','--noproxy','*','-fsS',
         '--max-time','10','--max-filesize','128','--resolve',f'{name}:443:{literal}',
         'https://'+name+CHECK,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
-    out,_=await process.communicate()
+    try:
+        out,_=await asyncio.wait_for(process.communicate(), timeout=12)
+    except (TimeoutError, asyncio.CancelledError):
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                log.debug("edge probe already exited ip=%s", ip)
+            await process.wait()
+        raise
     if process.returncode or not out.startswith(b'imperia-edge '):
         raise ValueError(f'TLS или ответ мастера через {ip} не подтверждён.')
     if source and out!=b'imperia-edge '+source.encode():
         raise ValueError(f'Мастер видит другой IP через {ip}. Возможен маршрут через бэк. DNS заблокирован.')
 
 
-async def verify(c,d,targets,ip):
+async def verify(c,d,targets,ip,*,servers=None):
     for t in targets:
-        src=await route(c,t,ip) if t.get('server_id') else None
+        src = None
+        if t.get('server_id'):
+            src = await route(c,t,ip) if servers is None else await route(c,t,ip,servers=servers)
         await probe(d['name'],t['ip'],src)
 
 

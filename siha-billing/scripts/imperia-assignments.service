@@ -1,0 +1,41 @@
+[Unit]
+Description=VPN Imperia assignment worker (manual resync and rebalance)
+After=network-online.target imperia-base-redis.service postgresql.service
+Wants=network-online.target imperia-base-redis.service
+
+[Service]
+Type=simple
+User=imperiabase
+Group=imperiabase
+WorkingDirectory=/srv/imperia-base/repo/siha-billing
+Environment=TZ=UTC PYTHONUNBUFFERED=1 NODE_SSH_ENABLED=false
+ExecStart=/srv/imperia-base/venv/bin/python -B -m arq workers.arq_worker.AssignmentWorkerSettings
+Restart=always
+RestartSec=5s
+TimeoutStopSec=30s
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=imperia-assignments
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+BindReadOnlyPaths=/srv/imperia-base/hosts:/etc/hosts
+InaccessiblePaths=-/srv/imperia-base/repo/.git -/var/lib/imperia-owner -/run/systemd/private -/run/dbus
+LoadCredentialEncrypted=DB_PASS:/etc/credstore.encrypted/imperia-base/DB_PASS
+LoadCredentialEncrypted=SERVERS_FERNET_KEY:/etc/credstore.encrypted/imperia-base/SERVERS_FERNET_KEY
+# Required by core.config at import. No bot, webhook or payment functions are registered.
+LoadCredentialEncrypted=ADMIN_SECRET:/etc/credstore.encrypted/imperia-base/ADMIN_SECRET
+LoadCredentialEncrypted=SESSION_SECRET:/etc/credstore.encrypted/imperia-base/SESSION_SECRET
+LoadCredentialEncrypted=ADMIN_PASSWORD_HASH:/etc/credstore.encrypted/imperia-base/ADMIN_PASSWORD_HASH
+LoadCredentialEncrypted=BOT_TOKEN:/etc/credstore.encrypted/imperia-base/BOT_TOKEN
+
+[Install]
+WantedBy=multi-user.target
