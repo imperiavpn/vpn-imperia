@@ -402,6 +402,9 @@ async def _remove_slot(conn, device_id: str, hwid: str) -> bool:
             WHERE id = $1 AND hwid = $2""",
         device_id, hwid,
     )
+    if hasattr(conn,"fetchval") and await conn.fetchval("SELECT slot_mode FROM subscriptions WHERE device_id=$1",device_id) is True:
+        from stores.slots import revoke_missing
+        await revoke_missing(conn,device_id)
     return removed or res != "UPDATE 0"
 
 
@@ -536,3 +539,5 @@ async def resize_term_slots(conn, sid, did, cap, *, keep=None):
     """,did,cap)
     if cap == 1:
         await conn.execute("DELETE FROM device_hwids WHERE device_id=$1",did)
+    from stores.slots import revoke_missing
+    await revoke_missing(conn,did)

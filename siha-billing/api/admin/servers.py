@@ -270,7 +270,8 @@ async def api_server_toggle(request: Request):
                        JOIN users u ON u.user_id = d.user_id
                        LEFT JOIN plans p ON p.id = d.plan_id
                        WHERE u.user_short IS NOT NULL AND d.device_short IS NOT NULL
-                         AND $1 = ANY(d.assigned_server_ids)""",
+                         AND NOT EXISTS(SELECT FROM subscriptions s WHERE s.device_id=d.id AND s.slot_mode)
+                          AND $1 = ANY(d.assigned_server_ids)""",
                     int(data["id"]),
                 )
                 for r in rows:
@@ -668,6 +669,13 @@ async def api_server_apply_templates(server_id: int, request: Request):
         if not templates:
             return {"status": "error", "msg": "Нет включённых шаблонов"}
         result = await xray_api.apply_templates_to_server(server, templates, dry_run=dry_run)
+        if not dry_run and result.get("created"):
+            try:
+                await request.app.state.db.execute("""INSERT INTO subscription_node_sync(server_id,requested_at)
+                     VALUES($1,now()) ON CONFLICT(server_id) DO UPDATE SET requested_at=now()""",server_id,timeout=3)
+            except Exception as exc:
+                log.error("slot refresh request node=%s cause=%s",server_id,type(exc).__name__)
+                result["subscription_sync"]="scheduled_poll_required"
         await audit_log.log_action_bounded(
             request.app.state.db, who, "server.apply_templates",
             target=f"server_id={server_id}",

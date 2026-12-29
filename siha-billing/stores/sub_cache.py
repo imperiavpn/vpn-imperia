@@ -159,7 +159,7 @@ async def term_access(pool, device_id):
     """Check paid access before any cache hit, including stale and background paths."""
     async with asyncio.timeout(3):
         return await pool.fetchrow("""
-            SELECT s.revision,p.ends_at,p.tier,
+            SELECT s.revision,p.ends_at,p.tier,s.slot_mode,
               (p.starts_at<=statement_timestamp() AND statement_timestamp()<p.ends_at AND NOT coalesce(d.is_paused,false)
                AND NOT d.term_blocked AND NOT coalesce(u.is_deleted,false)
                AND NOT u.subscription_stopped AND NOT u.is_frozen AND NOT u.is_chargeback_banned
@@ -633,3 +633,32 @@ async def drain_ip_queue(conn, max_n: int = IPQ_DRAIN_MAX) -> int:
         except Exception:
             pass
     return len(rows)
+
+
+async def slot_get(key):
+    from core import crypto
+    try:
+        async with asyncio.timeout(.4):
+            raw=await (await _get_redis()).get(key)
+        if raw:
+            entry=json.loads(raw)
+            if not entry.get("stale"):
+                value=crypto.decrypt(entry["sealed"])
+                if value and entry["sealed"].startswith("f1:"):
+                    return value
+                log.error("slot cache invalid envelope")
+    except Exception as exc:
+        log.warning("slot cache read cause=%s",type(exc).__name__)
+    return None
+
+
+async def slot_put(key,body,deadline):
+    from stores.slots import seal
+    try:
+        ttl=min(await asyncio.to_thread(_resp_cache_ttl),int(deadline-time.time()))
+        if ttl>0:
+            data=json.dumps(dict(sealed=seal(body)))
+            async with asyncio.timeout(.4):
+                await (await _get_redis()).set(key,data,ex=ttl)
+    except Exception as exc:
+        log.warning("slot cache write cause=%s",type(exc).__name__)

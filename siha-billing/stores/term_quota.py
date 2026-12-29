@@ -35,7 +35,7 @@ async def account(conn, device_ids=None):
           FROM devices d JOIN plans p ON p.id=d.plan_id JOIN users u ON u.user_id=d.user_id
           LEFT JOIN subscriptions sub ON sub.device_id=d.id
           LEFT JOIN subscription_periods a ON a.id=sub.active_period_id
-         WHERE p.billing_period='term' AND d.activated_at IS NOT NULL
+         WHERE p.billing_period='term' AND NOT coalesce(sub.slot_mode,false) AND d.activated_at IS NOT NULL
            AND ($1::text[] IS NULL OR d.id=ANY($1))
            AND (sub.id IS NULL OR (a.starts_at<=statement_timestamp() AND statement_timestamp()<a.ends_at))
            AND (p.data_quota_gb > 0 OR p.quota_tiers IS NOT NULL OR d.term_period_start IS NOT NULL)

@@ -2298,16 +2298,21 @@ async def _create_schema(conn) -> None:
     await migrate_billing(conn)
     from stores.merge_schema import migrate as migrate_links
     await migrate_links(conn)
+    from stores.slot_schema import migrate as migrate_slots
+    await migrate_slots(conn)
     for stmt in INDEXES:
         await conn.execute(stmt)
     log.info("Схема, индексы и mviews созданы")
 
 
-async def main(*, utc_only=False, subscriptions_only=False, billing_only=False, merge_only=False) -> None:
+async def main(*, utc_only=False, subscriptions_only=False, billing_only=False, merge_only=False, slots_only=False) -> None:
     log.info("Подключение к %s@%s/%s", config.DB_USER, config.DB_HOST, config.DB_NAME)
     conn = await db.connect()
     try:
-        if merge_only:
+        if slots_only:
+            from stores.slot_schema import migrate
+            await migrate(conn)
+        elif merge_only:
             from stores.merge_schema import migrate
             await migrate(conn)
         elif billing_only:
@@ -2330,6 +2335,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--utc-only", action="store_true")
+    group.add_argument("--slots-only", action="store_true")
     group.add_argument("--merge-only", action="store_true")
     group.add_argument("--billing-only", action="store_true")
     group.add_argument("--subscriptions-only", action="store_true")

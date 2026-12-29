@@ -1950,6 +1950,7 @@ async def stop_subscription_xray_disable(conn, user_ids: list[int]) -> int:
            FROM devices d
            JOIN users u ON u.user_id = d.user_id
            WHERE d.user_id = ANY($1::bigint[])
+             AND NOT EXISTS(SELECT FROM subscriptions s WHERE s.device_id=d.id AND s.slot_mode)
              AND u.user_short IS NOT NULL
              AND d.device_short IS NOT NULL
              AND COALESCE(d.is_paused, FALSE) = FALSE""",
@@ -2043,6 +2044,7 @@ async def pause_devices_xray_disable(conn, device_ids: list[str]) -> int:
            FROM devices d
            JOIN users u ON u.user_id = d.user_id
            WHERE d.id = ANY($1::text[])
+             AND NOT EXISTS(SELECT FROM subscriptions s WHERE s.device_id=d.id AND s.slot_mode)
              AND u.user_short IS NOT NULL
              AND d.device_short IS NOT NULL""",
         device_ids,
@@ -2395,7 +2397,7 @@ async def get_user_detail(conn, user_id) -> dict | None:
         except Exception as e:  # fail-soft: не роняем карточку юзера из-за резолва ссылки
             _logging.getLogger("users_store").warning(
                 "admin sub_url resolve dev=%s: %s", dd["id"], e)
-            dd["sub_url"] = f"{base_url}/sub/{dd['id']}"
+            dd["sub_url"] = None
         dev_list.append(dd)
 
     u = dict(user)

@@ -959,10 +959,10 @@ async def _render_app_screen(app_id: str, device_id: str, os_value: str):
     if getattr(link, "deeplink", None):
         rows.append([InlineKeyboardButton(
             text=f"➕ Добавить в {app_title}",
-            url=f"{base}/app/{app_id}/{device_id}")])
+            url=f"{base}/app/{app_id}/{sub_url.rsplit('/',1)[-1]}")])
     # «QR-код» — открыть страницу с QR на сайте (скрин 2).
     rows.append([InlineKeyboardButton(
-        text="📷 QR-код", url=f"{base}/connect/{device_id}?app={app_id}")])
+        text="📷 QR-код", url=f"{base}/connect/{sub_url.rsplit('/',1)[-1]}?app={app_id}")])
     # «Скачать» (вложенность): ровно одна прямая ссылка → сразу кнопка-ссылка;
     # иначе «Скачать» → меню групп/вариантов (appdl). Единый источник — apps.json.
     groups = _app_store_groups_safe(app_id)
@@ -2704,7 +2704,8 @@ def _device_actions_kb(device_id: str, auto_renew: bool = True,
                               callback_data=f"dev:qr:{device_id}")],
         [InlineKeyboardButton(text="📱 Подключённые устройства", callback_data=f"dev:conns:{device_id}")],
         [InlineKeyboardButton(text="✏️ Переименовать", callback_data=f"dev:rename:{device_id}")],
-        [InlineKeyboardButton(text="🔄 Обновить ключ", callback_data=f"dev:upkey:{device_id}")],
+        [InlineKeyboardButton(text="🔑 Ключи устройств",callback_data=f"dev:slotkeys:{device_id}")],
+        [InlineKeyboardButton(text="🔄 Пересоздать ссылку", callback_data=f"dev:upkey:{device_id}")],
     ]
     rows += [
         [InlineKeyboardButton(text="Тарифы и продление",callback_data="bal:topup")],
@@ -3407,19 +3408,57 @@ async def cb_app_download_group(callback: types.CallbackQuery):
     await callback.answer()
 
 
+@dp.callback_query(F.data.startswith("dev:slotkeys:"))
+async def slot_keys(callback: types.CallbackQuery):
+    from stores import slots
+    uid=await _resolve_user_id(callback.from_user.id)
+    did=callback.data.split(":",2)[2]
+    items=await slots.overview(await db.get_pool(),uid) if uid else []
+    sub=next((s for s in items if s["device_id"]==did),None)
+    if not sub or not sub["slots"]:
+        await callback.answer("Нет подключённых устройств.",show_alert=True)
+        return
+    sid=sub["id"]
+    rows=[[InlineKeyboardButton(text=f"Устройство №{z['slot_num']}",
+               callback_data=f"slotrot:{sid}:{z['id']}:{z['generation']}")] for z in sub["slots"]]
+    revision=sum(z["generation"] for z in sub["slots"])
+    rows.append([InlineKeyboardButton(text="Все устройства",callback_data=f"slotrot:{sid}:0:{revision}")])
+    rows.append([InlineKeyboardButton(text="Отмена",callback_data=f"dev:view:{did}")])
+    await callback.message.answer("Какие ключи обновить? Ссылка останется прежней. После смены обновите подписку в приложении.",
+                                  reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("slotrot:"))
+async def rotate_slot(callback: types.CallbackQuery):
+    from stores import slots
+    uid=await _resolve_user_id(callback.from_user.id)
+    try:
+        if not uid:
+            raise ValueError
+        sid,slot,generation=map(int,callback.data.split(":")[1:])
+        pool=await db.get_pool()
+        async with asyncio.timeout(8),pool.acquire() as c:
+            await slots.rotate(c,uid,sid,f"bot:{uid}",slot=slot or None,expected=generation)
+        await callback.answer("Обновление поставлено в очередь.",show_alert=True)
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except ValueError:
+        await callback.answer("Обновите список устройств.",show_alert=True)
+
+
 @dp.callback_query(F.data.startswith("dev:upkey:"))
 async def cb_dev_upkey_confirm(callback: types.CallbackQuery):
     """Подтверждение ПЕРЕД ротацией ключа (как в ЛК): старый ключ перестанет
     работать у всех. Реальная ротация — dev:upkeyok. Без фетча устройства —
     предупреждение общее, валидация в cb_dev_upkey."""
     device_id = callback.data.split(":", 2)[2]
-    text = ("⚠️ <b>Обновить ключ?</b>\n\n"
+    text = ("⚠️ <b>Пересоздать ссылку и обновить все ключи?</b>\n\n"
             "Старый ключ перестанет работать у <b>ВСЕХ</b>, кто пользуется этой "
             "подпиской.\n\n"
             "Чтобы просто добавить человека — это <b>не нужно</b>: откройте "
             "«🔗 Получить ссылку и QR-код».")
     kb = _colorize_kb(InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🔄 Обновить ключ",
+        [InlineKeyboardButton(text="🔄 Пересоздать ссылку",
                               callback_data=f"dev:upkeyok:{device_id}")],
         [InlineKeyboardButton(text="← Отмена", callback_data=f"dev:view:{device_id}")],
     ]))
@@ -4991,7 +5030,7 @@ async def _howto_sub_rows(tg_id: int, app_id: str,
         if has_add:
             row.append(InlineKeyboardButton(
                 text=bc.SUB_ADD_LABEL,
-                url=f"{config.CABINET_BASE_URL}/app/{app_id}/{d['id']}"))
+                url=f"{config.CABINET_BASE_URL}/app/{app_id}/{sub_url.rsplit('/',1)[-1]}"))
         rows.append(row)
     return rows
 

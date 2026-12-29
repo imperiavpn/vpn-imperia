@@ -332,3 +332,35 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
+
+
+async def collect_slots(conn, server_id, samples, at):
+    """One locked, set-based delta calculation and one aggregate per device/server."""
+    if not samples:
+        return 0
+    email, up, down = map(list, zip(*samples))
+    if len(set(email)) != len(email) or min(up + down)<0:
+        raise ValueError("invalid panel traffic")
+    return await conn.fetchval("""
+        WITH old AS MATERIALIZED (
+          SELECT n.slot_id,s.device_id,s.user_id,f.u,f.d,
+              CASE WHEN f.u<n.up_last THEN f.u ELSE f.u-n.up_last END du,
+              CASE WHEN f.d<n.down_last THEN f.d ELSE f.d-n.down_last END dd
+          FROM unnest($2::text[],$3::bigint[],$4::bigint[]) f(email,u,d)
+          JOIN subscription_slots z ON z.panel_email=f.email
+          JOIN subscriptions s ON s.id=z.subscription_id
+          JOIN subscription_slot_nodes n ON n.slot_id=z.id AND n.server_id=$1
+          WHERE n.sampled_at IS NULL OR n.sampled_at<$5
+          ORDER BY n.slot_id FOR UPDATE OF n
+        ), delta AS (
+          UPDATE subscription_slot_nodes n SET up_last=o.u,down_last=o.d,sampled_at=$5,
+             up_sum=n.up_sum+o.du,down_sum=n.down_sum+o.dd
+          FROM old o WHERE n.slot_id=o.slot_id AND n.server_id=$1
+          RETURNING o.*
+        ), snapshots AS (
+          INSERT INTO device_traffic_snapshots(device_id,user_id,server_id,captured_at,
+            up_bytes,down_bytes,delta_up_bytes,delta_down_bytes)
+          SELECT device_id,user_id,$1,$5,sum(u),sum(d),sum(du),sum(dd)
+          FROM delta GROUP BY device_id,user_id HAVING sum(du+dd)>0 RETURNING 1
+        ) SELECT count(*) FROM snapshots
+    """,server_id,email,up,down,at)

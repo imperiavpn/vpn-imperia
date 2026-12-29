@@ -215,6 +215,9 @@ async def ban_user(conn, user_id: int) -> dict:
                    SELECT DISTINCT d.hwid, d.user_id, 'chargeback'
                      FROM devices d
                     WHERE d.user_id = $1 AND d.hwid IS NOT NULL
+                    UNION
+                   SELECT h.hwid,d.user_id,'chargeback' FROM devices d
+                     JOIN device_hwids h ON h.device_id=d.id WHERE d.user_id=$1
                    ON CONFLICT (hwid) DO NOTHING
                    RETURNING 1
                )

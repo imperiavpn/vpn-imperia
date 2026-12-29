@@ -70,6 +70,27 @@ class MergeTest(unittest.IsolatedAsyncioTestCase):
         async with self.p.acquire() as c,c.transaction(isolation="serializable"):
             return await link.confirm(c,await self.request(c),result["revision"],number)
 
+    async def test_slot_survives_merge(self):
+        from stores import slots,subscription_access
+        await self.order(self.t,3)
+        async with self.p.acquire() as c:
+            sid=await c.fetchval("SELECT id FROM subscriptions WHERE user_id=$1",self.t)
+            item=await subscription_access._prepare(c,sid)
+            await subscription_access._finish(c,item,{})
+            token=await slots.link_for(c,item["device_id"])
+            code,(idx,_)=await slots.admit(c,sid,token,{"hwid":"merge-test"})
+            self.assertEqual(code,200)
+        query="SELECT id,panel_email,sealed,generation,subscription_id FROM subscription_slots WHERE id=$1"
+        before=await self.p.fetchrow(query,idx)
+        result=await self.prepare()
+        await self.commit(result,self.phone[0])
+        self.assertEqual(before,await self.p.fetchrow(query,idx))
+        self.assertEqual(await slots.link_for(self.p,item["device_id"]),token)
+        async with self.p.acquire() as c:
+            with self.assertRaises(ValueError):
+                await slots.rotate(c,self.t,sid,"qa",slot=idx,expected=1)
+            self.assertEqual(await slots.rotate(c,self.e,sid,"qa",slot=idx,expected=1),1)
+
     async def test_merge_paid_accounts(self):
         p,e,t=self.p,self.e,self.t
         with patch("stores.users_store.allocate_device_short",AsyncMock(return_value="A47C")):

@@ -168,3 +168,92 @@ async def subscription_action(request: Request, data: dict):
         log.error("subscription request=%s op=%s cause=%s",action.request_id,action.operation,
                   type(exc).__name__)
         return error("Не удалось подтвердить результат. Обновите список перед повтором.",503)
+
+
+class SlotSettings(tariffs.Input):
+    version: int = Field(ge=1)
+    slot_ip_limit: int = Field(ge=1,le=100)
+    slot_rotate_hours: int = Field(ge=1,le=8760)
+    slot_force_hours: int = Field(ge=1,le=8760)
+    slot_profile_hours: int = Field(ge=1,le=168)
+    template_minutes: int = Field(ge=1,le=1440)
+    traffic_seconds: int = Field(ge=15,le=3600)
+
+    @model_validator(mode="after")
+    def order(self):
+        if not self.slot_profile_hours <= self.slot_rotate_hours < self.slot_force_hours:
+            raise ValueError("Интервал обновления ≤ плановая ротация < принудительная ротация.")
+        return self
+
+
+@router.get("/slots/state")
+async def slot_status(request: Request):
+    if not _is_authed(request):
+        return _need_login_json()
+    async with asyncio.timeout(5),request.app.state.db.acquire() as c:
+        config=await c.fetchrow("""
+          SELECT slot_revision AS version,slot_ip_limit,slot_rotate_hours,slot_force_hours,
+                 slot_profile_hours,template_minutes,traffic_seconds FROM billing_settings WHERE id=1
+        """)
+        health=await c.fetchrow("""
+          SELECT coalesce(updated_at>now()-interval '15 seconds',false) healthy,last_error
+          FROM subscription_worker_heartbeat WHERE id=1
+        """)
+        nodes=await c.fetch("""
+          SELECT x.id,y.checked_at,y.error,y.traffic_error,y.requested_at IS NOT NULL pending,
+              count(t.inbound_id) templates FROM servers x
+          LEFT JOIN subscription_node_sync y ON y.server_id=x.id
+          LEFT JOIN node_outbound_templates t ON t.server_id=x.id
+          WHERE x.is_active GROUP BY x.id,y.server_id ORDER BY x.id
+        """)
+    return {"status":"ok","settings":dict(config),"worker":dict(health),"nodes":[dict(x) for x in nodes]}
+
+
+@router.post("/slots/settings")
+async def slot_settings(request: Request,data: dict):
+    async def save(c,p):
+        old=await c.fetchrow("SELECT slot_ip_limit,slot_force_hours FROM billing_settings WHERE id=1 FOR UPDATE")
+        result=await c.fetchval("""
+          UPDATE billing_settings SET slot_ip_limit=$2,slot_rotate_hours=$3,slot_force_hours=$4,
+          slot_profile_hours=$5,template_minutes=$6,traffic_seconds=$7,slot_revision=slot_revision+1,
+          updated_at=now() WHERE id=1 AND slot_revision=$1 RETURNING slot_revision
+        """,p.version,p.slot_ip_limit,p.slot_rotate_hours,p.slot_force_hours,p.slot_profile_hours,
+             p.template_minutes,p.traffic_seconds)
+        if not result:
+            raise tariffs.Conflict("Параметры уже изменены. Обновите страницу.")
+        if tuple(old)!=(p.slot_ip_limit,p.slot_force_hours):
+            await c.execute("""UPDATE subscription_slot_nodes n SET due_at=now(),ticket=ticket+1
+                 FROM subscription_slots z WHERE n.slot_id=z.id AND z.revoked_at IS NULL""")
+        return {"settings":dict(p.model_dump(),version=result)}
+    return await change(request,data,SlotSettings,save,"subscription.settings")
+
+
+@router.post("/slots/refresh")
+async def slot_refresh(request: Request):
+    if not _is_authed(request):
+        return _need_login_json()
+    async with asyncio.timeout(5),request.app.state.db.acquire() as c,c.transaction():
+        targets=await c.fetch("""
+          INSERT INTO subscription_node_sync(server_id,requested_at) SELECT id,now() FROM servers WHERE is_active
+          ON CONFLICT(server_id) DO UPDATE SET requested_at=now() RETURNING server_id
+        """)
+        await subscriptions.audit(c,audit_log.admin_who(request),"subscription.templates","nodes",
+                                  {"ids":[r[0] for r in targets]})
+        return {"status":"ok","queued":len(targets)}
+
+
+@router.post("/slots/rotate")
+async def slot_rotate(request: Request,data: dict):
+    if not _is_authed(request):
+        return _need_login_json()
+    from stores import slots
+    try:
+        async with asyncio.timeout(7),request.app.state.db.acquire() as c:
+            slot=int(data["slot"]) if data.get("slot") is not None else None
+            if slot is None and data.get("all") is not True:
+                raise ValueError
+            count=await slots.rotate(c,int(data["uid"]),int(data["sid"]),audit_log.admin_who(request),
+                                     slot=slot,expected=int(data["generation"]) if slot else None)
+            return {"status":"ok","count":count}
+    except (ValueError,TypeError,KeyError):
+        return error("Проверьте устройство и обновите список.",409)

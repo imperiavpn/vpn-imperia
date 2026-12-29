@@ -1370,7 +1370,7 @@ def build_profile(shown_name: str, uris: list[str], client_kind: str,
                   happ_routing: dict | None = None,
                   cdn_reserve: dict | None = None,
                   overrides: dict | None = None,
-                  user_agent: str = "", keep_geo: bool = False) -> dict | None:
+                  user_agent: str = "", keep_geo: bool = False, *, prepared: list[dict] | None = None) -> dict | None:
     """Один контейнер (элемент массива подписки) для одного сервера.
     Возвращает None если не удалось собрать ни одного outbound'а.
 
@@ -1397,7 +1397,7 @@ def build_profile(shown_name: str, uris: list[str], client_kind: str,
     он всё равно не даёт (форк-фича). Поэтому generic отдаём без decoy —
     только реальные подключения, у которых пинг показывается.
     """
-    proxies: list[dict] = []
+    proxies: list[dict] = list(prepared or [])
     for uri in uris:
         ob = uri_to_outbound(uri, tag="")   # тег назначим ниже
         if ob:

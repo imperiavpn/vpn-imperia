@@ -330,6 +330,20 @@
           <div id="tf-access-notice" role="status" aria-live="polite"></div>
           <div id="tf-access-list"></div>
         </details>
+        <details id="slot-settings">
+          <summary>Устройства и ключи подписок</summary>
+          <p class="tf-explainer">У каждого устройства свой ключ. Смена ключа сохраняет срок и ссылку подписки. Трафик учитывается без списаний и блокировок.</p>
+          <div id="slot-health" role="status"></div>
+          <form id="slot-form">
+            <div class="tf-pair" id="slot-fields"></div>
+            <div class="tf-actions">
+              <button type="button" id="slot-refresh">Обновить шаблоны с нод</button>
+              <button type="submit" class="tf-primary" disabled>Сохранить</button>
+            </div>
+          </form>
+          <p id="slot-message" role="status"></p>
+          <div id="slot-nodes"></div>
+        </details>
         <details id="tf-settings">
           <summary>Настройки биллинга</summary>
           <form id="tf-billing">
@@ -1856,5 +1870,6 @@
 <script src="/admin/static/node_presets.js?v=9" defer></script>
 <link rel="stylesheet" href="/admin/static/raffles.css?v=billing42">
 <script src="/admin/static/raffles.js?v=billing42" defer></script>
-<script src="/admin/static/admin_dashboard.js?v=accounts43" defer></script>
+<script src="/admin/static/slots.js?v=51" defer></script>
+<script src="/admin/static/admin_dashboard.js?v=slots51" defer></script>
 </body></html>

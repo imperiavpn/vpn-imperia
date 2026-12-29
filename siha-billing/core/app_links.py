@@ -223,15 +223,20 @@ async def build_app_link_cached(device_id: str, app_id: str, sub_url: str,
                                 os: str | None = None) -> AppLink:
     """Как build_app_link, но с общим кэшем по (device_id, app_id) в Redis
     (стор sub_cache) — не шифруем/не дёргаем crypto-API на каждый показ (бот и
-    сайт делят кэш). device_id ротируется при «Обновить ключ», поэтому после
-    ротации ключ кэша меняется и ссылка перегенерируется автоматически.
+    сайт делят кэш). У подписок со слотами кэш дополнительно привязан к хешу
+    текущей ссылки, так как внутренний device_id не меняется при её отзыве.
 
     HAPP transient-фолбэк (method='plain' — API был недоступен) НЕ кэшируем,
     чтобы при следующем показе повторить попытку к API. Никогда не бросает."""
     try:
         from stores import sub_cache
 
-        cached = await sub_cache.get_cached_applink(device_id, app_id)
+        if sub_url.rsplit("/",1)[-1].startswith("s") and "." in sub_url.rsplit("/",1)[-1]:
+            import hashlib
+            app_id_cache=app_id+"-"+hashlib.sha256(sub_url.encode()).hexdigest()[:24]
+        else:
+            app_id_cache=app_id
+        cached = await sub_cache.get_cached_applink(device_id, app_id_cache)
         if cached:
             try:
                 return AppLink(**cached)
@@ -246,7 +251,7 @@ async def build_app_link_cached(device_id: str, app_id: str, sub_url: str,
         try:
             from stores import sub_cache
 
-            await sub_cache.set_cached_applink(device_id, app_id, asdict(link))
+            await sub_cache.set_cached_applink(device_id, app_id_cache, asdict(link))
         except Exception as e:
             log.debug("applink cache write fail (%s/%s): %s", device_id, app_id, e)
     return link

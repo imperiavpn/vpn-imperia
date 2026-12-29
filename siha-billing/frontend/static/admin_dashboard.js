@@ -1994,6 +1994,7 @@ async function openUserDetail(uid){
     ${_sec('traffic',  '<i class="fa-solid fa-layer-group text-emerald-400"></i>', 'Трафик',    `<span id="drill-user-total-${u.user_id}"></span>`,
       `<div id="drill-wrap-${u.user_id}" class="space-y-1"><div class="text-gray-500 text-xs">Загрузка…</div></div>`)}
     ${_sec('referral', '<i class="fa-solid fa-users text-cyan-400"></i>', 'Партнёрка / Рефералы', `(${transpCount})`, transpHtml)}
+    ${j.slot_subscriptions?.length?_sec('slots','<i class="fa-solid fa-key"></i>','Ключи и трафик устройств','',SlotControls.summary(u.user_id,j.slot_subscriptions)):''}
     ${_sec("merges", '<i class="fa-solid fa-link text-blue-400"></i>', "Объединения аккаунтов", `(${(j.merges||[]).length})`, `<fieldset class="min-w-0" data-admin-help="Здесь сохранены данные на момент подтверждения. Сроки и номера билетов не пересчитываются. Ноль означает, что таких записей не было."><legend class="text-xs text-gray-400">История объединений</legend>${mergeSummary(j.merges)}</fieldset>`)}
     ${_sec('history',  '<i class="fa-solid fa-clock-rotate-left text-purple-400"></i>', 'История', `(${histCount})`, histHtml)}
     ${_sec('tariffs',  '<i class="fa-solid fa-tags text-orange-400"></i>', 'Доступ к тарифам', '',

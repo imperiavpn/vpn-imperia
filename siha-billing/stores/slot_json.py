@@ -1,0 +1,157 @@
+"""Panel-independent JSON subscription. All I/O is local Postgres and Redis."""
+import asyncio
+import copy
+import hashlib
+import json
+import logging
+import re
+import time
+
+from starlette.responses import Response
+from core import crypto
+from panel import xray_json
+from stores import slots, sub_cache, subscriptions
+
+log=logging.getLogger(__name__)
+_locks=[asyncio.Lock() for _ in range(128)]
+_HEADERS={"Cache-Control":"no-store"}
+_TOKEN=re.compile(r"s([1-9][0-9]{0,17})\.[0-9a-f]{64}")
+
+# Resolve eligibility and the cache identity in one statement, including membership and routing.
+STATE="""
+ SELECT s.id,s.device_id,s.user_id,s.revision,s.link_version,p.id period,p.ends_at,
+   z.generation,b.slot_revision,b.slot_profile_hours,
+   least(p.ends_at,z.rotated_at+make_interval(hours=>b.slot_force_hours)) deadline,
+   (SELECT jsonb_agg(jsonb_build_array(x.id,y.revision,x.name,x.display_name,x.sort_order, (SELECT array_agg(pc.conn_type ORDER BY pc.id) FROM pool_connections pc JOIN subscription_period_pools pp ON pp.pool_id=pc.pool_id JOIN server_pools sp ON sp.id=pc.pool_id WHERE pp.period_id=p.id AND pc.server_id=x.id AND sp.pool_kind IN ('connection','split')))
+            ORDER BY x.sort_order,x.id)
+    FROM subscription_slot_nodes n JOIN servers x ON x.id=n.server_id
+    JOIN subscription_node_sync y ON y.server_id=n.server_id
+    WHERE n.slot_id=z.id AND n.active AND x.is_active AND x.id=ANY(d.assigned_server_ids)
+     AND n.generation=z.generation AND n.template_revision=y.revision) nodes,
+   (SELECT jsonb_agg(jsonb_build_array(kind,target,value) ORDER BY sort_order,id)
+      FROM routing_rules WHERE is_active) rules,
+   (SELECT jsonb_agg(to_jsonb(sp)||jsonb_build_object('members',
+      (SELECT array_agg(ps.server_id ORDER BY ps.server_id) FROM pool_servers ps
+       WHERE ps.pool_id=sp.id AND ps.server_id=ANY(d.assigned_server_ids))) ORDER BY sp.sort_order,sp.id)
+      FROM subscription_period_pools pp JOIN server_pools sp ON sp.id=pp.pool_id
+      WHERE pp.period_id=p.id AND coalesce(sp.pool_kind,'server')='server') pools
+ FROM subscription_slots z JOIN subscriptions s ON z.subscription_id=s.id
+ JOIN devices d ON s.device_id=d.id JOIN users u ON u.user_id=d.user_id
+ JOIN subscription_periods p ON p.id=s.active_period_id JOIN billing_settings b ON b.id=1
+ WHERE z.id=$1 AND s.link_version=$2 AND z.revoked_at IS NULL
+ AND s.slot_mode AND s.sync_state IN ('ready','partial')
+ AND NOT coalesce(d.is_paused,false) AND NOT coalesce(u.is_deleted,false)
+ AND NOT u.is_frozen AND NOT u.subscription_stopped AND NOT u.is_chargeback_banned
+ AND p.starts_at<=statement_timestamp() AND p.ends_at>statement_timestamp()
+ AND z.rotated_at+make_interval(hours=>b.slot_force_hours)>statement_timestamp()
+ AND NOT EXISTS(SELECT FROM hwid_blacklist WHERE hwid=$3)
+ AND NOT EXISTS(SELECT FROM device_hwid_blocks WHERE device_id=d.id AND hwid=$3
+     AND (permanent OR blocked_until>statement_timestamp()))
+"""
+
+
+def personalize(template,keys):
+    # JSON values only. Never interpolate JSON text or change keys.
+    identity={"{uuid}":keys["id"],"{password}":keys["password"],"{auth}":keys["auth"],
+              "{flow}":"xtls-rprx-vision"}
+    def visit(value):
+        if isinstance(value,dict):
+            return {k:visit(v) for k,v in value.items() if k!="_alternatives"}
+        if isinstance(value,list):
+            return [visit(v) for v in value]
+        return identity.get(value,value) if isinstance(value,str) else value
+    return visit(template)
+
+
+def render(state, rows, kind, ua):
+    nodes=json.loads(state["nodes"])
+    by_server={n[0]:[] for n in nodes}
+    pools={}
+    for pool in json.loads(state["pools"] or "[]"):
+        for member in pool.pop("members") or []:
+            pools.setdefault(member,pool)
+    creds=json.loads(crypto.decrypt(rows[0]["sealed"]))
+    from stores.bypass import parse_conn_marker
+    separate=[]
+    types={n[0]:n[5] for n in nodes}
+    for r in rows:
+        template=json.loads(r["outbound"])
+        if slots.eligible(r["title"],template,by_server,types[r["server_id"]]):
+            marker=parse_conn_marker(r["title"])
+            for variant in [template,*template.get("_alternatives",[])]:
+                obj=personalize(variant,creds)
+                if marker["kind"] in ("only","double","pool"):
+                    separate.append((r["server_id"],marker["name"],copy.deepcopy(obj)))
+                if marker["kind"] not in ("only","pool"):
+                    by_server[r["server_id"]].append(obj)
+    profiles=[]
+    routes={}
+    containers=[(node,display or name,by_server[node]) for node,_,name,display,_,_ in nodes]
+    containers.extend((node,name,[outbound]) for node,name,outbound in separate)
+    for node,name,proxies in containers:
+        options=pools.get(node) or {}
+        ref=options.get("routing_ref")
+        if ref not in routes:
+            routes[ref]=xray_json.load_routing_config(ref)
+        profile=xray_json.build_profile(name,[],kind,happ_routing=routes[ref],
+            user_agent=ua,overrides=options,prepared=proxies)
+        if not profile:
+            continue
+        extra=[]
+        for action,target,value in json.loads(state["rules"] or "[]"):
+            if target not in ("domain","ip") or action not in ("block","direct","proxy","vpn"):
+                raise ValueError("unsupported routing rule")
+            dest=({"outboundTag":action} if action in ("block","direct") else
+                  {k:v for k,v in profile["routing"]["rules"][-1].items() if k.endswith("Tag")})
+            extra.append({"type":"field",target:[value],**dest})
+        profile["routing"]["rules"][:0]=extra
+        profiles.append(profile)
+    if not profiles:
+        raise ValueError("empty profiles")
+    return json.dumps(profiles,ensure_ascii=False,separators=(",",":"))
+
+
+async def serve(pool, token, fp, ua, variant):
+    match=_TOKEN.fullmatch(token)
+    if not match:
+        return Response(status_code=404,headers=_HEADERS)
+    async with pool.acquire() as c:
+        code, identity=await slots.admit(c,int(match[1]),token,fp)
+    if code==0:
+        body=json.dumps([xray_json.build_notice_profile("Проверьте устройство и свободные места",
+                         xray_json.client_kind_from_ua(ua))],ensure_ascii=False)
+        return Response(body,media_type="application/json",headers=_HEADERS)
+    if code!=200:
+        return Response(status_code=code,headers=_HEADERS)
+    slot,version=identity
+    async def current():
+        return await pool.fetchrow(STATE,slot,version,fp["hwid"])
+    state=await current()
+    # Initial provisioning is asynchronous. Never fetch panel JSON on the request path.
+    for delay in (.15,.35,.65,1,1.25,1.5):
+        if not state or state["nodes"]:
+            break
+        await asyncio.sleep(delay)
+        state=await current()
+    if not state or not state["nodes"]:
+        return Response(status_code=503,headers={**_HEADERS,"Retry-After":"3"})
+    signature=hashlib.sha256(subscriptions.encode([dict(state),variant]).encode()).hexdigest()
+    key=f"sub:resp:slot:{slot}:{state['generation']}:{signature}"
+    kind=xray_json.client_kind_from_ua(ua)
+    async with _locks[slot%len(_locks)]:
+        body=await sub_cache.slot_get(key)
+        if body is None:
+            rows=await pool.fetch("""
+              SELECT t.server_id,t.title,t.outbound,z.sealed FROM node_outbound_templates t
+              JOIN subscription_slots z ON z.id=$1 AND z.generation=$2 AND z.revoked_at IS NULL
+              WHERE t.server_id=ANY($3::int[]) ORDER BY t.server_id,t.inbound_id
+            """,slot,state["generation"],[n[0] for n in json.loads(state["nodes"])])
+            if not rows:
+                return Response(status_code=503,headers=_HEADERS)
+            body=await asyncio.to_thread(render,state,rows,kind,ua)
+            await sub_cache.slot_put(key,body,state["deadline"].timestamp())
+    if state!=await current() or state["deadline"].timestamp()<=time.time():
+        return Response(status_code=503,headers=_HEADERS)
+    return Response(body,media_type="application/json",headers={**_HEADERS,
+        "profile-update-interval":str(state["slot_profile_hours"]),
+        "subscription-userinfo":"expire="+str(int(state["ends_at"].timestamp()))})

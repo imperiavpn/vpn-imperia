@@ -323,3 +323,80 @@ async def get_recent(conn, limit: int = 100, include_dead: bool = True) -> list[
         }
         for r in rows
     ]
+
+
+async def deliver_slots(pool,adapter,node,jobs):
+    """Read desired state in a batch and commit only completions with a current ticket."""
+    import json
+    from core import crypto
+    from stores.slots import eligible
+    from panel.slot_adapter import Change
+    if not jobs:
+        return {},set()
+    ids,tickets=zip(*jobs)
+    rows=await pool.fetch("""
+       SELECT n.slot_id,n.ticket,z.subscription_id,z.panel_email,z.generation,z.sealed,b.slot_ip_limit,y.revision,
+         least(p.ends_at,z.rotated_at+make_interval(hours=>b.slot_force_hours)) expiry,
+         (z.revoked_at IS NOT NULL OR NOT coalesce(x.id=ANY(d.assigned_server_ids),false) OR coalesce(u.is_deleted,false) OR u.is_chargeback_banned) retired,
+         (z.revoked_at IS NULL AND x.is_active AND x.id=ANY(d.assigned_server_ids)
+          AND s.sync_state IN ('ready','partial','pending') AND NOT coalesce(d.is_paused,false)
+          AND NOT u.is_chargeback_banned AND NOT u.is_frozen AND NOT u.subscription_stopped
+          AND NOT coalesce(u.is_deleted,false) AND p.starts_at<=now() AND p.ends_at>now()
+          AND z.rotated_at+make_interval(hours=>b.slot_force_hours)>now()) wanted,
+         (SELECT jsonb_object_agg(t.inbound_id,jsonb_build_array(t.title,t.outbound)) FROM node_outbound_templates t
+           WHERE t.server_id=n.server_id) templates,
+         d.assigned_server_ids,(SELECT array_agg(pc.conn_type) FROM pool_connections pc JOIN subscription_period_pools pp ON pp.pool_id=pc.pool_id JOIN server_pools sp ON sp.id=pc.pool_id WHERE pp.period_id=s.active_period_id AND pc.server_id=n.server_id AND sp.pool_kind IN ('connection','split')) types
+       FROM subscription_slot_nodes n JOIN subscription_slots z ON z.id=n.slot_id
+       JOIN subscriptions s ON z.subscription_id=s.id JOIN subscription_periods p ON s.active_period_id=p.id
+       JOIN devices d ON s.device_id=d.id JOIN users u ON u.user_id=d.user_id
+       JOIN servers x ON n.server_id=x.id JOIN subscription_node_sync y ON y.server_id=x.id
+       JOIN billing_settings b ON b.id=1 JOIN unnest($2::bigint[],$3::bigint[]) job(id,ticket) ON job.id=n.slot_id AND job.ticket=n.ticket
+       WHERE n.server_id=$1 ORDER BY n.slot_id
+
+    """,node,list(ids),list(tickets))
+    errors={}
+    ready={}
+    for row in rows:
+        try:
+            targets=[(int(i),v) for i,(title,v) in json.loads(row["templates"] or "{}").items()
+                     if eligible(title,v,row["assigned_server_ids"],row["types"])]
+            if row["wanted"] and row["revision"]==0:
+                errors[row["slot_id"]]="waiting_for_template"
+                continue
+            action="upsert" if row["wanted"] and targets else (
+                "delete" if row["retired"] or not targets else "disable")
+            keys=json.loads(crypto.decrypt(row["sealed"])) if action=="upsert" else {}
+            change=Change(row["panel_email"],keys,targets,row["slot_ip_limit"],
+                          int(row["expiry"].timestamp()*1000),action,row["subscription_id"])
+            ready[change.email]=(change,row)
+        except Exception as exc:
+            errors[row["slot_id"]]=type(exc).__name__
+    if not ready:
+        return errors,set()
+    result=await adapter.apply_batch([item[0] for item in ready.values()])
+    updates=[]
+    for email,(change,row) in ready.items():
+        if email in result:
+            errors[row["slot_id"]]=result[email]
+            continue
+        updates.append((row["slot_id"],row["ticket"],row["generation"],change.action=="upsert",
+                        row["revision"],change.action=="delete"))
+    if not updates:
+        return errors,set()
+    done=await pool.fetch("""
+        UPDATE subscription_slot_nodes n SET generation=v.generation,active=v.active,
+            template_revision=v.rev,due_at=NULL,attempts=0,error=NULL,synced_at=now(),
+            up_last=CASE WHEN v.removed THEN 0 ELSE n.up_last END,
+            down_last=CASE WHEN v.removed THEN 0 ELSE n.down_last END
+        FROM unnest($2::bigint[],$3::bigint[],$4::bigint[],$5::boolean[],$6::bigint[],$7::boolean[])
+          v(slot,ticket,generation,active,rev,removed)
+        WHERE n.server_id=$1 AND n.slot_id=v.slot AND n.ticket=v.ticket RETURNING n.slot_id
+    """,node,*map(list,zip(*updates)))
+    return errors,{r[0] for r in done}
+
+
+async def deliver_slot(pool,adapter,node,slot,ticket):
+    errors,done=await deliver_slots(pool,adapter,node,[(slot,ticket)])
+    if errors:
+        raise RuntimeError("slot delivery failed")
+    return slot in done

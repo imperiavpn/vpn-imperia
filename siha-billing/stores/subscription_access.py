@@ -15,7 +15,7 @@ async def _prepare(conn, sid):
         now = await conn.fetchval("SELECT clock_timestamp()")
         await subscriptions.advance(conn,sid,now)
         row = await conn.fetchrow("""
-            SELECT s.revision,s.id,s.device_id,s.plan_id,s.sync_attempts,s.sync_state,
+            SELECT s.slot_mode,s.revision,s.id,s.device_id,s.plan_id,s.sync_attempts,s.sync_state,
                    d.panel_email,d.client_uuid,d.assigned_server_ids,d.synced_server_ids,
                    u.user_short,d.device_short,p.terms,p.ends_at,
                    (statement_timestamp()>=p.starts_at AND statement_timestamp()<p.ends_at AND NOT coalesce(d.is_paused,false)
@@ -52,6 +52,9 @@ async def _prepare(conn, sid):
 
 
 async def _deliver(ctx, item):
+    if item.get("slot_mode"):
+        # The assignment remains on the subscription. Slot delivery is a durable per-node job.
+        return {}
     old,wanted = item["old"],item["wanted"]
     did = item["device_id"]
     email = item["panel_email"]

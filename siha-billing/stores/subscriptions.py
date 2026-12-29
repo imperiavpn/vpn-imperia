@@ -309,8 +309,9 @@ async def execute(conn, *, uid, operation, actor, request_id, plan_id=None, sid=
                     UPDATE subscriptions SET revision=revision+1,sync_state='pending',
                            sync_at=now(),sync_attempts=0 WHERE id=$1
                 """,sid)
-                from stores import term_quota
-                await term_quota.account(conn, device_ids=[did])
+                if not await conn.fetchval("SELECT slot_mode FROM subscriptions WHERE id=$1",sid):
+                    from stores import term_quota
+                    await term_quota.account(conn, device_ids=[did])
                 result = dict(id=sid,tier=tier,price=str(amount),until=sub["ends_at"].isoformat(), **policy)
             else:
                 if operation=="down":

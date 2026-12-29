@@ -203,20 +203,26 @@ async def _resolve_sub_front_domain(conn, device_id: str) -> str | None:
     return chosen.get("domain")
 
 
-async def _sub_url(device_id: str, conn=None) -> str:
+async def _sub_url(device_id: str, conn=None, *, public=None) -> str:
     """URL подписки устройства. При SUB_HOST_CDN_ENABLED и заданном 8-символьном
     SUB_PATH — новый путь; хост = домен CDN-подписки (role_sub, sticky) либо мастер.
     Иначе — легаси {CABINET_BASE_URL}/sub/{id} (старые ссылки работают всегда)."""
+    from stores import slots
+    if public is None:
+        if conn is None:
+            conn = await db.get_pool()
+        public = await slots.link_for(conn,device_id)
     if not (config.SUB_HOST_CDN_ENABLED and config.SUB_PATH):
-        return f"{config.CABINET_BASE_URL}/sub/{device_id}"
+        return f"{config.CABINET_BASE_URL}/sub/{public}"
     if conn is None:
-        pool = await db.get_pool()
-        async with pool.acquire() as c:
-            dom = await _resolve_sub_front_domain(c, device_id)
+        conn=await db.get_pool()
+    if hasattr(conn,"acquire"):
+        async with conn.acquire() as c:
+            dom = await _resolve_sub_front_domain(c,device_id)
     else:
-        dom = await _resolve_sub_front_domain(conn, device_id)
+        dom = await _resolve_sub_front_domain(conn,device_id)
     return bypass.build_sub_url(
-        device_id, base_url=config.CABINET_BASE_URL, sub_path=config.SUB_PATH,
+        public, base_url=config.CABINET_BASE_URL, sub_path=config.SUB_PATH,
         sub_front_domain=dom, enabled=True)
 
 
@@ -1251,7 +1257,12 @@ _ROTATE_FK_CLEAR_TABLES = ("device_ip_log", "device_hwids", "device_hwid_blocks"
 
 
 async def update_device_key(conn, user_id: int, device_id: str) -> dict:
-    """Ротирует UUID устройства. Возвращает {new_device_id, sub_url}."""
+    """Reissue the public link without changing the subscription primary key."""
+    from stores import slots
+    sid = await conn.fetchval("SELECT id FROM subscriptions WHERE device_id=$1 AND user_id=$2 AND slot_mode",device_id,user_id)
+    if sid:
+        await slots.rotate(conn,user_id,sid,f"user:{user_id}",replace_link=True)
+        return {"new_device_id":device_id,"sub_url":await _sub_url(device_id,conn)}
     row = await conn.fetchrow(
         """SELECT d.id, d.panel_email, d.device_short, d.short_id, d.plan_id, u.user_short,
                   COALESCE(p.is_bypass, FALSE) AS is_bypass,
@@ -2623,6 +2634,12 @@ async def rebalance_device(conn, device_id: str, *,
     added = to_add  # noqa: F841 — оставлено под будущее логирование в audit
     removed_summary = to_instant_remove + to_defer_remove  # noqa: F841 — для отчётности
 
+    if row.get("period_pools") is not None and await conn.fetchval(
+            "SELECT slot_mode FROM subscriptions WHERE device_id=$1", device_id):
+        await conn.execute("""UPDATE devices SET assigned_server_ids=$2,synced_server_ids=$2,
+            last_rebalanced_at=now() WHERE id=$1""",device_id,sorted(new_set))
+        return RebalanceResult(before=sorted(assigned_set),after=sorted(new_set),added=to_add,
+             removed=removed_summary,skipped=False,strategy=strategy,reason=None)
     if not to_add and not to_instant_remove and not to_defer_remove:
         await conn.execute(
             """UPDATE devices

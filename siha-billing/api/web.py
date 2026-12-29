@@ -1459,6 +1459,21 @@ font-size:15px;font-weight:600;cursor:pointer}
     return tpl.replace("__URL__", safe)
 
 
+async def _bridge_device(conn,token):
+    from stores import slot_json,slots
+    import hmac
+    match=slot_json._TOKEN.fullmatch(token)
+    if not match:
+        return await conn.fetchrow("""SELECT d.id,d.os,d.name FROM devices d WHERE d.id=$1
+            AND NOT EXISTS(SELECT FROM subscriptions s WHERE s.device_id=d.id AND s.slot_mode)""",token)
+    sid=int(match[1])
+    row=await conn.fetchrow("""SELECT d.id,d.os,d.name,s.link_version FROM subscriptions s
+        JOIN devices d ON s.device_id=d.id WHERE s.id=$1 AND s.slot_mode""",sid)
+    if row and hmac.compare_digest(token,slots.link(sid,row["link_version"])):
+        return row
+    return None
+
+
 @app.get("/app/{app_id}/{device_id}")
 async def app_link_bridge(request: Request, app_id: str, device_id: str):
     """HTTP-бридж «Добавить в приложение». Telegram inline-кнопки допускают
@@ -1467,13 +1482,11 @@ async def app_link_bridge(request: Request, app_id: str, device_id: str):
     deep-link приложения. Единая точка шифрования+фолбэка (build_app_link
     никогда не бросает). Доступ по неугадываемому device_id (как /sub)."""
     async with app.state.db.acquire() as conn:
-        device = await conn.fetchrow(
-            "SELECT id, os FROM devices WHERE id = $1", device_id,
-        )
+        device = await _bridge_device(conn,device_id)
     if not device:
         return HTMLResponse("<p>Устройство не найдено.</p>", status_code=404)
-    sub_url = await device_service._sub_url(device_id)
-    link = await app_links.build_app_link_cached(device_id, app_id, sub_url, device["os"])
+    sub_url = await device_service._sub_url(device["id"],public=device_id)
+    link = await app_links.build_app_link_cached(device["id"], app_id, sub_url, device["os"])
     if link.deeplink:
         return RedirectResponse(url=link.deeplink, status_code=302)
     # deeplink нет (напр. HAPP-фолбэк) → страница «скопируйте ссылку».
@@ -1537,9 +1550,7 @@ async def connect_page(request: Request, device_id: str):
     параметра `?app=` — карточки выбора приложения по ОС устройства."""
     import html as _html
     async with app.state.db.acquire() as conn:
-        device = await conn.fetchrow(
-            "SELECT id, os, name FROM devices WHERE id = $1", device_id,
-        )
+        device = await _bridge_device(conn,device_id)
     if not device:
         return HTMLResponse(
             _doc_page("Подписка не найдена",
@@ -1576,8 +1587,8 @@ async def connect_page(request: Request, device_id: str):
     # ── Экран конкретного приложения ──
     meta = app_registry.app_meta(app_id) or {}
     app_title = _html.escape(meta.get("title", app_id))
-    sub_url = await device_service._sub_url(device_id)
-    link = await app_links.build_app_link_cached(device_id, app_id, sub_url, os_value)
+    sub_url = await device_service._sub_url(device["id"],public=device_id)
+    link = await app_links.build_app_link_cached(device["id"], app_id, sub_url, os_value)
     # Планка коррекции ошибок по приложению: HAPP crypt5 → M (на ступень выше L,
     # компромисс плотность/устойчивость); v2raytun → Q; остальные (INCY) → H.
     _qr_lvl = {"happ": "M", "v2raytun": "Q"}.get(app_id, "H")
@@ -2341,6 +2352,17 @@ async def get_subscription(request: Request, device_id: str):
     необработанная ошибка основного пути (транзиентный сбой БД/xray/Redis на
     cache-miss) → fail-soft на последнюю известную конфигурацию (кэш/БД/stub)."""
     try:
+        if device_id.startswith("s") and "." in device_id:
+            import re
+            from stores import slot_json
+            ua=request.headers.get("user-agent","")[:350]
+            fp=_hwid_fingerprint(request)
+            raw=request.headers.get("x-hwid","").strip()
+            if len(raw)>64 or not re.fullmatch(r"[a-zA-Z0-9._:@+/-]+",raw):
+                fp["hwid"]=None
+            async with asyncio.timeout(9):
+                return await slot_json.serve(request.app.state.db,device_id,fp,ua,
+                    _sub_cache_kind(xray_json.client_kind_from_ua(ua),ua))
         access = await sub_cache.term_access(request.app.state.db,device_id)
     except Exception as exc:
         log.error("subscription access unavailable cause=%s",type(exc).__name__)
@@ -2365,7 +2387,7 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
     # GC, короткую миграцию, уведомления. cached форсим в None (ниже) → идём прямо в билд.
     if warm:
         access = await sub_cache.term_access(request.app.state.db,device_id)
-    if access is not None and not access["allowed"]:
+    if access is not None and (not access["allowed"] or access.get("slot_mode")):
         return Response(status_code=403,headers={"Cache-Control":"no-store"})
     revision = access["revision"] if access else None
     real_ip = _real_ip(request)
@@ -4652,6 +4674,16 @@ async def api_device_connections(request: Request, token: str = "", device_id: s
                 return {"status": "error", "msg": "Устройство не найдено."}
             conns = await hwid_connections.list_connections(conn, dict(dev))
             blocks = await hwid_connections.list_blocks(conn, device_id)
+            from stores import slots
+            records=await conn.fetch("""SELECT z.id,z.generation,z.hwid_hash FROM subscriptions s
+                JOIN subscription_slots z ON z.subscription_id=s.id WHERE s.device_id=$1
+                AND s.user_id=$2 AND z.revoked_at IS NULL""",device_id,user_id)
+            lookup={r["hwid_hash"]:r for r in records}
+            for item in conns["items"]:
+                match=lookup.get(slots.digest(item["hwid"]))
+                if match:
+                    item.update(slot_id=match["id"],generation=match["generation"])
+            conns["slot_mode"]=bool(records)
         for it in conns["items"]:
             for k in ("added_at", "last_seen"):
                 v = it.get(k)
@@ -4671,7 +4703,7 @@ async def api_device_connections(request: Request, token: str = "", device_id: s
             })
         conns["blocks"] = block_items
         conns["status"] = "ok"
-        conns["hwid_enforced"] = bool(config.SUB_HWID_ENABLED and config.SUB_HWID_ENFORCE)
+        conns["hwid_enforced"] = bool(records) or bool(config.SUB_HWID_ENABLED and config.SUB_HWID_ENFORCE)
         conns["cooldown_h"] = int(config.SUB_HWID_DELETE_COOLDOWN_H)
         return conns
     except Exception as e:
@@ -4946,14 +4978,16 @@ async def api_applink(request: Request, device_id: str, app_id: str, token: str 
         )
     async with app.state.db.acquire() as conn:
         device = await conn.fetchrow(
-            "SELECT id, os FROM devices WHERE id = $1 AND user_id = $2",
+            """SELECT d.id,d.os,s.id sid,s.link_version FROM devices d LEFT JOIN subscriptions s ON s.device_id=d.id AND s.slot_mode WHERE d.id=$1 AND d.user_id=$2""",
             device_id, user_id,
         )
     if not device:
         return JSONResponse(
             {"status": "error", "msg": "Устройство не найдено."}, status_code=404,
         )
-    sub_url = await device_service._sub_url(device_id)
+    from stores import slots
+    public=slots.link(device["sid"],device["link_version"]) if device.get("sid") else device_id
+    sub_url = await device_service._sub_url(device_id,public=public)
     link = await app_links.build_app_link_cached(device_id, app_id, sub_url, device["os"])
     # QR — серверный PNG высокого разрешения (~2K) как на /connect, а НЕ клиентский
     # qrcodejs 240px: телефон-камера «экран→экран» мелкий QR читает плохо (блики/муар).
@@ -4965,7 +4999,7 @@ async def api_applink(request: Request, device_id: str, app_id: str, token: str 
         "qr_payload": link.qr_payload,
         "qr_data_uri": _qr_data_uri(link.qr_payload, max_level=_qr_lvl),
         # Бридж (https) — браузер откроет кастомную схему приложения через 302.
-        "add_url": f"{config.CABINET_BASE_URL}/app/{app_id}/{device_id}",
+        "add_url": f"{config.CABINET_BASE_URL}/app/{app_id}/{public}",
         "deeplink": link.deeplink,
         "encrypted": link.encrypted,
         "method": link.method,
@@ -5037,6 +5071,28 @@ async def delete_device(data: DeviceManage, request: Request):
         return {"status": "error", "msg": str(e)}
 
 
+@app.post("/api/device/rotate")
+async def rotate_slots(request: Request, data: dict):
+    from stores import slots
+    uid=await _user_id_from_request(request,str(data.get("token","")))
+    if not uid:
+        return JSONResponse({"status":"error","msg":"Войдите снова."},status_code=401)
+    try:
+        async with asyncio.timeout(6),app.state.db.acquire() as c:
+            sid=await c.fetchval("SELECT id FROM subscriptions WHERE user_id=$1 AND device_id=$2 AND slot_mode",
+                                 uid,data["device_id"])
+            if not sid:
+                raise ValueError
+            single=data.get("slot") is not None
+            if not single and data.get("all") is not True:
+                raise ValueError
+            count=await slots.rotate(c,uid,sid,f"user:{uid}",slot=int(data["slot"]) if single else None,
+                                     expected=int(data["generation"]) if single else None)
+        return {"status":"ok","count":count}
+    except (ValueError,TypeError,KeyError):
+        return JSONResponse({"status":"error","msg":"Проверьте подписку и обновите список."},status_code=409)
+
+
 @app.post("/api/device/update_key")
 async def update_device_key(data: DeviceManage, request: Request):
     try:
@@ -5045,7 +5101,7 @@ async def update_device_key(data: DeviceManage, request: Request):
             return {"status": "error", "msg": "Сессия истекла. Обновите страницу."}
         async with app.state.db.acquire() as conn:
             result = await device_service.update_device_key(conn, user_id, data.device_id)
-        return {"status": "ok", "new_key": result["sub_url"]}
+        return {"status": "ok", "new_key": result["sub_url"],"device_id":result["new_device_id"]}
     except device_service.DeviceError as e:
         return {"status": "error", "msg": str(e)}
     except Exception as e:
@@ -10015,7 +10071,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                 </button>
 
                 <button onclick="updateDeviceKey()" class="w-full bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25 font-semibold py-3 px-4 rounded-xl transition mb-3 text-left">
-                    <i class="fa-solid fa-arrows-rotate mr-2"></i> Обновить ключ <span class="text-xs text-amber-200/70 block mt-1 font-normal">Старый перестанет работать у всех по этой подписке</span>
+                    <i class="fa-solid fa-arrows-rotate mr-2"></i> Пересоздать ссылку <span class="text-xs text-amber-200/70 block mt-1 font-normal">Старая ссылка и ключи всех устройств будут отозваны</span>
                 </button>
 
                 <div id="manage-plan-block" class="mb-3 bg-gray-900/60 rounded-xl p-3 border border-gray-700">
@@ -11175,6 +11231,16 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                 if (os) parts.push(os);
                 return parts.join(' · ');
             }}
+            async function rotateSlot(slot,generation) {{
+                if (!_connDevice || !confirm(slot?'Обновить ключ только этого устройства?':'Обновить ключи всех устройств этой подписки?')) return;
+                try {{
+                    const res=await fetch('/api/device/rotate',{{method:'POST',headers:{{'Content-Type':'application/json'}},
+                        body:JSON.stringify({{token:CABINET_TOKEN,device_id:_connDevice.id,slot,generation,all:!slot}})}});
+                    const j=await res.json();
+                    alert(j.status==='ok'?'Обновление поставлено в очередь. Обновите подписку в приложении.':j.msg);
+                    await loadConnections();
+                }} catch {{ alert('Не удалось подтвердить обновление. Проверьте состояние устройства.'); }}
+            }}
             function _connCardHtml(it, i, cooldownH) {{
                 const sub = _connSubtitle(it);
                 const coolTxt = (cooldownH && cooldownH !== 1)
@@ -11192,6 +11258,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                         <div><i class="fa-solid fa-bolt w-3.5 mr-1"></i>Активность: ${{esc(_connRelative(it.last_seen))}}</div>
                     </div>
                     <div id="conn-menu-${{i}}" class="hidden mt-2 grid gap-2">
+                        ${{it.slot_id ? '<button onclick="rotateSlot('+it.slot_id+','+it.generation+')">Обновить ключ устройства</button>' : ''}}
                         <button onclick="connAction('${{esc(it.hwid)}}', false, ${{i}})" class="w-full bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25 font-semibold py-2 px-3 rounded-xl text-sm text-left"><i class="fa-solid fa-trash-can mr-2"></i>Удалить <span class="text-xs text-amber-200/70 font-normal">— освободить слот (${{coolTxt}})</span></button>
                         <button onclick="connAction('${{esc(it.hwid)}}', true, ${{i}})" class="w-full bg-red-600/20 border border-red-500/40 text-red-400 hover:bg-red-600/30 font-semibold py-2 px-3 rounded-xl text-sm text-left"><i class="fa-solid fa-ban mr-2"></i>Заблокировать <span class="text-xs text-red-300/70 font-normal">— навсегда для этого устройства</span></button>
                     </div>
@@ -11251,6 +11318,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                     list.innerHTML = j.items.length
                         ? j.items.map((it, i) => _connCardHtml(it, i, j.cooldown_h)).join('')
                         : '<div class="text-sm text-gray-500 text-center py-4">Пока нет подключённых приложений. Нажмите кнопку ниже, чтобы получить ссылку и QR-код.</div>';
+                    if (j.slot_mode) list.insertAdjacentHTML('beforeend','<button class="py-2" onclick="rotateSlot(null,null)">Обновить ключи всех устройств</button>');
                     if (j.free > 0) {{
                         addLbl.textContent = j.used > 0
                             ? 'Подключить ещё одно устройство'
@@ -12793,10 +12861,10 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                     if (result.status === 'ok') {{
                         stopDotsAnim();
                         if (APP_PICKER_ENABLED) {{
-                            // Ключ ротирован → device_id новый (из new_key). Показываем
+                            // Внутренний ID устройства и секрет ссылки независимы. Показываем
                             // экран выбора приложения, а не открытый ключ.
                             const os = devices[currentManageId] ? devices[currentManageId].os : 'iOS';
-                            const newDevId = result.new_key.split('/').filter(Boolean).pop();
+                            const newDevId = result.device_id;
                             closeModalById('add-step2-modal');
                             openAppPicker(newDevId, os, true);
                             return;

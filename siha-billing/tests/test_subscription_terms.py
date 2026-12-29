@@ -189,6 +189,8 @@ class Periods(unittest.IsolatedAsyncioTestCase):
         sid = (await self.act(tier=3))["id"]
         row = await self.detail(sid)
         did = row["id"]
+        # Exercise only the pre-slot compatibility path. Slots are statistics-only.
+        await self.c.execute("UPDATE subscriptions SET slot_mode=false WHERE id=$1",sid)
         await self.c.execute("""
             INSERT INTO device_traffic_snapshots(device_id,server_id,captured_at,delta_down_bytes)
             VALUES($1,$2,clock_timestamp(),$3)

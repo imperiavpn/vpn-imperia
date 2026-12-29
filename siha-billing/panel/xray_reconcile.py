@@ -120,6 +120,8 @@ def unknown_kind(email: str) -> str:
     low = e.lower()
     if node_cleanup.canonical_of_old(e):
         return "хвост миграции short_uuid (можно удалить, когда все участники обновились)"
+    if re.fullmatch(r"[a-f0-9]{7}_\d+_\d+",low):
+        return "HWID подписки (управляется очередью слотов)"
     if low.startswith("bridge-vision"):
         return "служебный мост origin→exit (наш, не трогать)"
     if low.startswith("lifeline"):
@@ -199,6 +201,7 @@ async def reconcile(conn) -> dict:
            JOIN users u ON u.user_id = d.user_id
            LEFT JOIN plans p ON p.id = d.plan_id
            WHERE u.user_short IS NOT NULL AND d.device_short IS NOT NULL
+             AND NOT EXISTS(SELECT FROM subscriptions s WHERE s.device_id=d.id AND s.slot_mode)
              AND COALESCE(u.is_deleted, FALSE) = FALSE"""
     )
     db_emails: dict[str, dict] = {}

@@ -1,0 +1,35 @@
+[Unit]
+Description=VPN Imperia subscription slots, node templates and traffic statistics
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=imperiabase
+Group=imperiabase
+WorkingDirectory=/srv/imperia-base/repo/siha-billing
+ExecStart=/srv/imperia-base/venv/bin/python -B -m workers.subscription_worker
+Environment=TZ=UTC IMPERIA_EXTERNAL_PAYMENTS=0 IMPERIA_RAFFLE_DELIVERY=0
+Restart=always
+RestartSec=5
+TimeoutStopSec=25
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+BindReadOnlyPaths=/srv/imperia-base/hosts:/etc/hosts
+LoadCredentialEncrypted=DB_PASS:/etc/credstore.encrypted/imperia-base/DB_PASS
+LoadCredentialEncrypted=ADMIN_SECRET:/etc/credstore.encrypted/imperia-base/ADMIN_SECRET
+LoadCredentialEncrypted=SESSION_SECRET:/etc/credstore.encrypted/imperia-base/SESSION_SECRET
+LoadCredentialEncrypted=ADMIN_PASSWORD_HASH:/etc/credstore.encrypted/imperia-base/ADMIN_PASSWORD_HASH
+LoadCredentialEncrypted=BOT_TOKEN:/etc/credstore.encrypted/imperia-base/BOT_TOKEN
+LoadCredentialEncrypted=SERVERS_FERNET_KEY:/etc/credstore.encrypted/imperia-base/SERVERS_FERNET_KEY
+
+[Install]
+WantedBy=multi-user.target

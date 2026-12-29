@@ -182,6 +182,8 @@ async def api_user_detail(request: Request, user_id: int):
         if data:
             from stores.account_merge import history
             data["merges"] = await history(conn,user_id)
+            from stores import slots
+            data["slot_subscriptions"] = await slots.overview(conn,user_id)
     if not data:
         return {"status": "error", "msg": "Пользователь не найден"}
     return {"status": "ok", **data}

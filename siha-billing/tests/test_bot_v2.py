@@ -461,7 +461,8 @@ def test_howto_step2_copies_encrypted_app_link():
     assert 'device_service._sub_url(d["id"], conn)' in body
     # Вторая кнопка ряда — существующий https-бридж (Telegram не пускает
     # кастомные схемы в кнопки), только если у ссылки есть deep-link.
-    assert "/app/{app_id}/{d['id']}" in body
+    assert "/app/{app_id}/{sub_url.rsplit('/',1)[-1]}" in body
+    assert "/app/{app_id}/{d['id']}" not in body
     assert "if has_add:" in body
     # Приложение/ОС приходят из мастера (шаг знает выбор юзера).
     assert "_howto_sub_rows(callback.from_user.id, app_id, os_key," in src
