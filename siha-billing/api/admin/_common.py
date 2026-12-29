@@ -32,7 +32,7 @@ import io
 import logging
 import secrets
 import time
-from core.utils import msk_char
+from core.time_utils import UTC, period_bounds
 from decimal import Decimal
 
 from fastapi import Request
@@ -315,37 +315,13 @@ from stores import payments
 from datetime import datetime as _datetime, timedelta as _timedelta
 
 
-def _parse_period(period: str, custom_from: str = "", custom_to: str = "") -> tuple:
-    """day|week|month|year|custom → (since, until). Naive UTC."""
-    now = _datetime.utcnow()
-    if period == "day":
-        since = now - _timedelta(days=1)
-    elif period == "week":
-        since = now - _timedelta(days=7)
-    elif period == "month":
-        since = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    elif period == "year":
-        since = now.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
-    elif period == "custom":
-        try:
-            since = _datetime.fromisoformat(custom_from)
-        except (TypeError, ValueError):
-            since = now - _timedelta(days=7)
-        try:
-            until = _datetime.fromisoformat(custom_to)
-            return since, until
-        except (TypeError, ValueError):
-            pass
-    else:
-        since = now - _timedelta(days=7)
-    return since, now
-
-
+def _parse_period(period: str, custom_from="", custom_to="", zone=UTC) -> tuple:
+    return period_bounds(period, zone, custom_from, custom_to)
 
 
 # ──────────── ПЛАТЕЖИ (эпик E) ────────────
 async def _classify_refund_risk(conn, user_id: int, amount: float,
-                                 balance_main: float) -> tuple[str, str]:
+                                 balance_main: float, *, matched=None) -> tuple[str, str]:
     """П.9 (roadmap): классификация risk-уровня refund-запроса.
 
       red    — amount >= balance_main (полный или близкий к полному вывод,
@@ -365,7 +341,7 @@ async def _classify_refund_risk(conn, user_id: int, amount: float,
     # Последние 10 confirmed платежей юзера, свежие первыми.
     payments_rows = await conn.fetch(
         f"""SELECT amount::float8 AS amt,
-                  {msk_char('completed_at', 'DD.MM.YYYY')} AS day
+                  completed_at AS day
              FROM payments
             WHERE user_id = $1 AND status = 'confirmed'
             ORDER BY completed_at DESC NULLS LAST
@@ -375,8 +351,10 @@ async def _classify_refund_risk(conn, user_id: int, amount: float,
     # Exact match с одним из последних платежей.
     for p in payments_rows:
         if abs(float(p["amt"]) - amount) < EPS:
+            if matched is not None:
+                matched["risk_payment_at"] = p["day"]
             return ("green",
-                    f"Совпадает с пополнением {float(p['amt']):.2f}₽ от {p['day']}")
+                    f"Совпадает с пополнением {float(p['amt']):.2f}₽")
     # Greedy: суммируем последние N платежей (в порядке DESC), ищем точное
     # совпадение. Покрывает «вернуть последние два пополнения».
     cumulative = 0.0

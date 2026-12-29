@@ -45,7 +45,7 @@ import logging
 import os
 import sys
 from collections import defaultdict
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 # scripts/ → корень проекта на уровень выше.
@@ -119,8 +119,7 @@ async def main() -> None:
         after = datetime.fromisoformat(after_raw)
     except ValueError:
         after = datetime(2026, 10, 11)
-    if after.tzinfo is not None:
-        after = after.replace(tzinfo=None)
+    after = after.astimezone(UTC) if after.tzinfo else after.replace(tzinfo=UTC)
     window_h = float(os.environ.get("PHANTOM_WINDOW_HOURS", "24"))
 
     pool = await db.get_pool()

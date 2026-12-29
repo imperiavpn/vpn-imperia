@@ -30,6 +30,8 @@ who='auto_delete'.
 
 from __future__ import annotations
 
+from core.log_setup import configure_logging
+from core.time_utils import utc_now
 import asyncio
 import logging
 from datetime import date, datetime
@@ -47,7 +49,7 @@ from stores import sub_cache
 from stores import users_store
 
 
-logging.basicConfig(level=config.LOG_LEVEL,
+configure_logging(level=config.LOG_LEVEL,
                     format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("auto_delete")
 
@@ -273,7 +275,7 @@ async def _warn_user_batch(sem, uid: int, days_qualified: int,
     # ref_key берём по неделе — inactive_since/stopped_at могут быть далеко
     # в прошлом и не обновляться; недельный дедуп при этом всё равно даст
     # ровно одно 48h и одно 24h предупреждение в цикле.
-    week = _week_ref_key(date.today())
+    week = _week_ref_key(utc_now().date())
     ref_key = f"useauto-{hours}h-{week}"
     async with sem:
         result = await notifications.notify_user_deletion_warning(
@@ -407,7 +409,7 @@ async def _notify_unused_batch(sem, uid: int, device_short: str,
                                device_id: str, name: str = "",
                                billing_period: str = "day",
                                auto_renew: bool = True) -> dict:
-    week = _week_ref_key(date.today())
+    week = _week_ref_key(utc_now().date())
     ref_key = f"{device_id}-{week}"
     is_month = (billing_period or "day") == "month"
     async with sem:

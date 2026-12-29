@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Request
-from core.utils import msk_char, msk_dt
+from core.time_utils import iso_utc
 
 from api.admin._common import (
     Decimal,
@@ -55,8 +55,8 @@ async def api_payments_list(request: Request, status: str = "all", limit: int = 
             f"""SELECT p.id, p.user_id, p.provider, p.provider_payment_id,
                        p.amount::float8 AS amount, p.currency, p.status,
                        p.payment_url,
-                       {msk_char('p.created_at', 'DD.MM.YYYY HH24:MI')} AS created,
-                       {msk_char('p.completed_at', 'DD.MM.YYYY HH24:MI')} AS completed,
+                       p.created_at AS created,
+                       p.completed_at AS completed,
                        u.username
                 FROM payments p
                 LEFT JOIN users u ON u.user_id = p.user_id
@@ -68,7 +68,7 @@ async def api_payments_list(request: Request, status: str = "all", limit: int = 
             f"""SELECT t.id, t.user_id, t.description AS reason,
                        t.amount,
                        COALESCE(t.amount_num, 0)::float8 AS amount_num,
-                       {msk_char('t.created_at', 'DD.MM.YYYY HH24:MI')} AS created,
+                       t.created_at AS created,
                        u.username,
                        {_DISPLAY_NAME_SQL},
                        u.balance_main::float8 AS balance_main
@@ -89,7 +89,7 @@ async def api_payments_list(request: Request, status: str = "all", limit: int = 
             amount_num = float(d.get("amount_num") or 0)
             balance = float(d.get("balance_main") or 0)
             color, reason = await _classify_refund_risk(
-                conn, int(d["user_id"]), amount_num, balance,
+                conn, int(d["user_id"]), amount_num, balance, matched=d,
             )
             d["risk_color"] = color
             d["risk_reason"] = reason
@@ -214,7 +214,7 @@ async def api_refund_details(refund_id: int, request: Request):
                 f"""SELECT t.id, t.user_id, t.description AS reason,
                           t.amount,
                           COALESCE(t.amount_num, 0)::float8 AS amount_num,
-                          {msk_char('t.created_at', 'DD.MM.YYYY HH24:MI')} AS created
+                          t.created_at AS created
                    FROM transactions t
                    WHERE t.id = $1 AND t.type = 'refund_request'""",
                 int(refund_id),
@@ -226,7 +226,7 @@ async def api_refund_details(refund_id: int, request: Request):
                 f"""SELECT u.user_id, {_DISPLAY_NAME_SQL},
                           u.balance_main::float8 AS balance_main,
                           u.balance_bonus::float8 AS balance_bonus,
-                          {msk_char('u.created_at', 'DD.MM.YYYY')} AS reg_date
+                          u.created_at AS reg_date
                     FROM users u WHERE u.user_id = $1""",
                 uid,
             )
@@ -234,7 +234,7 @@ async def api_refund_details(refund_id: int, request: Request):
             history = await conn.fetch(
                 f"""SELECT id, type, title, description, amount,
                           COALESCE(amount_num, 0)::float8 AS amount_num,
-                          {msk_char('created_at', 'DD.MM.YYYY HH24:MI')} AS created
+                          created_at AS created
                      FROM transactions
                     WHERE user_id = $1
                     ORDER BY created_at DESC
@@ -245,7 +245,7 @@ async def api_refund_details(refund_id: int, request: Request):
             confirmed_payments = await conn.fetch(
                 f"""SELECT id, provider, provider_payment_id,
                           amount::float8 AS amount,
-                          {msk_char('completed_at', 'DD.MM.YYYY HH24:MI')} AS completed
+                          completed_at AS completed
                      FROM payments
                     WHERE user_id = $1 AND status = 'confirmed'
                     ORDER BY completed_at DESC NULLS LAST
@@ -584,12 +584,7 @@ async def api_partner_withdrawals(request: Request):
                 "network": r["network"],
                 "address": r["address"],
                 "memo": r.get("memo") or "",
-                # partner_withdrawals.created_at — timestamptz, asyncpg отдаёт
-                # его aware-UTC → .strftime() печатал UTC (−3 часа). Соседний
-                # partner_withdrawals_history конвертирует в SQL, а этот запрос
-                # (list_pending_withdrawals) колонку не трогает.
-                "created_at": msk_dt(r["created_at"]).strftime("%d.%m.%Y %H:%M")
-                               if r["created_at"] else "",
+                "created_at": iso_utc(r["created_at"]),
             })
         return {"status": "ok", "withdrawals": out}
     except Exception as e:

@@ -14,13 +14,14 @@ Feature-flag: `PARTNER_CONVERT_ENABLED=false` (дефолт) → dry-run (тол
 """
 from __future__ import annotations
 
+from core.log_setup import configure_logging
 import asyncio
 import logging
 from decimal import Decimal
 
 from core import config, db, rapira
 
-logging.basicConfig(level=config.LOG_LEVEL,
+configure_logging(level=config.LOG_LEVEL,
                     format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("partner_convert")
 

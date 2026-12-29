@@ -7,10 +7,11 @@
 """
 from __future__ import annotations
 
+from core.time_utils import utc_now
 from fastapi import APIRouter, Request
 from fastapi.responses import Response
 
-from core.utils import msk
+from core.time_utils import browser_zone, calendar_range, period_bounds, iso_utc, UTC
 
 from api.admin._common import (
     _DISPLAY_NAME_SQL,
@@ -49,12 +50,11 @@ async def api_events(request: Request, since: str = "", until: str = "",
     if not _is_authed(request):
         return _need_login_json()
     from datetime import datetime as _dt, timedelta as _td
-    now = _dt.utcnow()
+    zone, meta = await browser_zone(request)
     try:
-        s = _dt.fromisoformat(since) if since else now - _td(days=7)
-        u = _dt.fromisoformat(until) if until else now
-    except (TypeError, ValueError):
-        return {"status": "error", "msg": "Неверный формат since/until (ISO)"}
+        s, u = period_bounds("custom", zone, since, until, now=utc_now())
+    except (ValueError, OverflowError):
+        return {"status": "error", "msg": "Проверьте границы периода и часовой пояс", **meta}
     types_set = {t.strip() for t in (types or "").split(",") if t.strip()}
     if not types_set:
         types_set = set(_EVENT_TYPES)
@@ -76,13 +76,8 @@ async def api_events(request: Request, since: str = "", until: str = "",
         elif user_like:
             params.append(user_like)
             wheres.append(_USER_LIKE_COND.format(p=f"${len(params)}"))
-        # Время в БД — UTC (CLAUDE.md «Время: в БД UTC, пользователю МСК»).
-        # Конвертируем ОДНИМ местом на все 5 веток и ТОЛЬКО через core.utils.msk,
-        # руками AT TIME ZONE в новый SQL не копируем. WHERE/ORDER BY работают по
-        # сырой колонке — границы фильтра фронтенд уже шлёт в UTC
-        # (admin_dashboard.js: new Date(...).toISOString()), их трогать нельзя.
         sql = (
-            f"SELECT {select_block}, {msk(ts_col)} AS ts_msk, {_DISPLAY_NAME_SQL} "
+            f"SELECT {select_block}, {_DISPLAY_NAME_SQL} "
             f"FROM {source_join} "
             f"WHERE {' AND '.join(wheres)} "
             f"ORDER BY {ts_col} DESC LIMIT 2000"
@@ -113,7 +108,7 @@ async def api_events(request: Request, since: str = "", until: str = "",
 
         if "registration" in types_set:
             sql, p = _build(
-                "'registration' AS event, u.user_id, "
+                "'registration' AS event, count(*) OVER () AS registration_total, u.user_id, "
                 "COALESCE(NULLIF(u.email, ''), NULLIF(u.login, ''), "
                 "NULLIF(u.username, ''), '#' || u.user_short) AS title, "
                 "NULL::text AS description, NULL::text AS amount, "
@@ -146,13 +141,12 @@ async def api_events(request: Request, since: str = "", until: str = "",
             )
             items.extend(dict(r) for r in await conn.fetch(sql, *p))
 
-    items.sort(key=lambda r: r["created_at"] or _dt.min, reverse=True)
+    registration_total = next((r["registration_total"] for r in items if r["event"] == "registration"), 0)
+    items.sort(key=lambda r: r["created_at"] or _dt.min.replace(tzinfo=UTC), reverse=True)
     items = items[:limit]
     out = []
     for r in items:
-        # ts_msk — уже МСК (см. msk() в SELECT). created_at оставляем сырым:
-        # по нему идёт сортировка выше, база у всех веток одна.
-        ts = r.get("ts_msk")
+        ts = iso_utc(r["created_at"])
         out.append({
             "event": r["event"],
             "user_id": r.get("user_id"),
@@ -161,11 +155,11 @@ async def api_events(request: Request, since: str = "", until: str = "",
             "description": r.get("description") or "",
             "amount": r.get("amount"),
             "amount_num": float(r["amount_num"]) if r.get("amount_num") is not None else None,
-            "ts": ts.strftime("%Y-%m-%d %H:%M:%S") if ts else "",
-            "ts_iso": ts.isoformat() if ts else None,
+            "ts": ts,
+            "ts_iso": ts,
         })
-    return {"status": "ok", "total": len(out), "items": out,
-            "since": s.isoformat(), "until": u.isoformat()}
+    return {"status": "ok", "total": len(out), "registration_total": registration_total, "items": out,
+            **meta, "since": s.isoformat(), "until": u.isoformat()}
 
 @router.get("/api/dashboard")
 async def api_dashboard(request: Request):
@@ -173,9 +167,11 @@ async def api_dashboard(request: Request):
     if not _is_authed(request):
         return _need_login_json()
     from datetime import datetime as _dt, timedelta as _td
-    now = _dt.utcnow()
-    d7 = now - _td(days=7)
-    d30 = now - _td(days=30)
+    now = utc_now()
+    zone, meta = await browser_zone(request)
+    today = now.astimezone(zone).date()
+    d7, end = calendar_range(today - _td(days=6), today, zone)
+    d30, _ = calendar_range(today - _td(days=29), today, zone)
     # A.2: исключаем test/family аккаунты из ВСЕЙ аналитики. _exu — для запросов по
     # users (без алиаса), _exsub — для payments/transactions/snapshots (подзапрос).
     _exu = users_store.analytics_exclude_sql("")
@@ -202,8 +198,8 @@ async def api_dashboard(request: Request):
             # KPI из payments (см. эпик «Раздельная аналитика трат»).
             users_active_30d = await conn.fetchval(
                 f"""SELECT COUNT(DISTINCT user_id) FROM transactions
-                   WHERE created_at >= $1 AND type = 'income' AND {_exsub}""",
-                d30,
+                   WHERE created_at >= $1 AND created_at < $2 AND type = 'income' AND {_exsub}""",
+                d30, end,
             )
             # Доход = реально пришедшие деньги. Источник правды — таблица
             # payments (туда пишет и Platega webhook, и админский endpoint
@@ -214,16 +210,16 @@ async def api_dashboard(request: Request):
             income_7d = await conn.fetchval(
                 f"""SELECT COALESCE(SUM(amount), 0)::float8 FROM payments
                    WHERE status = 'confirmed'
-                     AND COALESCE(completed_at, created_at) >= $1
+                     AND COALESCE(completed_at, created_at) >= $1 AND COALESCE(completed_at, created_at) < $2
                      AND {_exsub}""",
-                d7,
+                d7, end,
             )
             income_30d = await conn.fetchval(
                 f"""SELECT COALESCE(SUM(amount), 0)::float8 FROM payments
                    WHERE status = 'confirmed'
-                     AND COALESCE(completed_at, created_at) >= $1
+                     AND COALESCE(completed_at, created_at) >= $1 AND COALESCE(completed_at, created_at) < $2
                      AND {_exsub}""",
-                d30,
+                d30, end,
             )
             pay_pending = await conn.fetchval(
                 "SELECT COUNT(*) FROM payments WHERE status = 'pending'"
@@ -250,8 +246,8 @@ async def api_dashboard(request: Request):
             traffic_30d = await conn.fetchval(
                 f"""SELECT COALESCE(SUM(delta_up_bytes + delta_down_bytes), 0)::bigint
                    FROM device_traffic_snapshots
-                   WHERE captured_at >= $1 AND {_exsub}""",
-                d30,
+                   WHERE captured_at >= $1 AND captured_at < $2 AND {_exsub}""",
+                d30, end,
             ) or 0
             # A.1: разложение РАСХОДА за 30д на основной vs бонусный баланс. Только
             # строки с заполненным split (spent_from_main IS NOT NULL — т.е. с даты
@@ -260,9 +256,9 @@ async def api_dashboard(request: Request):
                 f"""SELECT COALESCE(SUM(spent_from_main), 0)::float8  AS main_burn,
                           COALESCE(SUM(spent_from_bonus), 0)::float8 AS bonus_burn
                      FROM transactions
-                    WHERE type = 'expense' AND created_at >= $1
+                    WHERE type = 'expense' AND created_at >= $1 AND created_at < $2
                       AND spent_from_main IS NOT NULL AND {_exsub}""",
-                d30,
+                d30, end,
             )
             # Классификация по юзеру: «только бонусы» (халявщики) vs «платящие»
             # (тратили с основного). ARPU по платящим = main_burn / кол-во платящих.
@@ -275,12 +271,12 @@ async def api_dashboard(request: Request):
                               SUM(spent_from_main)  AS m,
                               SUM(spent_from_bonus) AS b
                          FROM transactions
-                        WHERE type = 'expense' AND created_at >= $1
+                        WHERE type = 'expense' AND created_at >= $1 AND created_at < $2
                           AND spent_from_main IS NOT NULL
                         GROUP BY user_id
                      ) t
                     WHERE {_exsub}""",
-                d30,
+                d30, end,
             )
     except Exception as e:
         log.exception("/api/dashboard failed")
@@ -294,6 +290,7 @@ async def api_dashboard(request: Request):
     pct_on_bonus = round(100.0 * bonus_only / classified, 1) if classified else 0.0
     arpu_payers = round(main_burn / paying, 2) if paying else 0.0
     return {
+        **meta,
         "status": "ok",
         "users": {"total": users_total, "tg": users_tg, "email": users_email,
                   "login": users_login, "active_30d": users_active_30d},
@@ -329,8 +326,10 @@ async def api_dashboard_charts(request: Request):
     if not _is_authed(request):
         return _need_login_json()
     from datetime import datetime as _dt, timedelta as _td
-    today = _dt.utcnow().date()
+    zone, meta = await browser_zone(request)
+    today = utc_now().astimezone(zone).date()
     since_date = today - _td(days=29)  # 30 календарных дней ВКЛЮЧАЯ сегодня
+    start, end = calendar_range(since_date, today, zone)
     # A.2: исключаем test/family из всех рядов и топ-5. _exu — users без алиаса,
     # _exu_a — users под алиасом u, _exsub — payments/snapshots (подзапрос).
     _exu = users_store.analytics_exclude_sql("")
@@ -344,36 +343,36 @@ async def api_dashboard_charts(request: Request):
             # чтобы точно совпадать с виджетом «Доход» на дашборде.
             topup_rows = await conn.fetch(
                 f"""SELECT (COALESCE(completed_at, created_at)
-                              AT TIME ZONE 'UTC')::date AS day,
+                              AT TIME ZONE $3::text)::date AS day,
                           COALESCE(SUM(amount), 0)::float8 AS amount
                      FROM payments
                     WHERE status = 'confirmed'
-                      AND COALESCE(completed_at, created_at) >= $1
+                      AND COALESCE(completed_at, created_at) >= $1 AND COALESCE(completed_at, created_at) < $2
                       AND {_exsub}
                     GROUP BY day
                     ORDER BY day""",
-                since_date,
+                start, end, meta["effective_tz"],
             )
             traffic_rows = await conn.fetch(
-                f"""SELECT (captured_at AT TIME ZONE 'UTC')::date AS day,
+                f"""SELECT (captured_at AT TIME ZONE $3::text)::date AS day,
                           COALESCE(SUM(delta_up_bytes), 0)::bigint AS up,
                           COALESCE(SUM(delta_down_bytes), 0)::bigint AS down
                      FROM device_traffic_snapshots
-                    WHERE captured_at >= $1 AND {_exsub}
+                    WHERE captured_at >= $1 AND captured_at < $2 AND {_exsub}
                     GROUP BY day
                     ORDER BY day""",
-                since_date,
+                start, end, meta["effective_tz"],
             )
             reg_rows = await conn.fetch(
-                f"""SELECT (created_at AT TIME ZONE 'UTC')::date AS day,
+                f"""SELECT (created_at AT TIME ZONE $3::text)::date AS day,
                           COUNT(*)::int AS cnt
                      FROM users
-                    WHERE created_at >= $1
+                    WHERE created_at >= $1 AND created_at < $2
                       AND is_deleted = FALSE
                       AND {_exu}
                     GROUP BY day
                     ORDER BY day""",
-                since_date,
+                start, end, meta["effective_tz"],
             )
 
             top_balance_rows = await conn.fetch(
@@ -438,6 +437,7 @@ async def api_dashboard_charts(request: Request):
         ]
 
     return {
+        **meta,
         "status": "ok",
         "labels": labels,
         "topups_by_day":         [round(topup_map.get(d, 0.0), 2) for d in days],
@@ -460,7 +460,9 @@ async def api_dashboard_traffic_preferences(request: Request):
     if not _is_authed(request):
         return _need_login_json()
     from datetime import datetime as _dt, timedelta as _td
-    since = _dt.utcnow() - _td(days=30)
+    zone, meta = await browser_zone(request)
+    today = utc_now().astimezone(zone).date()
+    since, end = calendar_range(today - _td(days=29), today, zone)
 
     async with request.app.state.db.acquire() as conn:
         server_rows = await conn.fetch(
@@ -468,11 +470,11 @@ async def api_dashboard_traffic_preferences(request: Request):
                       COALESCE(SUM(dts.delta_up_bytes + dts.delta_down_bytes), 0)::bigint AS total
                  FROM servers s
             LEFT JOIN device_traffic_snapshots dts
-                   ON dts.server_id = s.id AND dts.captured_at >= $1
+                   ON dts.server_id = s.id AND dts.captured_at >= $1 AND dts.captured_at < $2
                 GROUP BY s.id, s.name
                 ORDER BY total DESC
                 LIMIT 10""",
-            since,
+            since, end,
         )
 
     servers = [
@@ -482,6 +484,7 @@ async def api_dashboard_traffic_preferences(request: Request):
         for r in server_rows
     ]
     return {
+        **meta,
         "status":     "ok",
         "top_server": servers[0] if servers else None,
         "servers":    servers,
@@ -499,13 +502,17 @@ async def api_traffic(request: Request, scope: str = "user",
        Период: day|week|month|year|custom (+custom_from/to ISO)."""
     if not _is_authed(request):
         return _need_login_json()
-    since, until = _parse_period(period, custom_from, custom_to)
+    zone, meta = await browser_zone(request)
+    try:
+        since, until = _parse_period(period, custom_from, custom_to, zone)
+    except (ValueError, OverflowError):
+        return {"status": "error", "msg": "Проверьте выбранный период", **meta}
     async with request.app.state.db.acquire() as conn:
         if scope == "device" and device_id:
             data = await users_store.get_device_traffic_period(
                 conn, device_id, since, until,
             )
-            return {"status": "ok", "since": since.isoformat(),
+            return {"status": "ok", **meta, "since": since.isoformat(),
                     "until": until.isoformat(), **data,
                     "total_human": users_store.format_bytes(data["total"])}
         if scope == "user" and user_id:
@@ -526,7 +533,7 @@ async def api_traffic(request: Request, scope: str = "user",
                             + COALESCE(SUM(s.delta_down_bytes), 0)) DESC""",
                 int(user_id), since, until,
             )
-            return {"status": "ok", "since": since.isoformat(),
+            return {"status": "ok", **meta, "since": since.isoformat(),
                     "until": until.isoformat(), **data,
                     "total_human": users_store.format_bytes(data["total"]),
                     "devices": [
@@ -554,7 +561,7 @@ async def api_traffic(request: Request, scope: str = "user",
                LIMIT 20""",
             since, until,
         )
-        return {"status": "ok", "since": since.isoformat(),
+        return {"status": "ok", **meta, "since": since.isoformat(),
                 "until": until.isoformat(),
                 "top": [
                     {"user_id": r["user_id"],
@@ -738,7 +745,7 @@ async def api_telemetry_export(request: Request, sub_id: str = ""):
     w.writerow(["date_utc", "sub_id", "ip", "user_agent", "url", "raw_headers"])
     for r in rows:
         w.writerow([
-            r["ts"], r["sub_id"], r.get("ip") or "", r.get("user_agent") or "",
+            iso_utc(r["ts"]), r["sub_id"], r.get("ip") or "", r.get("user_agent") or "",
             r.get("url") or "", r.get("raw_headers") or "",
         ])
     return Response(content=buf.getvalue(), media_type="text/csv; charset=utf-8",

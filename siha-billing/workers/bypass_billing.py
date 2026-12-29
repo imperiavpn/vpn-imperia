@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+from core.log_setup import configure_logging
 import asyncio
 import logging
 from datetime import UTC, datetime
@@ -310,5 +311,5 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
+    configure_logging(level=logging.INFO)
     asyncio.run(main())

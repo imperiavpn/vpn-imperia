@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+from datetime import UTC
 import asyncio
 import html
 import json
@@ -72,7 +73,7 @@ def fmt_duration(sec: float) -> str:
 
 
 def _when(ts: float) -> str:
-    return datetime.fromtimestamp(ts).strftime("%d.%m %H:%M") if ts else "?"
+    return datetime.fromtimestamp(ts, tz=UTC).strftime("%d.%m %H:%M UTC") if ts else "?"
 
 
 def format_down_alert(*, kind: str, side: str, hint: str, detail: str, user_id, amount,

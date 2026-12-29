@@ -107,9 +107,9 @@ def test_resolve_bonus_mode_backcompat_from_promo():
 
 
 def test_parse_since_formats():
-    assert trial_store.parse_since("2026-09-15") == datetime(2026, 9, 15)
-    assert trial_store.parse_since("2026-09-15 10:30") == datetime(2026, 9, 15, 10, 30)
-    assert trial_store.parse_since("2026-09-15T10:30:00Z") == datetime(2026, 9, 15, 10, 30)
+    assert trial_store.parse_since("2026-09-15") == datetime(2026, 9, 15, tzinfo=UTC)
+    assert trial_store.parse_since("2026-09-15 10:30") == datetime(2026, 9, 15, 10, 30, tzinfo=UTC)
+    assert trial_store.parse_since("2026-09-15T10:30:00Z") == datetime(2026, 9, 15, 10, 30, tzinfo=UTC)
     assert trial_store.parse_since("") is None
     assert trial_store.parse_since(None) is None
     assert trial_store.parse_since("не дата") is None
@@ -462,8 +462,8 @@ def test_history_item_converted():
         "amount_usdt": Decimal("2.22"),
         "rate_rub_usdt": Decimal("90.09"),
         "state": "converted",
-        "accrued_at": _dt(2026, 9, 16, 21, 18),
-        "converted_at": _dt(2026, 9, 20, 4, 30),
+        "accrued_at": _dt(2026, 9, 16, 21, 18, tzinfo=UTC),
+        "converted_at": _dt(2026, 9, 20, 4, 30, tzinfo=UTC),
         "ref_name": "Muhammad",
         "ref_email": None,
     })
@@ -473,9 +473,9 @@ def test_history_item_converted():
     assert round(it["amount_usdt"], 2) == 2.22
     assert round(it["rate"], 2) == 90.09
     assert it["state"] == "converted"
-    assert it["date"] == "16.09.2026"
-    assert it["accrued_at"] == "16.09.2026 21:18"
-    assert it["converted_at"] == "20.09.2026 04:30"
+    assert it["date"] == "2026-09-16T21:18:00+00:00"
+    assert it["accrued_at"] == "2026-09-16T21:18:00+00:00"
+    assert it["converted_at"] == "2026-09-20T04:30:00+00:00"
 
 
 def test_history_item_pending_defaults():
@@ -487,7 +487,7 @@ def test_history_item_pending_defaults():
         "amount_usdt": None,
         "rate_rub_usdt": None,
         "state": "pending",
-        "accrued_at": _dt(2026, 9, 16, 21, 18),
+        "accrued_at": _dt(2026, 9, 16, 21, 18, tzinfo=UTC),
         "converted_at": None,
         "ref_name": "",
         "ref_email": "",
@@ -496,7 +496,7 @@ def test_history_item_pending_defaults():
     assert it["who"] == "Пользователь"
     assert it["amount_usdt"] == 0.0
     assert it["rate"] == 0.0
-    assert it["converted_at"] == ""
+    assert it["converted_at"] is None
     assert it["state"] == "pending"
     assert it["earned_rub"] == 10.0        # без долга earned == amount
 
@@ -558,7 +558,7 @@ def test_withdrawal_item_external():
     it = partner_store.withdrawal_item({
         "id": 7, "amount_usdt": Decimal("5"), "commission_usdt": Decimal("1"),
         "network": "ton", "address": "EQabc", "memo": "42", "state": "paid",
-        "created_at": _dt(2026, 9, 18, 12, 0), "paid_at": _dt(2026, 9, 19, 9, 0),
+        "created_at": _dt(2026, 9, 18, 12, 0, tzinfo=UTC), "paid_at": _dt(2026, 9, 19, 9, 0, tzinfo=UTC),
         "admin_note": "ок",
     })
     assert it["kind"] == "external" and it["network"] == "TON"
@@ -566,7 +566,7 @@ def test_withdrawal_item_external():
     assert it["commission_usdt"] == 1.0
     assert it["gross_usdt"] == 6.0          # списано с сейфа = net + commission
     assert it["address"] == "EQabc" and it["memo"] == "42"
-    assert it["created_at"] == "18.09.2026 12:00" and it["paid_at"] == "19.09.2026 09:00"
+    assert it["created_at"] == "2026-09-18T12:00:00+00:00" and it["paid_at"] == "2026-09-19T09:00:00+00:00"
 
 
 def test_withdrawal_item_no_double_commission_regression():
@@ -586,7 +586,7 @@ def test_withdrawal_item_internal_hides_address():
     it = partner_store.withdrawal_item({
         "id": 8, "amount_usdt": Decimal("3"), "commission_usdt": 0,
         "network": "internal", "address": "ЛК", "memo": None, "state": "paid",
-        "created_at": _dt(2026, 9, 18, 12, 0), "paid_at": _dt(2026, 9, 18, 12, 0),
+        "created_at": _dt(2026, 9, 18, 12, 0, tzinfo=UTC), "paid_at": _dt(2026, 9, 18, 12, 0, tzinfo=UTC),
         "admin_note": "перевод в ЛК: +260.00₽",
     })
     assert it["kind"] == "internal" and it["network"] == "Перевод в ЛК"

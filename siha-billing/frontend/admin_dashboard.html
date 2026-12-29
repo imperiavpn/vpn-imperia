@@ -358,17 +358,18 @@
       <div class="grid sm:grid-cols-4 gap-2 mb-3">
         <div>
           <label class="text-xs text-gray-400">С</label>
-          <input id="ev-from" type="datetime-local" class="inp">
+          <input id="ev-from" type="datetime-local" oninput="document.getElementById('ev-period').value='custom'" class="inp">
         </div>
         <div>
-          <label class="text-xs text-gray-400">По</label>
-          <input id="ev-to" type="datetime-local" class="inp">
+          <label class="text-xs text-gray-400">До (не включая)</label>
+          <input id="ev-to" type="datetime-local" oninput="document.getElementById('ev-period').value='custom'" class="inp">
         </div>
         <div>
           <label class="text-xs text-gray-400">Период</label>
           <select id="ev-period" onchange="applyEventsPeriod()" class="inp">
             <option value="custom">Произвольный</option>
-            <option value="day">Сутки</option>
+            <option value="today">Сегодня</option>
+            <option value="day">Последние 24 часа</option>
             <option value="week" selected>Неделя</option>
             <option value="month">Месяц</option>
             <option value="year">Год</option>
@@ -978,7 +979,7 @@
     <div class="bg-gray-800 rounded-2xl border border-gray-700 overflow-hidden">
       <div class="overflow-x-auto"><table class="w-full text-sm">
         <thead class="text-gray-400 text-xs uppercase tracking-wider bg-gray-900/50"><tr>
-          <th class="text-left px-3 py-3">Время (UTC)</th>
+          <th class="text-left px-3 py-3">Местное время</th>
           <th class="text-left px-3 py-3">Кто</th>
           <th class="text-left px-3 py-3">Действие</th>
           <th class="text-left px-3 py-3">Цель</th>
@@ -1227,7 +1228,7 @@
       <div class="mb-3">
         <label class="text-sm block">
           <span class="text-gray-400 text-xs uppercase tracking-wider">Заголовок</span>
-          <input id="nn-title" type="text" maxlength="200" placeholder="Например: Профилактика 03:00 МСК" class="w-full mt-1 bg-black/60 border border-gray-700 rounded-lg px-3 py-2 text-sm">
+          <input id="nn-title" type="text" maxlength="200" placeholder="Например: Профилактика в 03:00" class="w-full mt-1 bg-black/60 border border-gray-700 rounded-lg px-3 py-2 text-sm">
         </label>
       </div>
       <div class="mb-3">
@@ -1707,10 +1708,11 @@
 </div>
 
 <link rel="stylesheet" href="/admin/static/tariffs.css?v=2">
+<script src="/admin/static/time.js?v=1" defer></script>
 <script src="/admin/static/tariffs.js?v=2" defer></script>
 <link rel="stylesheet" href="/admin/static/owner.css?v=6">
-<script src="/admin/static/owner.js?v=7" defer></script>
+<script src="/admin/static/owner.js?v=8" defer></script>
 <link rel="stylesheet" href="/admin/static/node_presets.css?v=5">
-<script src="/admin/static/node_presets.js?v=8" defer></script>
-<script src="/admin/static/admin_dashboard.js?v=edge2" defer></script>
+<script src="/admin/static/node_presets.js?v=9" defer></script>
+<script src="/admin/static/admin_dashboard.js?v=utc1" defer></script>
 </body></html>

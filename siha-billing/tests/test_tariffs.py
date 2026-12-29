@@ -1,4 +1,5 @@
 """PostgreSQL regression tests. Run only on a fresh isolated tariff test database."""
+from datetime import UTC
 import os
 import unittest
 
@@ -106,7 +107,7 @@ class StoreTest(unittest.IsolatedAsyncioTestCase):
         await users_store.grant_plan_access(conn, 17, pid)
         self.assertEqual((await users_store.selectable_plan(conn, pid, 17))["data_quota_gb"], 1.25)
         await users_store.revoke_plan_access(conn, 17, pid)
-        code = await promo_store.create_gift_code(conn, grant_plan_id=pid, until=datetime.now()+timedelta(days=7))
+        code = await promo_store.create_gift_code(conn, grant_plan_id=pid, until=datetime.now(UTC)+timedelta(days=7))
         self.assertEqual(await conn.fetchval("SELECT grant_plan_id FROM promo_codes WHERE code=$1", code), pid)
         self.assertIsNone(await users_store.selectable_plan(conn, pid, 17))
         from unittest.mock import patch
@@ -136,7 +137,7 @@ class StoreTest(unittest.IsolatedAsyncioTestCase):
                               VALUES('qa',17,$1,5,now()-interval '1 day',1)""", pid)
         # No server records or external calls, use only synthetic snapshot deltas.
         await conn.execute("""CREATE TEMP TABLE device_traffic_snapshots
-            (id bigserial, device_id text DEFAULT 'qa', captured_at timestamp DEFAULT (now() AT TIME ZONE 'UTC'),
+            (id bigserial, device_id text DEFAULT 'qa', captured_at timestamptz DEFAULT now(),
              delta_up_bytes bigint, delta_down_bytes bigint) ON COMMIT DROP""")
         gb = 1024**3
         await conn.execute("INSERT INTO device_traffic_snapshots(delta_up_bytes,delta_down_bytes) VALUES($1,$2)",

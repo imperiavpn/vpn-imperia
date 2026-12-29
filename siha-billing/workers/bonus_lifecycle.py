@@ -16,6 +16,8 @@
 """
 from __future__ import annotations
 
+from core.log_setup import configure_logging
+from core.time_utils import utc_now
 import asyncio
 import logging
 from datetime import UTC, datetime
@@ -158,7 +160,7 @@ async def run_bonus_lifecycle() -> dict:
     enabled = bool(config.BONUS_LIFECYCLE_ENABLED)
     thresholds = bonus_lifecycle.parse_reminder_hours(config.BONUS_REMINDER_HOURS)
     max_h = max(thresholds) if thresholds else 12
-    now = datetime.now(UTC)
+    now = utc_now()
     tier_prices = bypass_settings.tier_prices()
     pool = await db.get_pool()
     stats = {"total": 0, "converted": 0, "charged": 0.0, "paused": 0,
@@ -186,7 +188,7 @@ async def run_bonus_lifecycle() -> dict:
             if action == "renew" and not is_monthly and config.PRORATE_ENABLED:
                 from stores import prorate
                 charge = Decimal(str(prorate.prorate_amount(
-                    float(period_price), datetime.now(), config.PRORATE_ROUND_STEP)))
+                    float(period_price), utc_now(), config.PRORATE_ROUND_STEP)))
                 if Decimal(str(balance)) < charge:
                     action, charge = "pause", Decimal("0")
             if not enabled:
@@ -253,5 +255,5 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
+    configure_logging(level=logging.INFO)
     asyncio.run(main())

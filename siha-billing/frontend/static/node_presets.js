@@ -22,7 +22,7 @@
     const size=el('#np-size'), prev=el('#np-prev'), next=el('#np-next');
     const history=el('#np-history'), days=el('#np-days');
     let page=1, pages=1, total=0, busy=false;
-    const date=t=>new Date(t).toLocaleString('ru-RU');
+    const date=t=>ImperiaTime.format(t);
     function lock(value){
       busy=value;
       history.querySelectorAll('button,select,input').forEach(control=>control.disabled=value);

@@ -20,6 +20,7 @@
 """
 from __future__ import annotations
 
+from core.time_utils import iso_utc, parse_instant
 import os
 import subprocess
 import time
@@ -75,7 +76,7 @@ def list_version_entries(root: str) -> list[dict]:
     lightweight-тег). Один вызов git на весь список (фругально)."""
     fmt = _SEP.join([
         "%(refname:short)", "%(objectname:short)",
-        "%(creatordate:format:%Y-%m-%d %H:%M)", "%(contents:subject)",
+        "%(creatordate:iso8601-strict)", "%(contents:subject)",
     ])
     out = _git_out(root, "tag", "-l", _PROD_OK_GLOB, "--sort=-refname",
                    f"--format={fmt}")
@@ -90,7 +91,7 @@ def list_version_entries(root: str) -> list[dict]:
         entries.append({
             "tag": tag,
             "sha": (parts[1] if len(parts) > 1 else "").strip(),
-            "date": (parts[2] if len(parts) > 2 else "").strip(),
+            "date": iso_utc(parse_instant(parts[2].strip())) if len(parts)>2 and parts[2].strip() else None,
             "subject": (parts[3] if len(parts) > 3 else ""),
         })
     return entries

@@ -39,6 +39,7 @@ who='cleanup'.
 
 from __future__ import annotations
 
+from core.log_setup import configure_logging
 import asyncio
 import logging
 
@@ -47,7 +48,7 @@ from core import config
 from core import db
 
 
-logging.basicConfig(level=config.LOG_LEVEL,
+configure_logging(level=config.LOG_LEVEL,
                     format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("cleanup")
 

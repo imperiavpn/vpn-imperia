@@ -7,7 +7,7 @@ notify_personal (колокольчик+push) и notify_devices_paused.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -150,7 +150,7 @@ async def test_notify_personal_writes_bell():
     assert ckw["dedup_key"] == "⏸️ Устройства приостановлены"   # default = title
     # TTL по умолчанию — колокольчик не висит вечно (уйдёт из ЛК и потом cleanup).
     assert ckw["expires_at"] is not None
-    assert ckw["expires_at"] > datetime.utcnow()
+    assert ckw["expires_at"] > datetime.now(UTC)
     assert fake_user.await_count == 1
 
 
@@ -159,7 +159,7 @@ async def test_notify_personal_explicit_expiry_respected():
     # Явный inapp_expires_at не перетирается дефолтным TTL.
     fake_user = AsyncMock(return_value={"status": "ok"})
     create = AsyncMock(return_value=1)
-    exp = datetime.utcnow() + timedelta(days=99)
+    exp = datetime.now(UTC) + timedelta(days=99)
     with patch.object(notifications, "notify_user", fake_user), \
          patch.object(notifications.db, "get_pool",
                       AsyncMock(return_value=_FakePool(object()))), \

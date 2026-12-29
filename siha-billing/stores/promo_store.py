@@ -40,6 +40,7 @@ Race-safe activation flow (одна транзакция):
 
 from __future__ import annotations
 
+from core.time_utils import parse_instant, utc_now
 import logging
 import re
 import secrets
@@ -88,7 +89,7 @@ def eligible_bonus_for_extend(bonus_devices, now: datetime | None = None) -> lis
     конвертировалось в платный тариф и встало по нехватке средств → промо не должен его
     бесплатно воскрешать. Возврат — список (копии строк), отсортированный по `created_at`
     (самое старое = пробная первым). Чистая (тест=бой)."""
-    now = now or datetime.now(UTC)
+    now = now or utc_now()
     eligible = []
     for d in (bonus_devices or []):
         if bool(d.get("is_paused")):
@@ -507,7 +508,7 @@ async def validate_gift_code(conn, user_id: int, code_input: str) -> dict:
         raise PromoError("exhausted", "Все активации промокода уже использованы.")
     until = row["expires_at"]
     ua = until if getattr(until, "tzinfo", None) else until.replace(tzinfo=UTC)
-    days = max(1, (ua - datetime.now(UTC)).days)
+    days = max(1, (ua - utc_now()).days)
     return {"code": ncode, "days": days, "until": ua}
 
 
@@ -696,7 +697,7 @@ async def activate_gift_code(conn, user_id: int, code_input: str, *,
             raise
         conv = await conn.fetchval(
             "SELECT bonus_convert_to_plan_id FROM plans WHERE id = $1", int(grant_plan_id))
-        _now = datetime.now(UTC)
+        _now = utc_now()
         _until_aware = until if getattr(until, "tzinfo", None) else until.replace(tzinfo=UTC)
         days = max(1, (_until_aware - _now).days)
         if extend_device_id:
@@ -801,8 +802,8 @@ def parse_expires_at(spec: str | None) -> datetime | None:
         "30d": timedelta(days=30),
     }
     if spec in quick:
-        return datetime.utcnow() + quick[spec]
+        return utc_now() + quick[spec]
     try:
-        return datetime.fromisoformat(spec)
+        return parse_instant(spec)
     except ValueError as e:
         raise ValueError(f"expires_at: неверный формат {spec!r}") from e

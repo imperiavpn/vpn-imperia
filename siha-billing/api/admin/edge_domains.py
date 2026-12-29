@@ -15,6 +15,7 @@ host-оверрайды). Это РАЗНЫЕ сущности.
 """
 from __future__ import annotations
 
+from core.time_utils import iso_utc, parse_instant
 import asyncio
 import json
 import os
@@ -497,7 +498,8 @@ async def api_system_version(request: Request):
     commit_full = _git(root, "rev-parse", "HEAD")
     branch = _git(root, "rev-parse", "--abbrev-ref", "HEAD")
     subject = _git(root, "log", "-1", "--format=%s")
-    committed_at = _git(root, "log", "-1", "--format=%ci")
+    raw_date = _git(root, "log", "-1", "--format=%cI")
+    committed_at = iso_utc(parse_instant(raw_date)) if raw_date else None
     prod_ok = _git(root, "describe", "--tags", "--match", "prod-ok-*", "--abbrev=0")
     dirty = bool(_git(root, "status", "--porcelain", "--untracked-files=no"))
     rollback = ""

@@ -35,7 +35,6 @@ from api.admin._common import (
     xray_retry,
 )
 from core import redis_store, security_headers
-from core.utils import msk_char
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -314,7 +313,7 @@ async def api_user_traffic_drilldown(request: Request, user_id: int):
     async with request.app.state.db.acquire() as conn:
         devices = await conn.fetch(
             f"""SELECT id AS device_id, name, os, device_short,
-                      {msk_char('created_at', 'DD.MM.YYYY')} AS created
+                      created_at AS created
                  FROM devices
                 WHERE user_id = $1
                 ORDER BY created_at""",
@@ -561,8 +560,7 @@ async def api_user_refundable_payments(request: Request, user_id: int):
         rows = await conn.fetch(
             """SELECT id, provider, provider_payment_id,
                       amount::float8 AS amount, currency,
-                      TO_CHAR(completed_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Moscow',
-                              'DD.MM.YYYY HH24:MI') AS completed
+                      completed_at AS completed
                  FROM payments
                 WHERE user_id = $1 AND status = 'confirmed'
                 ORDER BY completed_at DESC NULLS LAST, id DESC

@@ -29,7 +29,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
-from datetime import datetime
+from datetime import UTC, datetime
 
 from core import config  # noqa: F401 — валидирует env/credentials
 from core import db
@@ -62,7 +62,7 @@ _TXN_TITLES = (
 _SELECT_TXNS = """
 SELECT id, user_id, type, title, description, amount_num, created_at
 FROM transactions
-WHERE created_at BETWEEN $1::timestamp AND $2::timestamp
+WHERE created_at BETWEEN $1::timestamptz AND $2::timestamptz
   AND (title LIKE 'Списание за день%'
        OR title IN ('Подписка остановлена', 'Устройство приостановлено'))
 ORDER BY created_at, user_id
@@ -82,7 +82,7 @@ UPDATE users u
              (regexp_match(description, 'бонусный −(\\d+(?:\\.\\d+)?)₽'))[1]::numeric, 0
            )) AS bonus_back
       FROM transactions
-     WHERE created_at BETWEEN $1::timestamp AND $2::timestamp
+     WHERE created_at BETWEEN $1::timestamptz AND $2::timestamptz
        AND title LIKE 'Списание за день%'
      GROUP BY user_id
   ) p
@@ -96,7 +96,7 @@ UPDATE users
    SET subscription_stopped = FALSE,
        subscription_stopped_at = NULL
  WHERE subscription_stopped = TRUE
-   AND subscription_stopped_at BETWEEN $1::timestamp AND $2::timestamp
+   AND subscription_stopped_at BETWEEN $1::timestamptz AND $2::timestamptz
 RETURNING user_id
 """
 
@@ -105,7 +105,7 @@ _DELETE_ITEMS = """
 DELETE FROM transaction_items
  WHERE transaction_id IN (
     SELECT id FROM transactions
-     WHERE created_at BETWEEN $1::timestamp AND $2::timestamp
+     WHERE created_at BETWEEN $1::timestamptz AND $2::timestamptz
        AND (title LIKE 'Списание за день%'
             OR title IN ('Подписка остановлена', 'Устройство приостановлено'))
  )
@@ -114,7 +114,7 @@ DELETE FROM transaction_items
 
 _DELETE_TXNS = """
 DELETE FROM transactions
- WHERE created_at BETWEEN $1::timestamp AND $2::timestamp
+ WHERE created_at BETWEEN $1::timestamptz AND $2::timestamptz
    AND (title LIKE 'Списание за день%'
         OR title IN ('Подписка остановлена', 'Устройство приостановлено'))
 """
@@ -127,11 +127,11 @@ async def main() -> int:
         log.error("EXAMPLE: '2026-08-29 14:00:00' '2026-08-29 14:05:00' execute")
         return 2
     # asyncpg TIMESTAMP-параметры требуют datetime.datetime, а не строку
-    # (даже с $N::timestamp кастом в SQL). Парсим argv в datetime.
+    # (даже с $N::timestamptz кастом в SQL). Парсим argv в datetime.
     _fmt = "%Y-%m-%d %H:%M:%S"
     try:
-        frm = datetime.strptime(sys.argv[1].strip(), _fmt)
-        to = datetime.strptime(sys.argv[2].strip(), _fmt)
+        frm = datetime.strptime(sys.argv[1].strip(), _fmt).replace(tzinfo=UTC)
+        to = datetime.strptime(sys.argv[2].strip(), _fmt).replace(tzinfo=UTC)
     except ValueError as e:
         log.error("не удалось распарсить timestamp (формат '%Y-%m-%d %%H:%%M:%%S'): %s", e)
         return 2
@@ -191,7 +191,7 @@ async def main() -> int:
                     """SELECT target::bigint AS user_id, action, details
                          FROM audit_log
                         WHERE action IN ('billing_xray_disable', 'billing_xray_pause')
-                          AND ts BETWEEN $1::timestamp AND $2::timestamp
+                          AND ts BETWEEN $1::timestamptz AND $2::timestamptz
                         ORDER BY ts, id""",
                     frm, to,
                 )
@@ -299,7 +299,7 @@ async def main() -> int:
                                     'rolled_back_at', NOW()::text
                                   )
                             WHERE action IN ('billing_xray_disable', 'billing_xray_pause')
-                              AND ts BETWEEN $1::timestamp AND $2::timestamp
+                              AND ts BETWEEN $1::timestamptz AND $2::timestamptz
                               AND NOT (details ? 'rolled_back_at')""",
                         frm, to,
                     )

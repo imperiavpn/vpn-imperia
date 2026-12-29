@@ -98,12 +98,12 @@ def test_banner_kind_of_default_banner():
 
 def test_pay_expire_line_shows_concrete_deadline():
     """Срок ссылки — КОНКРЕТНОЕ время, а не «ограниченное время»."""
-    from datetime import datetime
+    from datetime import UTC, datetime
     from bot import bot_content as bc
-    now = datetime(2026, 12, 4, 21, 30, 0)
-    assert bc.pay_expire_line(15 * 60, now) == "⏳ Ссылка действует до <b>21:45</b> (~15 мин)."
+    now = datetime(2026, 12, 4, 21, 30, 0, tzinfo=UTC)
+    assert bc.pay_expire_line(15 * 60, now) == "⏳ Ссылка действует до <b>21:45 UTC</b> (~15 мин)."
     # час и больше — часы+минуты, а не «90 мин»
-    assert bc.pay_expire_line(90 * 60, now) == "⏳ Ссылка действует до <b>23:00</b> (~1 ч 30 мин)."
+    assert bc.pay_expire_line(90 * 60, now) == "⏳ Ссылка действует до <b>23:00 UTC</b> (~1 ч 30 мин)."
     # мусор/ноль не дают «до 21:30» — минимум минута (кламп как у pay_expire_seconds)
     assert "21:31" in bc.pay_expire_line(0, now)
 

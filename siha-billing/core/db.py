@@ -56,14 +56,7 @@ async def create_pool(
         max_size=max_size if max_size is not None else config.DB_POOL_MAX,
         # Sprint 1.A.3: совместимость с PgBouncer transaction mode.
         statement_cache_size=0,
-        # ⚠️ Зона СЕССИИ фиксируется ЯВНО. Колонки времени объявлены TIMESTAMP
-        # (без зоны), поэтому `CURRENT_TIMESTAMP`/`NOW()` кладут в них время в
-        # зоне сессии: при UTC — UTC (наша конвенция, см. core/utils.msk), при
-        # Europe/Moscow — МСК. Сейчас сервер PG отдаёт UTC, но это настройка
-        # ХОСТА: смени её — и новые строки поедут на 3 часа относительно старых
-        # в ОДНОЙ колонке, что уже не починить рендером. Пин убирает эту
-        # зависимость. ОС мастера живёт по МСК — на хранение это не влияет,
-        # пользователю время конвертируется при показе (core/utils.msk_char).
+        # UTC applies equally to pooled connections and standalone migrations.
         server_settings={"timezone": "UTC"},
     )
 
@@ -86,6 +79,7 @@ async def connect() -> asyncpg.Connection:
         port=config.DB_PORT,
         # Sprint 1.A.3: совместимость с PgBouncer transaction mode.
         statement_cache_size=0,
+        server_settings={"timezone": "UTC"},
     )
 
 

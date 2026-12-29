@@ -11,69 +11,12 @@ import secrets
 import stat
 import tempfile
 import uuid as _uuid
-from datetime import UTC as _UTC
-from zoneinfo import ZoneInfo as _ZoneInfo
 
 from fastapi import Request
 
 
 # ── device_id / vless-id (анти-ТСПУ: короткий id в пути подписки) ──
 _HEX = set("0123456789abcdef")
-
-
-# ─────────── Время: в БД UTC, пользователю МСК ───────────
-# Колонки объявлены TIMESTAMP (без зоны), а зона СЕССИИ Postgres = UTC
-# (`core/db` задаёт её явно) → в БД лежит UTC. ОС мастера живёт по МСК, владелец
-# и клиенты тоже — поэтому ВСЁ, что показываем человеку (админка, ЛК, бот,
-# письма), конвертируем в МСК. Раньше конверсия была скопирована руками в ~16
-# SQL, а ещё в ~12 про неё забыли → одни экраны показывали МСК, другие UTC
-# (разница ровно 3 часа, боевая жалоба ноя-2026). Теперь — только отсюда.
-DISPLAY_TZ = "Europe/Moscow"
-
-
-def msk(col: str) -> str:
-    """SQL-выражение: naive-UTC колонка → naive-МСК. ЧИСТАЯ (тест=бой).
-
-    ⚠ ТОЛЬКО для колонок БЕЗ зоны (`timestamp`). Для `timestamptz` (а их в схеме
-    40 из 101) это даёт промах на 3 часа В ДРУГУЮ сторону: там первый шаг
-    `AT TIME ZONE 'UTC'` уже отдаёт naive-UTC, а второй трактует его как МСК.
-    Замер на проде (дек-2026): `21:37+00` → `18:37` вместо верного `00:37`.
-    Для timestamptz — одношаговое `col AT TIME ZONE 'Europe/Moscow'` в SQL
-    (так делает stores/partner_store) либо `msk_dt()` на стороне Python.
-
-    `col` — имя колонки/выражение ИЗ КОДА (не пользовательский ввод): кавычка
-    в нём означала бы SQL-инъекцию через наш же исходник, поэтому запрещаем.
-    """
-    if "'" in col:
-        raise ValueError(f"msk(): кавычка в имени колонки {col!r}")
-    return f"({col} AT TIME ZONE 'UTC' AT TIME ZONE '{DISPLAY_TZ}')"
-
-
-def msk_char(col: str, fmt: str = "DD.MM.YYYY HH24:MI") -> str:
-    """SQL: колонка (UTC) → строка даты/времени в МСК. ЧИСТАЯ (тест=бой)."""
-    if "'" in fmt:
-        raise ValueError(f"msk_char(): кавычка в формате {fmt!r}")
-    return f"TO_CHAR({msk(col)}, '{fmt}')"
-
-
-def msk_dt(dt):
-    """datetime ИЗ БД → naive-МСК, для показа человеку. ЧИСТАЯ (тест=бой).
-
-    Зачем рядом с `msk()`: та — обёртка для SQL и только для колонок без зоны.
-    Колонки `timestamptz` asyncpg отдаёт aware-datetime в UTC (зона сессии
-    прибита в `core/db.create_pool`), и `.strftime()` по ним печатает UTC —
-    ровно та же жалоба «−3 часа», но на стороне Python, где страж
-    `tests/test_msk_time.py` её не видит (он ищет TO_CHAR в SQL).
-
-    Принимает ОБА вида, поэтому ошибиться направлением нельзя: naive трактуем
-    как UTC (так пишет пин сессии), aware — переводим по его же зоне.
-    None → None.
-    """
-    if dt is None:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=_UTC)
-    return dt.astimezone(_ZoneInfo(DISPLAY_TZ)).replace(tzinfo=None)
 
 
 def gen_vless_id(short: bool = False) -> str:

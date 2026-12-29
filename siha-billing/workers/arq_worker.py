@@ -15,6 +15,8 @@ Sprint 1.A.4: skeleton. Реальные задачи будут добавля�
 обрабатывают общую очередь, координация через Redis).
 """
 
+from core.log_setup import configure_logging
+from core.time_utils import utc_now
 import asyncio
 import hashlib
 import json
@@ -52,7 +54,7 @@ from panel import xray_retry
 from prometheus_client import start_http_server
 
 log = logging.getLogger("worker")
-logging.basicConfig(
+configure_logging(
     level=config.LOG_LEVEL,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
@@ -69,7 +71,7 @@ async def health_check(ctx) -> str:
                 await p.enqueue_job('health_check'); \\
               asyncio.run(m())" | venv/bin/python
     """
-    now = datetime.now(UTC).isoformat()
+    now = utc_now().isoformat()
     log.info("health_check: ts=%s job_id=%s", now, ctx.get("job_id"))
     return {"ok": True, "ts": now}
 
@@ -734,6 +736,7 @@ class WorkerSettings:
 
     Запуск через `arq workers.arq_worker.WorkerSettings` (CLI читает этот класс).
     """
+    timezone = UTC
     redis_settings = RedisSettings(
         host=config.REDIS_HOST,
         port=config.REDIS_PORT,

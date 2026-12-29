@@ -32,7 +32,7 @@
   REFUND_TIERS="2:200,3:300,..."     — НОВАЯ сетка; пусто → берём текущую plans.price_tiers
   REFUND_OLD_TIERS="2:350,3:450,..." — СТАРАЯ сетка (нужна только для REFUND_MODE=grid)
   REFUND_MODE=actual|grid            — деф. actual
-  REFUND_DAYS=<N>                    — окно поиска списаний; деф. с начала месяца (МСК)
+  REFUND_DAYS=<N>                    — окно поиска списаний; деф. с начала месяца (UTC)
   REFUND_MIN=1                       — не возвращать мелочь меньше N ₽
   REFUND_MAX=5000                    — ПРЕДОХРАНИТЕЛЬ: суммарный возврат больше → отказ
   REFUND_NOTIFY=true|false           — уведомлять юзера (деф. true)
@@ -139,14 +139,14 @@ async def _run(pool, *, plan_id, mode, apply_now, notify, min_amount, max_total,
             return
 
         if days.isdigit():
-            window_sql = f"{utils.msk('t.created_at')} >= {utils.msk('NOW()')} - INTERVAL '{int(days)} days'"
+            window_sql = f"t.created_at >= NOW() - INTERVAL '{int(days)} days'"
             window_txt = f"последние {int(days)} дн."
         else:
-            # Начало ТЕКУЩЕГО месяца по МСК (NOW() — timestamptz: один AT TIME ZONE
+            # Начало ТЕКУЩЕГО месяца по UTC (NOW() — timestamptz: один AT TIME ZONE
             # даёт локальное naive-время; колонки конвертим utils.msk).
-            window_sql = (f"{utils.msk('t.created_at')} >= "
-                          f"date_trunc('month', NOW() AT TIME ZONE '{utils.DISPLAY_TZ}')")
-            window_txt = "с начала текущего месяца (МСК)"
+            window_sql = (f"t.created_at >= "
+                          f"date_trunc('month', NOW(), 'UTC')")
+            window_txt = "с начала текущего месяца (UTC)"
 
         log.info(SEP)
         log.info("ТАРИФ #%s «%s» (%s) | режим=%s | окно=%s",
@@ -215,7 +215,7 @@ async def _run(pool, *, plan_id, mode, apply_now, notify, min_amount, max_total,
 
         # ── применяем ────────────────────────────────────────────────────────
         month_tag = await conn.fetchval(
-            f"SELECT TO_CHAR(NOW() AT TIME ZONE '{utils.DISPLAY_TZ}', 'YYYY-MM')")
+            f"SELECT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM')")
         done = skipped = 0
         for it in plan_rows:
             ref_key = f"{it['device_id']}:{month_tag}"

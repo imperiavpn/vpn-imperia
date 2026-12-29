@@ -13,6 +13,9 @@
 import os
 import json
 import threading
+import asyncio
+import logging
+from core.time_utils import UTC, utc_now, parse_instant
 from datetime import datetime, timedelta
 
 LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
@@ -23,14 +26,13 @@ _TS_FMT = "%d.%m.%Y %H:%M:%S"
 _lock = threading.Lock()
 
 
-def _rotate_if_needed():
-    try:
+def _write(line):
+    with _lock:
+        os.makedirs(LOG_DIR, exist_ok=True)
         if os.path.exists(LOG_FILE) and os.path.getsize(LOG_FILE) > MAX_BYTES:
-            if os.path.exists(BACKUP_FILE):
-                os.remove(BACKUP_FILE)
-            os.rename(LOG_FILE, BACKUP_FILE)
-    except Exception:
-        pass
+            os.replace(LOG_FILE, BACKUP_FILE)
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
 
 
 def _sanitize_context(context):
@@ -56,7 +58,7 @@ async def log_error(message, *, source=None, server_name=None,
     панели/полный ответ), показывается в админке под кнопкой «Подробнее»."""
     try:
         record = {
-            "ts": datetime.now().strftime(_TS_FMT),
+            "ts": utc_now().isoformat(),
             "level": (level or "error"),
             "source": source,
             "server_name": server_name,
@@ -65,11 +67,7 @@ async def log_error(message, *, source=None, server_name=None,
             "context": _sanitize_context(context),
         }
         line = json.dumps(record, ensure_ascii=False)
-        with _lock:
-            os.makedirs(LOG_DIR, exist_ok=True)
-            _rotate_if_needed()
-            with open(LOG_FILE, "a", encoding="utf-8") as f:
-                f.write(line + "\n")
+        await asyncio.to_thread(_write, line)
     except Exception as e:
         print(f"⚠️ [error_log] не смог записать лог: {e}")
 
@@ -85,9 +83,16 @@ def _read_file(path):
                 if not line:
                     continue
                 try:
-                    out.append(json.loads(line))
-                except Exception:
-                    pass
+                    record = json.loads(line)
+                    raw = record["ts"]
+                    if isinstance(raw, str) and len(raw) == 19 and raw[2] == ".":
+                        instant = datetime.strptime(raw, _TS_FMT).replace(tzinfo=UTC)
+                    else:
+                        instant = parse_instant(raw)
+                    record["ts"] = instant.isoformat()
+                    out.append(record)
+                except (ValueError, KeyError, TypeError, OverflowError):
+                    logging.getLogger(__name__).warning("Malformed error log record in %s", os.path.basename(path))
     except Exception as e:
         print(f"⚠️ [error_log] не смог прочитать {path}: {e}")
     return out
@@ -95,7 +100,7 @@ def _read_file(path):
 
 async def get_recent_errors(*, level=None, limit=300):
     """Последние записи (новые сверху). level=None/'all' — все уровни."""
-    records = _read_file(BACKUP_FILE) + _read_file(LOG_FILE)  # старые -> новые
+    records = await asyncio.to_thread(lambda: _read_file(BACKUP_FILE) + _read_file(LOG_FILE))  # старые -> новые
     records.reverse()  # новые сверху
     if level and level != "all":
         records = [r for r in records if r.get("level") == level]
@@ -104,21 +109,17 @@ async def get_recent_errors(*, level=None, limit=300):
 
 async def count_errors_since(hours=24):
     """Сколько ошибок уровня 'error' за последние N часов (для бейджа)."""
-    threshold = datetime.now() - timedelta(hours=hours)
-    n = 0
-    for r in _read_file(BACKUP_FILE) + _read_file(LOG_FILE):
-        if r.get("level") != "error":
-            continue
-        try:
-            if datetime.strptime(r.get("ts", ""), _TS_FMT) >= threshold:
-                n += 1
-        except Exception:
-            pass
-    return n
+    threshold = utc_now() - timedelta(hours=hours)
+    rows = await asyncio.to_thread(lambda: _read_file(BACKUP_FILE) + _read_file(LOG_FILE))
+    return sum(r.get("level") == "error" and parse_instant(r["ts"]) >= threshold for r in rows)
 
 
 async def clear_errors():
-    """Удалить файлы журнала."""
+    """Удалить файлы журнала вне цикла событий."""
+    await asyncio.to_thread(_clear_errors)
+
+
+def _clear_errors():
     with _lock:
         for p in (LOG_FILE, BACKUP_FILE):
             try:

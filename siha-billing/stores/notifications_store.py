@@ -24,11 +24,7 @@ import logging
 from datetime import datetime, timedelta
 
 
-def _naive_utc_now() -> datetime:
-    """Naive UTC-время для колонок notifications.*.expires_at (TIMESTAMP,
-    без TZ — asyncpg отвергает aware datetime в такой колонке с ошибкой
-    «can't subtract offset-naive and offset-aware datetimes»)."""
-    return datetime.utcnow()
+from core.time_utils import utc_now
 from typing import Any
 
 log = logging.getLogger(__name__)
@@ -382,9 +378,7 @@ async def notify_nudge_inapp(conn, user_id: int, kind: str,
         conn, user_id, title=title, body=body,
         dedup_key=title,
         # nudge живёт ~14 дней (следующий слот — новое уведомление создастся).
-        # Naive UTC — колонка notifications.expires_at объявлена TIMESTAMP
-        # (не TIMESTAMPTZ), asyncpg отвергает aware datetime в такой колонке.
-        expires_at=_naive_utc_now() + timedelta(days=14),
+        expires_at=utc_now() + timedelta(days=14),
     )
 
 

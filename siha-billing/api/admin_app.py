@@ -25,6 +25,7 @@ sihaweb пока ТОЖЕ обслуживает /admin (как раньше), n
     curl http://127.0.0.1:8001/admin/login
 """
 
+from core.log_setup import configure_logging
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -51,7 +52,7 @@ from api.admin_panel import router as admin_router
 from api.admin.auth import access as owner_access
 from prometheus_fastapi_instrumentator import Instrumentator
 
-logging.basicConfig(
+configure_logging(
     level=config.LOG_LEVEL,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )

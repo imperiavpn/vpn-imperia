@@ -11,7 +11,7 @@
      подъёма кап'а;
   4) /sub без заголовка `x-hwid` за сутки (по телеметрии) — КОГО отрежет блок;
   5) по целевому тарифу (DIAG_PLAN): устройства, их тир, фактические списания
-     ЭТОГО месяца (по МСК) и расчёт разницы к возврату по НОВОЙ сетке
+     ЭТОГО месяца (по UTC) и расчёт разницы к возврату по НОВОЙ сетке
      (DIAG_TIERS), плюс проверка, какие используемые тиры исчезнут из сетки;
   6) по ОДНОЙ подписке (DIAG_DEVICE=<short|id>): занятые слоты (device_hwids +
      легаси devices.hwid), активные блокировки и журнал уведомлений о слотах
@@ -215,8 +215,8 @@ async def main() -> None:
             targets = [p for p in plans if p["bp"] == "month" and (p["price_tiers"] or "") not in ("", "null", "None")]
         if not targets:
             log.info("   нет подходящих тарифов (укажи DIAG_PLAN=<id>)")
-        # Начало ТЕКУЩЕГО месяца по МСК (NOW() — timestamptz, поэтому один
-        # AT TIME ZONE даёт локальное naive-время; колонки конвертим utils.msk).
+        # Начало ТЕКУЩЕГО месяца по UTC (NOW() — timestamptz, поэтому один
+        # AT TIME ZONE даёт локальное naive-время; показываем UTC).
         log.info("   окно поиска списаний: последние %s дн. (DIAG_DAYS), режим возврата "
                  "capped = min(списано, СТАРАЯ цена тира) − НОВАЯ цена; только АКТИВНЫМ",
                  diag_days)
@@ -237,9 +237,9 @@ async def main() -> None:
                            COALESCE(d.auto_renew,TRUE) AS auto_renew,
                            COALESCE(d.is_bonus,FALSE) AS is_bonus,
                            d.activated_at AS act_raw,
-                           {utils.msk_char('d.created_at')} AS created,
-                           {utils.msk_char('d.activated_at')} AS activated,
-                           {utils.msk_char('d.expires_at')} AS expires,
+                           TO_CHAR(d.created_at AT TIME ZONE 'UTC', 'DD.MM.YYYY HH24:MI') AS created,
+                           TO_CHAR(d.activated_at AT TIME ZONE 'UTC', 'DD.MM.YYYY HH24:MI') AS activated,
+                           TO_CHAR(d.expires_at AT TIME ZONE 'UTC', 'DD.MM.YYYY HH24:MI') AS expires,
                            (SELECT COALESCE(SUM(-t.amount_num),0) FROM transactions t
                              WHERE t.user_id = d.user_id AND t.type = 'expense'
                                AND t.created_at >= NOW() - ({diag_days}::int * INTERVAL '1 day')
@@ -292,8 +292,8 @@ async def main() -> None:
             d = await conn.fetchrow(
                 "SELECT d.id, d.device_short, d.user_id, d.hwid AS legacy_hwid, "
                 "       COALESCE(d.user_count, 1) AS n, d.is_paused, "
-                f"      {utils.msk_char('d.activated_at', 'DD.MM.YYYY HH24:MI')} AS activated, "
-                f"      {utils.msk_char('d.hwid_bound_at', 'DD.MM.YYYY HH24:MI')} AS hwid_bound, "
+                f"      TO_CHAR(d.activated_at AT TIME ZONE 'UTC', 'DD.MM.YYYY HH24:MI') AS activated, "
+                f"      TO_CHAR(d.hwid_bound_at AT TIME ZONE 'UTC', 'DD.MM.YYYY HH24:MI') AS hwid_bound, "
                 "       COALESCE(p.billing_period, 'day') AS bp, p.device_slots, "
                 "       COALESCE(p.name, '') AS plan_name, u.tg_id "
                 "  FROM devices d LEFT JOIN plans p ON p.id = d.plan_id "
@@ -318,8 +318,8 @@ async def main() -> None:
                          d["legacy_hwid"] or "—", d["hwid_bound"] or "—")
                 slots = await conn.fetch(
                     "SELECT hwid, app_name, device_model, "
-                    f"      {utils.msk_char('first_seen', 'DD.MM HH24:MI')} AS added, "
-                    f"      {utils.msk_char('last_seen', 'DD.MM HH24:MI')} AS seen "
+                    f"      TO_CHAR(first_seen AT TIME ZONE 'UTC', 'DD.MM HH24:MI') AS added, "
+                    f"      TO_CHAR(last_seen AT TIME ZONE 'UTC', 'DD.MM HH24:MI') AS seen "
                     "  FROM device_hwids WHERE device_id = $1 ORDER BY first_seen",
                     d["id"])
                 log.info("   device_hwids: %s строк(и)", len(slots))
@@ -329,8 +329,8 @@ async def main() -> None:
                              r["device_model"] or "—", r["added"] or "—", r["seen"] or "—")
                 blocks = await conn.fetch(
                     "SELECT hwid, permanent, reason, "
-                    f"      {utils.msk_char('blocked_until', 'DD.MM HH24:MI')} AS until, "
-                    f"      {utils.msk_char('created_at', 'DD.MM HH24:MI')} AS created "
+                    f"      TO_CHAR(blocked_until AT TIME ZONE 'UTC', 'DD.MM HH24:MI') AS until, "
+                    f"      TO_CHAR(created_at AT TIME ZONE 'UTC', 'DD.MM HH24:MI') AS created "
                     "  FROM device_hwid_blocks WHERE device_id = $1 ORDER BY created_at DESC",
                     d["id"])
                 log.info("   блокировки: %s строк(и) (блок = /sub этому hwid ОТКАЗЫВАЕТ)",
@@ -342,7 +342,7 @@ async def main() -> None:
                              r["until"] or "—", r["reason"] or "—", r["created"] or "—")
                 notes = await conn.fetch(
                     "SELECT kind, ref_key, channel, "
-                    f"      {utils.msk_char('sent_at', 'DD.MM HH24:MI')} AS sent "
+                    f"      TO_CHAR(sent_at AT TIME ZONE 'UTC', 'DD.MM HH24:MI') AS sent "
                     "  FROM notification_log WHERE user_id = $1 "
                     "   AND kind IN ('sub_device_added', 'sub_activated') "
                     " ORDER BY sent_at DESC LIMIT 20", d["user_id"])

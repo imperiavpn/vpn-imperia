@@ -23,6 +23,8 @@ device_service._capture_device_traffic_now при удалении/апдейт�
 редка (не сотни в секунду).
 """
 
+from core.log_setup import configure_logging
+from core.time_utils import utc_now
 import asyncio
 import logging
 import re
@@ -37,7 +39,7 @@ from stores import server_store
 from panel import xray_api
 
 
-logging.basicConfig(level=config.LOG_LEVEL,
+configure_logging(level=config.LOG_LEVEL,
                     format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("traffic")
 
@@ -164,7 +166,7 @@ async def collect_for_server(conn, server: dict) -> tuple[int, int]:
                 for r in last_rows}
 
     # 4. Вычисляем дельты в памяти + агрегируем метрики для диагностики.
-    now = datetime.utcnow()
+    now = utc_now()
     records: list[tuple] = []
     with_prev = 0
     without_prev = 0

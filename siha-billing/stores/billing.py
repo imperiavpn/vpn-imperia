@@ -20,6 +20,8 @@ Race-safety: как раньше — row-lock per-UPDATE, user-операции 
 Запуск: sudo systemctl start sihabilling.service (cron 00:00).
 """
 
+from core.log_setup import configure_logging
+from core.time_utils import utc_now
 import asyncio
 import logging
 from datetime import datetime
@@ -29,7 +31,7 @@ from core import config
 from core import db
 
 
-logging.basicConfig(level=config.LOG_LEVEL, format="%(asctime)s [%(levelname)s] %(message)s")
+configure_logging(level=config.LOG_LEVEL, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("billing")
 
 
@@ -571,7 +573,7 @@ async def convert_expired_bonus_devices(conn) -> list[dict]:
 
 
 async def run_billing():
-    started = datetime.now()
+    started = utc_now()
     log.info("Запуск списания: %s", started.strftime("%d.%m.%Y %H:%M:%S"))
 
     from stores import users_store
@@ -699,7 +701,7 @@ async def run_billing():
         except Exception as e:
             log.warning("resync после бонус-конверсии не удался: %s", e)
 
-    elapsed = (datetime.now() - started).total_seconds()
+    elapsed = (utc_now() - started).total_seconds()
     log.info(
         "Итого за %.2fс: full %s, partial %s, stopped %s "
         "(newly stopped %s → xray disable %s pairs, newly paused device %s → xray pause %s pairs, "

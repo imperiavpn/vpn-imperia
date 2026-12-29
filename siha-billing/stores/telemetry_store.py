@@ -147,7 +147,7 @@ def _with_label(d: dict) -> dict:
 # показать {user_short}_{device_short} и уметь открыть карточку юзера.
 _SELECT_COLS = (
     "t.id, t.sub_id, t.user_agent, t.ip, t.url, t.raw_headers, "
-    "TO_CHAR(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS ts, "
+    "t.created_at AS ts, "
     "d.user_id AS user_id, u.user_short AS user_short, d.device_short AS device_short"
 )
 _FROM_JOINED = (
@@ -193,8 +193,7 @@ async def get_by_app(conn, *, limit: int = 500) -> list[dict]:
                    COUNT(*)               AS hits,
                    COUNT(DISTINCT sub_id) AS uniq_devices,
                    COUNT(DISTINCT ip)     AS uniq_ips,
-                   TO_CHAR(MAX(created_at) AT TIME ZONE 'UTC',
-                           'YYYY-MM-DD HH24:MI') AS last_seen
+                   MAX(created_at) AS last_seen
               FROM subscription_telemetry
              GROUP BY app
              ORDER BY uniq_devices DESC, hits DESC
@@ -216,10 +215,8 @@ async def get_by_sub(conn, *, limit: int = 1000) -> list[dict]:
                   COUNT(DISTINCT t.user_agent)                    AS uniq_uas,
                   (array_agg(t.user_agent ORDER BY t.id DESC))[1] AS last_ua,
                   (array_agg(t.ip ORDER BY t.id DESC))[1]         AS last_ip,
-                  TO_CHAR(MIN(t.created_at) AT TIME ZONE 'UTC',
-                          'YYYY-MM-DD HH24:MI') AS first_seen,
-                  TO_CHAR(MAX(t.created_at) AT TIME ZONE 'UTC',
-                          'YYYY-MM-DD HH24:MI') AS last_seen,
+                  MIN(t.created_at) AS first_seen,
+                  MAX(t.created_at) AS last_seen,
                   d.user_id      AS user_id,
                   u.user_short   AS user_short,
                   d.device_short AS device_short,
@@ -244,9 +241,8 @@ async def get_hwid_summary(conn, *, limit: int = 1000) -> list[dict]:
         """SELECT d.id AS sub_id, d.hwid, d.app_name, d.device_os, d.device_model,
                   d.hwid_mismatch_count AS mismatch_count,
                   d.user_id AS user_id, u.user_short, d.device_short,
-                  TO_CHAR(d.hwid_bound_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS bound_at,
-                  TO_CHAR(d.hwid_last_mismatch_at AT TIME ZONE 'UTC',
-                          'YYYY-MM-DD HH24:MI') AS last_mismatch
+                  d.hwid_bound_at AS bound_at,
+                  d.hwid_last_mismatch_at AS last_mismatch
              FROM devices d
              LEFT JOIN users u ON u.user_id = d.user_id
             WHERE d.hwid IS NOT NULL OR COALESCE(d.hwid_mismatch_count, 0) > 0
@@ -264,7 +260,7 @@ async def export_rows(conn, *, sub_id: str | None = None,
     limit = max(1, min(int(limit), 200000))
     sub_id = (sub_id or "").strip()
     base = (
-        "SELECT TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS ts, "
+        "SELECT created_at AS ts, "
         "sub_id, ip, user_agent, url, raw_headers FROM subscription_telemetry "
     )
     if sub_id:

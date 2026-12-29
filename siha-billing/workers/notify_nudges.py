@@ -35,6 +35,8 @@ notification_log(user_id, kind, ref_key) автоматически подавл
 (promo, подавляется ENABLE_PROMO_EMAILS=false) + колокольчик в ЛК.
 """
 
+from core.log_setup import configure_logging
+from core.time_utils import utc_now
 import asyncio
 import logging
 from datetime import date
@@ -45,7 +47,7 @@ from stores import notifications
 from stores import notifications_store
 
 
-logging.basicConfig(level=config.LOG_LEVEL,
+configure_logging(level=config.LOG_LEVEL,
                     format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("notify_nudges")
 
@@ -170,7 +172,7 @@ async def _process_stopped(sem, uid: int, n_devices: int,
 
 
 async def main() -> None:
-    today = date.today()
+    today = utc_now().date()
     ref_key = _fortnight_ref_key(today)
     pool = await db.get_pool()
     sent = {"has_balance": 0, "no_balance": 0, "stopped": 0}

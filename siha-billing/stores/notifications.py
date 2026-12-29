@@ -12,6 +12,7 @@
   - payments.apply_payment_status (webhook) — чек о пополнении
 """
 
+from core.time_utils import utc_now
 import asyncio
 import html
 import logging
@@ -428,7 +429,7 @@ async def notify_user(
                         # передаём сам заголовок; от повторов того же события
                         # и так держит already_sent по (kind, ref_key).
                         dedup_key=title,
-                        expires_at=datetime.utcnow() + timedelta(
+                        expires_at=utc_now() + timedelta(
                             days=config.NOTIFY_INAPP_TTL_DAYS),
                     )
                     sent.append("lk")
@@ -512,9 +513,8 @@ async def notify_personal(
         # TTL по умолчанию: системные уведомления не должны висеть вечно и
         # копиться в таблице (иначе колокольчик показывает «остановлена» даже
         # после пополнения, а cleanup потом их выметает). Колонка
-        # notifications.expires_at — TIMESTAMP (naive), поэтому naive UTC.
         if inapp_expires_at is None:
-            inapp_expires_at = datetime.utcnow() + timedelta(
+            inapp_expires_at = utc_now() + timedelta(
                 days=config.NOTIFY_INAPP_TTL_DAYS)
         try:
             pool = await db.get_pool()
@@ -985,7 +985,7 @@ async def _maybe_send_daily_greeting(conn, user_id: int, tg_id: int,
     юзера (этим занимается сам пуш через `_mark_tg_failure`). На неуспехе
     УДАЛЯЕМ свой claim → следующее уведомление за день повторит попытку.
     `_sender` — инъекция для тестов (в проде `_send_telegram_with_retry`)."""
-    ref_key = date.today().isoformat()
+    ref_key = utc_now().date().isoformat()
     try:
         claimed = await conn.fetchval(
             """INSERT INTO notification_log

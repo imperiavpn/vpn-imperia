@@ -388,7 +388,7 @@ async def main() -> int:
         f"postgresql://{config.DB_USER}:{config.DB_PASS}"
         f"@{config.DB_HOST}:{config.DB_PORT}/{config.DB_NAME}"
     )
-    conn = await asyncpg.connect(dsn=dsn)
+    conn = await asyncpg.connect(dsn=dsn, server_settings={"timezone":"UTC"})
     try:
         # Проверка прав: session_replication_role требует SUPERUSER.
         is_super = await conn.fetchval(

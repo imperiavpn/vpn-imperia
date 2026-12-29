@@ -20,6 +20,7 @@
   /opt/vpn_billing/backend/venv/bin/python -m scripts.reset_traffic_snapshots
 """
 
+from core.time_utils import utc_now
 import asyncio
 import logging
 import sys
@@ -104,7 +105,7 @@ async def main():
     servers = await server_store.get_active_servers()
 
     # Параллельно опрашиваем серверы.
-    now = datetime.utcnow()
+    now = utc_now()
     results = await asyncio.gather(
         *(_process_server(pool, dict(s), now) for s in servers)
     )

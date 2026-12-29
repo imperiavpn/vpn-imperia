@@ -35,7 +35,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core import config  # noqa: E402
 from core import db  # noqa: E402
-from core.utils import msk_char  # noqa: E402
 from stores import payments  # noqa: E402
 
 logging.basicConfig(level=config.LOG_LEVEL, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -65,7 +64,7 @@ async def main() -> None:
         rows = await conn.fetch(
             f"""SELECT id, user_id, provider, amount, status, provider_payment_id,
                        meta->>'order_id' AS order_id,
-                       {msk_char('created_at')} AS created_msk, meta
+                       created_at, meta
                   FROM payments ORDER BY id DESC LIMIT $1""", LIMIT)
     if not rows:
         print("Платежей нет.")
@@ -84,7 +83,7 @@ async def main() -> None:
         meta = meta or {}
         resp = meta.get("create_response") or {}
         method = meta.get("method") or "—"
-        print(f"\n#{r['id']} {r['created_msk']} МСК · {r['provider']} · способ={method} · "
+        print(f"\n#{r['id']} {r['created_at']} UTC · {r['provider']} · способ={method} · "
               f"{float(r['amount']):.2f}₽ · {r['status']} · tx={r['provider_payment_id']}")
         if not isinstance(resp, dict) or not resp:
             print("  ответ провайдера в meta не сохранён (платёж создан другим путём "

@@ -1,5 +1,7 @@
 """Веб-сервер личного кабинета + API устройств + сервер подписок (/sub/{id})."""
 
+from core.log_setup import configure_logging
+from core.time_utils import utc_now
 import asyncio
 import base64
 import hashlib
@@ -8,7 +10,7 @@ import json
 import logging
 import time
 import uuid
-from core.utils import msk_char, msk_dt
+from core.time_utils import iso_utc, browser_zone, date_boundary
 from contextlib import asynccontextmanager
 from datetime import datetime, UTC
 from decimal import Decimal
@@ -98,7 +100,7 @@ from panel import xray_json
 
 from prometheus_fastapi_instrumentator import Instrumentator
 
-logging.basicConfig(level=config.LOG_LEVEL, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+configure_logging(level=config.LOG_LEVEL, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 log = logging.getLogger("web")
 
 ROUTING_PATH = Path(__file__).resolve().parent.parent / "core" / "routing.json"
@@ -3095,12 +3097,12 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
     links_text = device["key_string"]
 
     last_update = device["links_updated_at"]
-    now = datetime.now(UTC)
+    now = utc_now()
     need_refresh = (
         not links_text or
         not last_update or
         sub_changed or  # состав серверов изменился (убрали из тарифа) → пересобрать сейчас
-        (now - last_update.replace(tzinfo=UTC)).total_seconds() > SUB_REFRESH_SECONDS
+        (now - last_update).total_seconds() > SUB_REFRESH_SECONDS
     )
 
     if need_refresh:
@@ -3471,7 +3473,7 @@ def _in_resurrection_window(resurrected_at) -> bool:
     if not resurrected_at:
         return False
     try:
-        delta = datetime.utcnow() - resurrected_at
+        delta = utc_now() - resurrected_at
         return delta.total_seconds() < _RESURRECTION_WINDOW_SEC
     except Exception:
         return False
@@ -3525,7 +3527,7 @@ async def _rate_check_email_code(conn, user_row) -> tuple[bool, str]:
         return True, ""
     requested_at = user_row.get("email_code_requested_at")
     count = user_row.get("email_code_requests_count") or 0
-    if requested_at and (datetime.utcnow() - requested_at) < _td(hours=1):
+    if requested_at and (utc_now() - requested_at) < _td(hours=1):
         if count >= config.EMAIL_CODE_RATE_LIMIT:
             return False, ("Слишком много запросов кода за час. "
                             "Попробуйте позже.")
@@ -3583,7 +3585,7 @@ async def api_auth_register(data: EmailRegister, request: Request):
         return {"status": "error", "msg": "Email-регистрация ещё не подключена"}
 
     code = auth.generate_verification_code()
-    expires_at = datetime.utcnow() + _td(minutes=15)
+    expires_at = utc_now() + _td(minutes=15)
     password_hash = await auth.hash_password_async(password)
     # REG-049 нормализованный canonical_email для блока «один человек = один
     # аккаунт». gmail-dots/plus/aliases по email_rules.json.
@@ -3778,7 +3780,7 @@ async def api_auth_verify(data: EmailVerify, request: Request, response: Respons
                 metrics.verify_attempts_total.labels(result="not_found").inc()
                 return {"status": "error", "msg": "Запросите код заново — данные не найдены."}
             expires = user.get("email_verification_expires_at")
-            if expires and datetime.utcnow() > expires:
+            if expires and utc_now() > expires:
                 metrics.verify_attempts_total.labels(result="expired").inc()
                 return {"status": "error", "msg": "Срок действия кода истёк. Запросите новый."}
 
@@ -3905,7 +3907,7 @@ async def _issue_tg_link_token(user_id: int) -> tuple[str, str, str] | None:
     (multi-account-safe — юзер сам копирует команду /attach в нужный TG)."""
     import secrets as _secrets
     token = _secrets.token_urlsafe(24)
-    expires = datetime.utcnow() + _td(minutes=30)
+    expires = utc_now() + _td(minutes=30)
     async with app.state.db.acquire() as conn:
         user = await conn.fetchrow(
             "SELECT tg_id FROM users WHERE user_id = $1", user_id,
@@ -4723,7 +4725,7 @@ async def api_device_add_quote(request: Request, token: str = "",
         grid = bypass.effective_tier_prices(
             plan.get("price_tiers"), bypass_settings.tier_prices())
         q = device_service.add_quote(
-            plan, user_count, datetime.now(),
+            plan, user_count, utc_now(),
             prorate_enabled=config.PRORATE_ENABLED,
             prorate_step=config.PRORATE_ROUND_STEP, grid=grid)
         q["status"] = "ok"
@@ -4943,8 +4945,14 @@ async def api_partner_history(request: Request, token: str = "", tab: str = "acc
             return {"status": "error", "msg": "Сессия истекла. Обновите страницу."}
         limit = max(1, min(int(limit), 50))
         offset = max(0, int(offset))
-        df = (date_from or "").strip()[:10]
-        dt = (date_to or "").strip()[:10]
+        zone, meta = await browser_zone(request)
+        try:
+            df = date_boundary(date_from, zone) if date_from else None
+            dt = date_boundary(date_to, zone, end=True) if date_to else None
+            if df and dt and df >= dt:
+                raise ValueError("range")
+        except (ValueError, OverflowError):
+            return {"status": "error", "msg": "Проверьте даты периода", **meta}
         async with app.state.db.acquire() as conn:
             is_partner = await conn.fetchval(
                 "SELECT COALESCE(is_partner, FALSE) FROM users WHERE user_id = $1", user_id)
@@ -4960,7 +4968,7 @@ async def api_partner_history(request: Request, token: str = "", tab: str = "acc
                 res = await partner_store.partner_history(
                     conn, user_id, offset=offset, limit=limit, status=status,
                     date_from=df, date_to=dt)
-        return {"status": "ok", **res}
+        return {"status": "ok", **meta, **res}
     except Exception as e:
         log.exception("partner history failed")
         return {"status": "error", "msg": str(e)}
@@ -5775,14 +5783,7 @@ def _promo_eligible_payload(eligible: list) -> list:
     out = []
     for d in (eligible or []):
         exp = d.get("expires_at")
-        try:
-            # devices.expires_at — timestamptz, запрос-источник его не
-            # конвертирует → без msk_dt() клиент видел бы дату по UTC
-            # (подписка, истекающая в 00:00-03:00 МСК, показывалась бы
-            # предыдущим днём).
-            until = msk_dt(exp).strftime("%d.%m.%Y") if exp is not None else ""
-        except Exception:
-            until = ""
+        until = iso_utc(exp)
         out.append({
             "id": d.get("id"),
             "short": d.get("device_short"),
@@ -5867,7 +5868,7 @@ async def api_promo_activate(data: PromoActivate, request: Request):
                             "msg": "Все активации промокода уже использованы."}
                 _until = grow["expires_at"]
                 _ua = _until if getattr(_until, "tzinfo", None) else _until.replace(tzinfo=_utc)
-                gdays = max(1, (_ua - _dt.now(_utc)).days)
+                gdays = max(1, (_ua - utc_now()).days)
                 # Защита от дурака (как партнёрский): отдаём СПИСОК активных бонусных, решает
                 # фронт. 0 → новое; ≥1 → вопрос «Новая/Продлить»; продлить → 1: подтверждение,
                 # 2+: выбор + подтверждение. Чистая eligible_bonus_for_extend.
@@ -5878,7 +5879,7 @@ async def api_promo_activate(data: PromoActivate, request: Request):
                 eligible = promo_store.eligible_bonus_for_extend(bonus_devs)
                 return {"status": "choose_partner", "days": gdays, "code": ncode,
                         "devices": _promo_eligible_payload(eligible),
-                        "msg": f"Подарочный промокод действует до {_ua:%d.%m.%Y}."}
+                        "expires_at": iso_utc(_ua), "msg": "Подарочный промокод"}
             try:
                 result = await promo_store.activate(conn, user_id, data.code)
             except promo_store.PromoError as e:
@@ -6052,18 +6053,13 @@ async def api_history(request: Request, filter: str = "all",
                    REGEXP_REPLACE(title, ' [A-Z0-9]{{4}}$', '') AS title,
                    description,
                    amount,
-                   (created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Moscow')
-                       AS created_msk
+                   created_at
             FROM transactions
             WHERE user_id = $1 {where_extra}
         )
         SELECT id, type, title, description AS "desc", amount,
-               CASE WHEN created_msk::date =
-                         (NOW() AT TIME ZONE 'Europe/Moscow')::date
-                    THEN 'Сегодня'
-                    ELSE TO_CHAR(created_msk, 'DD.MM.YY') END AS date,
-               TO_CHAR(created_msk, 'HH24:MI') AS time
-        FROM t ORDER BY created_msk DESC
+               created_at
+            FROM t ORDER BY created_at DESC, id DESC
         LIMIT $2 OFFSET $3
     """
     async with app.state.db.acquire() as conn:
@@ -8440,6 +8436,8 @@ async def landing(request: Request):
 
 
 _MEDIA_ROOT = Path(__file__).resolve().parent.parent / "frontend" / "files"
+# The Mini App and the browser cabinet share this exact local asset.
+_TIME_JS = (_MEDIA_ROOT.parent / "static" / "time.js").read_text(encoding="utf-8")
 
 
 @app.get("/media/{kind}/{name}")
@@ -8894,17 +8892,17 @@ async def _render_cabinet_response(
                    d.expires_at,
                    (d.activated_at IS NOT NULL) AS activated,
                    COALESCE(d.delete_on_expiry, FALSE) AS delete_on_expiry,
-                   {msk_char('d.created_at', 'DD.MM.YY')} AS date,
-                   CAST(extract(epoch from d.created_at)*1000 AS BIGINT) AS timestamp
+                   d.created_at AS created_at
             FROM devices d
             LEFT JOIN plans p ON p.id = d.plan_id
             WHERE d.user_id = $1 ORDER BY d.created_at DESC
         """, user_id)
         devices_list = []
-        _now_cab = datetime.now(UTC)
+        _now_cab = utc_now()
         _default_grid = bypass_settings.tier_prices()   # дефолтная сетка цен (месячные)
         for d in db_devices:
             dd = dict(d)
+            dd["created_at"] = iso_utc(d["created_at"])
             # Цена подписки (для списка устройств) — серверно, единый источник с ботом
             # (device_service.device_price_label). price_tiers в JS не шлём.
             dd["price_label"] = device_service.device_price_label(dd, _default_grid)
@@ -8976,18 +8974,10 @@ async def _render_cabinet_response(
         if sub_status == "active" and expires_at:
             # users.subscription_expires_at — timestamptz (см. выше про
             # devices.expires_at): без конверсии «Активно до» съезжает на день.
-            expires_label = msk_dt(expires_at).strftime("%d.%m.%Y")
+            expires_label = iso_utc(expires_at)
         else:
             expires_label = ""
 
-        # created_at — TIMESTAMP (без TZ), в БД хранится UTC. Postgres на
-        # проде запущен в UTC (SHOW timezone → UTC), а сервер и юзеры — в
-        # МСК. Без явной конверсии `TO_CHAR(created_at, 'HH24:MI')` показывал
-        # бы «21:00» для списания в полночь МСК (00:00 МСК = 21:00 UTC).
-        # AT TIME ZONE 'UTC' → привязываем naive к UTC (timestamptz),
-        # AT TIME ZONE 'Europe/Moscow' → конвертируем в московское naive.
-        # NOW() при сравнении с 'Сегодня' — тоже переводим в МСК, иначе
-        # с 21:00 МСК до 00:00 UTC «Сегодня» показывался бы как «Вчера».
         # REGEXP_REPLACE обрезает 4-символьный short_id устройства в конце
         # title'а — на сайте он дублируется описанием (которое ниже мелким
         # текстом уже содержит «ID XXXX …»). В боте title остаётся полным
@@ -9005,21 +8995,16 @@ async def _render_cabinet_response(
                        REGEXP_REPLACE(title, ' [A-Z0-9]{4}$', '') AS title,
                        description,
                        amount,
-                       (created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Moscow')
-                           AS created_msk
+                       created_at
                 FROM transactions
                 WHERE user_id = $1
             )
             SELECT id, type, title, description AS desc, amount,
-                   CASE WHEN created_msk::date =
-                             (NOW() AT TIME ZONE 'Europe/Moscow')::date
-                        THEN 'Сегодня'
-                        ELSE TO_CHAR(created_msk, 'DD.MM.YY') END AS date,
-                   TO_CHAR(created_msk, 'HH24:MI') AS time
-            FROM t ORDER BY created_msk DESC
+                   created_at
+            FROM t ORDER BY created_at DESC, id DESC
             LIMIT 100
         """, user_id)
-        history_list = [dict(h) for h in db_history]
+        history_list = [dict(h, created_at=iso_utc(h["created_at"])) for h in db_history]
         await _attach_tx_items(conn, history_list)
         # Totals по трём фильтрам — для заголовка «Операции (N)» и для JS,
         # чтобы понять когда прекратить infinite scroll (has_more).
@@ -9053,7 +9038,7 @@ async def _render_cabinet_response(
     in_window = False
     if resurrected_at:
         try:
-            delta = datetime.utcnow() - resurrected_at
+            delta = utc_now() - resurrected_at
             in_window = delta.total_seconds() < 7 * 24 * 3600
         except Exception:
             in_window = False
@@ -9267,7 +9252,7 @@ def _render_expires_badge(label: str, sub_status: str) -> str:
     return (
         '<div class="absolute top-4 right-4 z-10 bg-green-500/15 border border-green-500/30 '
         'text-green-300 text-xs font-semibold px-2.5 py-1 rounded-full whitespace-nowrap">'
-        '<i class="fa-solid fa-circle-check mr-1"></i>Активно до: ' + label +
+        '<i class="fa-solid fa-circle-check mr-1"></i>Активно до: <time data-expiry datetime="' + label + '"></time>' +
         '</div>'
     )
 
@@ -10783,6 +10768,8 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
             let devices = {json.dumps(devices_list, ensure_ascii=False)};
             // Первый батч (100 записей всех типов) — уже в HTML. Дальше
             // догружается через /api/history?filter=X&offset=Y пачками по 100.
+            {_TIME_JS}
+            document.querySelectorAll("time[data-expiry]").forEach(el => el.textContent = ImperiaTime.format(el.dateTime,"date"));
             const _initialHistory = {json.dumps(history_list, ensure_ascii=False)};
             const historyCounts = {json.dumps(history_counts, ensure_ascii=False)};
             // Per-filter state для infinite scroll:
@@ -11048,7 +11035,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
             }}
             // ── История партнёрки: 3 вкладки + ЛЕНИВАЯ пагинация порциями + «Подробнее» ──
             // Грузим порциями через /api/partner/history (offset/limit), чтобы не
-            // тянуть всё разом при плохом интернете/большом объёме. Дата+время в МСК.
+            // тянуть всё разом при плохом интернете/большом объёме. Локальное время браузера.
             let PARTNER_TAB = 'accr';
             let PARTNER_PAGE = {{ offset: 0, has_more: false, loading: false }};
             const PARTNER_PAGE_SIZE = 20;
@@ -11100,7 +11087,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                 partnerLoadMore();
             }}
             function _pRemoveEl(id) {{ var e = document.getElementById(id); if (e) e.remove(); }}
-            // Строит DOM-строку истории по элементу текущей вкладки (дата+время в МСК).
+            // Строит DOM-строку истории по элементу текущей вкладки (местное время).
             function _pRowEl(it) {{
                 var d = document.createElement('div');
                 d.className = 'flex items-center gap-2 bg-gray-900/40 rounded-lg px-3 py-2 cursor-pointer hover:bg-gray-900/70 transition';
@@ -11108,12 +11095,12 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                     // Показываем СКОНВЕРТИРОВАННОЕ (net = total_rub), а не gross-начисление:
                     // в USDT ушло именно net (то, что осталось после гашения прошлого долга).
                     d.innerHTML = '<div class="min-w-0 flex-1"><div class="flex justify-between gap-2">'
-                                + '<span class="text-gray-400 text-xs truncate">' + it.converted_at + ' · ' + it.count + ' трз</span>'
+                                + '<span class="text-gray-400 text-xs truncate">' + ImperiaTime.format(it.converted_at) + ' · ' + it.count + ' трз</span>'
                                 + '<span class="text-gray-200 whitespace-nowrap">' + it.total_rub.toFixed(2) + '₽ → <span class="text-green-400">' + _usdtFmt(it.total_usdt) + ' USDT</span></span></div></div>';
                     d.onclick = function() {{ showConvDetail(it); }};
                 }} else if (PARTNER_TAB === 'wd') {{
                     d.innerHTML = '<div class="min-w-0 flex-1"><div class="flex justify-between gap-2">'
-                                + '<span class="text-gray-300 truncate">' + it.network + ' · ' + (it.created_at || it.date) + '</span>'
+                                + '<span class="text-gray-300 truncate">' + it.network + ' · ' + ImperiaTime.format(it.created_at) + '</span>'
                                 + '<span class="whitespace-nowrap">' + _usdtFmt(it.net_usdt) + ' USDT ' + _wdBadge(it) + '</span></div></div>';
                     d.onclick = function() {{ showWithdrawDetail(it); }};
                 }} else {{
@@ -11135,7 +11122,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                                 + '<div class="min-w-0 flex-1">'
                                 +   '<div class="flex justify-between gap-2"><span class="text-gray-200 truncate">' + it.who + '</span>'
                                 +   '<span class="' + amtCls + ' whitespace-nowrap">' + amt + '</span></div>'
-                                +   '<div class="text-[11px] text-gray-500">' + (it.accrued_at || it.date) + ' · ' + label + '</div>'
+                                +   '<div class="text-[11px] text-gray-500">' + ImperiaTime.format(it.accrued_at) + ' · ' + label + '</div>'
                                 + '</div>';
                     d.onclick = function() {{ showPartnerDetail(it); }};
                 }}
@@ -11154,12 +11141,12 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                 hist.appendChild(loader);
                 var f = _pFilters();
                 try {{
-                    var url = '/api/partner/history?token=' + encodeURIComponent(CABINET_TOKEN)
+                    var url = '/api/partner/history?' + ImperiaTime.query + '&token=' + encodeURIComponent(CABINET_TOKEN)
                         + '&tab=' + PARTNER_TAB + '&offset=' + PARTNER_PAGE.offset
                         + '&limit=' + PARTNER_PAGE_SIZE + '&status=' + encodeURIComponent(f.status)
                         + '&date_from=' + encodeURIComponent(f.from) + '&date_to=' + encodeURIComponent(f.to);
                     var r = await fetch(url);
-                    var j = await r.json();
+                    var j = ImperiaTime.accept(await r.json());
                     _pRemoveEl('p-loader');
                     if (j.status !== 'ok') {{
                         var er = document.createElement('p'); er.id = 'p-empty';
@@ -11207,7 +11194,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                 html += _pdRow('Статус', _pStateBadge(h.state));
                 if (isRefund) {{
                     html += _pdRow('Сумма возврата', Math.abs(h.amount_rub).toFixed(2) + '₽');
-                    html += _pdRow('Дата', h.accrued_at || h.date);
+                    html += _pdRow('Дата', ImperiaTime.format(h.accrued_at));
                     html += '<div class="border-t border-gray-700 my-2"></div>';
                     html += '<p class="text-gray-400 text-xs">Реферал вернул платёж. Начисление по нему снято; если оно уже было сконвертировано в USDT, сумма вычтется из заморозки (уйдёт в минус) и покроется из будущих начислений.</p>';
                     body.innerHTML = html;
@@ -11221,10 +11208,10 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                     html += _pdRow('Из них на прошлые возвраты', '−' + (earned - h.amount_rub).toFixed(2) + '₽');
                     html += _pdRow('К конвертации', h.amount_rub.toFixed(2) + '₽');
                 }}
-                html += _pdRow('Начислено', h.accrued_at || h.date);
+                html += _pdRow('Начислено', ImperiaTime.format(h.accrued_at));
                 if (h.state === 'converted') {{
                     html += '<div class="border-t border-gray-700 my-2"></div>';
-                    html += _pdRow('Сконвертировано', h.converted_at || '—');
+                    html += _pdRow('Сконвертировано', ImperiaTime.format(h.converted_at));
                     html += _pdRow('Курс', (h.rate ? h.rate.toFixed(2) : '—') + ' ₽/USDT');
                     html += _pdRow('Сумма в USDT', _usdtFmt(h.amount_usdt) + ' USDT');
                 }} else if (h.state === 'refunded' || h.state === 'voided') {{
@@ -11243,7 +11230,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                 document.getElementById('pd-title').textContent = 'Детали конвертации';
                 var html = '';
                 var gross = (op.total_gross_rub != null) ? op.total_gross_rub : op.total_rub;
-                html += _pdRow('Дата операции', op.converted_at || '—');
+                html += _pdRow('Дата операции', ImperiaTime.format(op.converted_at));
                 html += _pdRow('Курс', (op.rate ? op.rate.toFixed(2) : '—') + ' ₽/USDT');
                 html += _pdRow('Пришло (начислено)', gross.toFixed(2) + '₽');
                 html += _pdRow('Сконвертировано', op.total_rub.toFixed(2) + '₽ → ' + _usdtFmt(op.total_usdt) + ' USDT');
@@ -11261,7 +11248,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                     html += '<div class="bg-gray-900/50 rounded-lg px-3 py-1.5">'
                           + '<div class="flex justify-between gap-2"><span class="text-gray-300 truncate">' + t.who + '</span>'
                           + '<span class="text-gray-100 whitespace-nowrap">' + amtTxt + '</span></div>'
-                          + '<div class="flex justify-between gap-2 text-[11px] text-gray-500"><span>#' + t.id + '</span><span>' + t.date + '</span></div></div>';
+                          + '<div class="flex justify-between gap-2 text-[11px] text-gray-500"><span>#' + t.id + '</span><span>' + ImperiaTime.format(t.date,'date') + '</span></div></div>';
                 }});
                 body.innerHTML = html;
                 openModal('partner-detail-modal');
@@ -11277,8 +11264,8 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                 html += _pdRow('Списано с сейфа', _usdtFmt(w.gross_usdt) + ' USDT');
                 if (w.kind !== 'internal') html += _pdRow('Комиссия сети', _usdtFmt(w.commission_usdt) + ' USDT');
                 html += _pdRow('На руки', _usdtFmt(w.net_usdt) + ' USDT');
-                html += _pdRow('Создано', w.created_at || w.date);
-                if (w.paid_at) html += _pdRow(w.kind === 'internal' ? 'Переведено' : 'Выплачено', w.paid_at);
+                html += _pdRow('Создано', ImperiaTime.format(w.created_at));
+                if (w.paid_at) html += _pdRow(w.kind === 'internal' ? 'Переведено' : 'Выплачено', ImperiaTime.format(w.paid_at));
                 if (w.address) html += _pdRow('Адрес', w.address);
                 if (w.memo) html += _pdRow('memo / тег', w.memo);
                 if (w.note) {{
@@ -11705,12 +11692,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                 document.getElementById('conn-tab-blocks').className = base + (!dOn ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white');
             }}
             function _connDate(iso) {{
-                if (!iso) return '—';
-                try {{
-                    return new Date(iso).toLocaleString('ru-RU',
-                        {{day: '2-digit', month: '2-digit', year: '2-digit',
-                          hour: '2-digit', minute: '2-digit'}});
-                }} catch (e) {{ return '—'; }}
+                return ImperiaTime.format(iso);
             }}
             function _ruPlural(n, forms) {{
                 n = Math.abs(n) % 100; const n1 = n % 10;
@@ -12215,6 +12197,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                     }});
                     const j = await r.json();
                     if (j.status === 'choose_partner') {{
+                        if (j.expires_at) msg.textContent = 'Подарок действует по ' + ImperiaTime.format(new Date(Date.parse(j.expires_at)-1), 'date');
                         // Защита от дурака: 0 активных бонус-подписок → сразу новая (выбор ОС);
                         // ≥1 → вопрос «Создать новую / Продлить существующую». Продлить → 1:
                         // подтверждение той одной; 2+: выбор какую + подтверждение. Паузные/
@@ -12243,7 +12226,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                         async function extendExisting() {{
                             if (devs.length === 1) {{
                                 const d = devs[0];
-                                const label = (d.name || d.short || 'подписка') + (d.until ? (' (до ' + d.until + ')') : '');
+                                const label = (d.name || d.short || 'подписка') + (d.until ? (' (до ' + ImperiaTime.format(d.until,'date') + ')') : '');
                                 const ok = await uiConfirm('Точно продлить подписку «' + label + '» на ' + j.days + ' дн.?', {{okText: 'Да, продлить', cancelText: 'Отмена', okColor: 'bg-green-600 hover:bg-green-500'}});
                                 if (ok === true) {{ await extendChosen(d.id); }} else {{ resetPromo(); }}
                                 return;
@@ -12253,7 +12236,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                             for (let i = 0; i < devs.length; i++) {{
                                 const d = devs[i];
                                 const isLast = (i === devs.length - 1);
-                                const label = (d.name || d.short || 'подписка') + (d.until ? (' (до ' + d.until + ')') : '');
+                                const label = (d.name || d.short || 'подписка') + (d.until ? (' (до ' + ImperiaTime.format(d.until,'date') + ')') : '');
                                 const ans = await uiConfirm('Продлить подписку «' + label + '» на ' + j.days + ' дн.?', {{okText: 'Да, продлить эту', cancelText: isLast ? 'Отмена' : 'Другую', okColor: 'bg-green-600 hover:bg-green-500'}});
                                 if (ans === null) {{ resetPromo(); return; }}
                                 if (ans === true) {{ await extendChosen(d.id); return; }}
@@ -12400,7 +12383,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                                         <div class="w-11 h-11 bg-gray-900 rounded-full flex items-center justify-center text-xl flex-shrink-0"><i class="${{icon}}"></i></div>
                                         <div class="truncate min-w-0">
                                             <div class="font-bold text-sm truncate">${{titleText}}</div>
-                                            <div class="text-xs text-gray-400 mt-0.5 flex items-center">${{esc(d.date)}}${{statusHtml}}${{bypassHtml}}</div>
+                                            <div class="text-xs text-gray-400 mt-0.5 flex items-center">${{esc(ImperiaTime.format(d.created_at,'date'))}}${{statusHtml}}${{bypassHtml}}</div>
                                             ${{priceHtml}}
                                             ${{subLeftHtml}}
                                             ${{delPendingHtml}}
@@ -13131,9 +13114,10 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
 
                 let html = ''; let currentDate = '';
                 items.forEach(item => {{
-                    if (item.date !== currentDate) {{
-                        html += `<div class="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2 mt-4">${{esc(item.date)}}</div>`;
-                        currentDate = item.date;
+                    const localDay = ImperiaTime.day(item.created_at);
+                    if (localDay !== currentDate) {{
+                        html += `<div class="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2 mt-4">${{esc(localDay)}}</div>`;
+                        currentDate = localDay;
                     }}
                     const iconHtml = item.type === 'income'
                         ? '<div class="text-green-400"><i class="fa-solid fa-arrow-down"></i></div>'
@@ -13160,7 +13144,7 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                                         <div>
                                             <div class="font-bold text-sm">${{esc(item.title)}}</div>
                                             ${{item.desc ? `<div class="text-xs text-gray-400">${{esc(item.desc)}}</div>` : ''}}
-                                            <div class="text-[10px] text-gray-500 mt-1">${{esc(item.time)}}</div>
+                                            <div class="text-[10px] text-gray-500 mt-1">${{esc(ImperiaTime.format(item.created_at,'time'))}}</div>
                                         </div>
                                     </div>
                                     <div class="font-bold text-sm">${{esc(item.amount || '')}}</div>
@@ -13200,12 +13184,12 @@ def _render_cabinet(*, token, user_id, balance, balance_main, balance_bonus,
                         return;
                     }}
                     // Append только новые (в редких случаях offset/новые записи
-                    // могут пересечься — дедупим по (date, time, title, amount)
+                    // могут пересечься — дедупим по ID операции
                     // как приблизительный ключ; повторные записи от сервера
                     // маловероятны при infinite scroll в течение минуты).
-                    const seen = new Set(st.items.map(it => it.date + '|' + it.time + '|' + it.title + '|' + it.amount));
+                    const seen = new Set(st.items.map(it => it.id));
                     j.items.forEach(it => {{
-                        const key = it.date + '|' + it.time + '|' + it.title + '|' + it.amount;
+                        const key = it.id;
                         if (!seen.has(key)) {{ st.items.push(it); seen.add(key); }}
                     }});
                     st.offset += j.items.length;

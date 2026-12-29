@@ -17,6 +17,19 @@ workers/*.py, api/admin_app.py) СРАЗУ после logging.basicConfig().
 from __future__ import annotations
 
 import logging
+import time
+
+
+class UTCFormatter(logging.Formatter):
+    converter = time.gmtime
+    default_time_format = "%Y-%m-%dT%H:%M:%S"
+    default_msec_format = "%s.%03dZ"
+
+
+def configure_logging(*, level, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"):
+    handler = logging.StreamHandler()
+    handler.setFormatter(UTCFormatter(format))
+    logging.basicConfig(level=level, handlers=[handler])
 
 
 # Логгеры, которые мы принудительно гасим до WARNING.

@@ -36,6 +36,7 @@ systemd сам запустит `sihaalert@<имя-задачи>.service`, а т
 
 from __future__ import annotations
 
+from datetime import UTC
 import asyncio
 import html
 import json
@@ -88,7 +89,7 @@ def format_unit_recovered(unit: str, since_ts: float, fails: int,
     from stores.payment_alerts import fmt_duration      # один формат длительности на проект
 
     name = html.escape((unit or "неизвестный юнит").strip())
-    when = datetime.fromtimestamp(since_ts).strftime("%d.%m %H:%M") if since_ts else "?"
+    when = datetime.fromtimestamp(since_ts, tz=UTC).strftime("%d.%m %H:%M UTC") if since_ts else "?"
     out = f"✅ <b>Задача снова работает: {name}</b>"
     if since_ts:
         out += f"\nСбой длился {fmt_duration(now_ts - since_ts)} (с {when})"

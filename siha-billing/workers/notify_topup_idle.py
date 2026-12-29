@@ -21,6 +21,7 @@ NOTIFY_TOPUP_IDLE_ENABLED=true.
 пополнения (одно уведомление на пополнение).
 """
 
+from core.log_setup import configure_logging
 import asyncio
 import logging
 import os
@@ -31,7 +32,7 @@ from stores import notifications
 from stores import topup_idle
 
 
-logging.basicConfig(level=config.LOG_LEVEL,
+configure_logging(level=config.LOG_LEVEL,
                     format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("notify_topup_idle")
 

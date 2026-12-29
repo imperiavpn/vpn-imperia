@@ -12,6 +12,7 @@
 Скрипт идемпотентен: можно запускать многократно, ничего не сломается.
 """
 
+from core.log_setup import configure_logging
 import asyncio
 import logging
 
@@ -21,7 +22,7 @@ from core import config
 
 
 
-logging.basicConfig(level=config.LOG_LEVEL, format="%(asctime)s [%(levelname)s] %(message)s")
+configure_logging(level=config.LOG_LEVEL, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("migrate")
 
 
@@ -47,7 +48,7 @@ SCHEMA = [
         phone             VARCHAR(50),
         bonus_given       BOOLEAN DEFAULT FALSE,
         phone_bonus_given BOOLEAN DEFAULT FALSE,
-        created_at        TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        created_at        TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     );
     """,
     # ── Тарифы (эпик C) ──
@@ -61,7 +62,7 @@ SCHEMA = [
         description   TEXT,
         is_active     BOOLEAN NOT NULL DEFAULT TRUE,
         sort_order    INTEGER NOT NULL DEFAULT 0,
-        created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        created_at    TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     );
     """,
     # ── Устройства ──
@@ -75,12 +76,12 @@ SCHEMA = [
         device_short     CHAR(4),
         user_id          BIGINT REFERENCES users(user_id) ON DELETE CASCADE,
         plan_id          INTEGER REFERENCES plans(id),
-        plan_changed_at  TIMESTAMP,
+        plan_changed_at  TIMESTAMPTZ,
         name             VARCHAR(255),
         os               VARCHAR(50),
         key_string       TEXT,
-        links_updated_at TIMESTAMP,
-        created_at       TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        links_updated_at TIMESTAMPTZ,
+        created_at       TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
         UNIQUE (user_id, device_short)
     );
     """,
@@ -93,7 +94,7 @@ SCHEMA = [
         title       VARCHAR(255),
         description TEXT,
         amount      VARCHAR(50),
-        created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        created_at  TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     );
     """,
     # ── VPN-серверы (управляются админкой) ──
@@ -111,7 +112,7 @@ SCHEMA = [
         client_host VARCHAR(255) NOT NULL DEFAULT '',
         is_active   BOOLEAN      NOT NULL DEFAULT TRUE,
         sort_order  INTEGER      NOT NULL DEFAULT 0,
-        created_at  TIMESTAMP    DEFAULT CURRENT_TIMESTAMP
+        created_at  TIMESTAMPTZ    DEFAULT CURRENT_TIMESTAMP
     );
     """,
     # ── Bypass IP / домены (deprecated — заменено на domain_pool, но таблица оставлена для бэкап-чтения) ──
@@ -122,7 +123,7 @@ SCHEMA = [
         label      VARCHAR(255),
         is_active  BOOLEAN      NOT NULL DEFAULT TRUE,
         sort_order INTEGER      NOT NULL DEFAULT 0,
-        created_at TIMESTAMP    DEFAULT CURRENT_TIMESTAMP
+        created_at TIMESTAMPTZ    DEFAULT CURRENT_TIMESTAMP
     );
     """,
     # ── Пул доменов (host + опциональный port + label) ──
@@ -135,7 +136,7 @@ SCHEMA = [
         label      VARCHAR(255),
         is_active  BOOLEAN      NOT NULL DEFAULT TRUE,
         sort_order INTEGER      NOT NULL DEFAULT 0,
-        created_at TIMESTAMP    DEFAULT CURRENT_TIMESTAMP
+        created_at TIMESTAMPTZ    DEFAULT CURRENT_TIMESTAMP
     );
     """,
     # ── Per-inbound override host'а ──
@@ -151,7 +152,7 @@ SCHEMA = [
         url_params_json  TEXT,
         port_hop_range   VARCHAR(32),
         hop_interval     INTEGER,
-        updated_at       TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at       TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (server_id, inbound_id)
     );
     """,
@@ -173,8 +174,8 @@ SCHEMA = [
         inbound_json   TEXT NOT NULL DEFAULT '',
         fp_rules_json  TEXT NOT NULL DEFAULT '',
         sort_order     INTEGER NOT NULL DEFAULT 0,
-        created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        updated_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        created_at     TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+        updated_at     TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     );
     """,
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_conn_templates_fallback ON connection_templates(is_fallback) WHERE is_fallback;",
@@ -189,7 +190,7 @@ SCHEMA = [
         note       VARCHAR(255),
         is_active  BOOLEAN     NOT NULL DEFAULT TRUE,
         sort_order INTEGER     NOT NULL DEFAULT 0,
-        created_at TIMESTAMP   DEFAULT CURRENT_TIMESTAMP
+        created_at TIMESTAMPTZ   DEFAULT CURRENT_TIMESTAMP
     );
     """,
     # Sprint 4: key/value настройки /sub-headers — редактируются из админки
@@ -199,7 +200,7 @@ SCHEMA = [
     CREATE TABLE IF NOT EXISTS sub_settings (
         key        VARCHAR(64) PRIMARY KEY,
         value      TEXT        NOT NULL DEFAULT '',
-        updated_at TIMESTAMP   NOT NULL DEFAULT NOW()
+        updated_at TIMESTAMPTZ   NOT NULL DEFAULT NOW()
     );
     """,
     # ── Журнал IP-адресов с которых обращались за подпиской устройства ──
@@ -210,8 +211,8 @@ SCHEMA = [
     CREATE TABLE IF NOT EXISTS device_ip_log (
         device_id     VARCHAR(36) NOT NULL,
         ip            VARCHAR(45) NOT NULL,
-        first_seen_at TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        last_seen_at  TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        first_seen_at TIMESTAMPTZ   NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        last_seen_at  TIMESTAMPTZ   NOT NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (device_id, ip)
     );
     """,
@@ -273,8 +274,8 @@ SCHEMA = [
         status               VARCHAR(30)    NOT NULL DEFAULT 'pending',
         payment_url          TEXT,
         meta                 JSONB,
-        created_at           TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        completed_at         TIMESTAMP
+        created_at           TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+        completed_at         TIMESTAMPTZ
     );
     """,
     # Статус Disputed от Platega (спор по платежу, с ноя-2026). Фиксируем факт
@@ -283,7 +284,7 @@ SCHEMA = [
     # Баланс на время спора не трогаем (Platega показывает сумму замороженной на
     # своей стороне); откат — только при Chargebacked. Снимается при Confirmed.
     # disputed_at IS NOT NULL + status — вместе дают «в споре/заморожено».
-    "ALTER TABLE payments ADD COLUMN IF NOT EXISTS disputed_at TIMESTAMP;",
+    "ALTER TABLE payments ADD COLUMN IF NOT EXISTS disputed_at TIMESTAMPTZ;",
     # Заморозка аккаунта на время спора (Platega Disputed). На Disputed →
     # is_frozen=TRUE: VPN не работает (/sub отдаёт lifeline), биллинг пропускает
     # юзера (не списываем за время спора), в ЛК/боте заблокированы денежные
@@ -291,7 +292,7 @@ SCHEMA = [
     # при Chargebacked остаётся до решения админа (бан/разморозка). Обратимо,
     # биллинг-состояние подписок не трогаем → на разморозке всё как было.
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_frozen BOOLEAN NOT NULL DEFAULT FALSE;",
-    "ALTER TABLE users ADD COLUMN IF NOT EXISTS frozen_at TIMESTAMP;",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS frozen_at TIMESTAMPTZ;",
     # ── Снимки трафика по устройствам (эпик G) ──
     # Раз в час traffic_collector.py берёт с каждой xray-панели clientStats и
     # сохраняет снимок (up_bytes, down_bytes — счётчики панели как есть)
@@ -307,7 +308,7 @@ SCHEMA = [
         device_id         VARCHAR(36) NOT NULL REFERENCES devices(id) ON DELETE CASCADE ON UPDATE CASCADE,
         server_id         INTEGER     NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
         user_id           BIGINT REFERENCES users(user_id) ON DELETE CASCADE,
-        captured_at       TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        captured_at       TIMESTAMPTZ   NOT NULL DEFAULT CURRENT_TIMESTAMP,
         up_bytes          BIGINT      NOT NULL DEFAULT 0,
         down_bytes        BIGINT      NOT NULL DEFAULT 0,
         delta_up_bytes    BIGINT      NOT NULL DEFAULT 0,
@@ -329,7 +330,7 @@ SCHEMA = [
     """
     CREATE TABLE IF NOT EXISTS audit_log (
         id         BIGSERIAL  PRIMARY KEY,
-        ts         TIMESTAMP  NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        ts         TIMESTAMPTZ  NOT NULL DEFAULT CURRENT_TIMESTAMP,
         who        VARCHAR(255) NOT NULL,
         action     VARCHAR(100) NOT NULL,
         target     VARCHAR(255),
@@ -351,8 +352,8 @@ SCHEMA = [
         tariff       VARCHAR(50),
         attempts     INTEGER      NOT NULL DEFAULT 0,
         last_error   TEXT,
-        scheduled_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        created_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        scheduled_at TIMESTAMPTZ    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        created_at   TIMESTAMPTZ    NOT NULL DEFAULT CURRENT_TIMESTAMP,
         dead         BOOLEAN      NOT NULL DEFAULT FALSE
     );
     """,
@@ -373,7 +374,7 @@ SCHEMA = [
         kind        VARCHAR(32) NOT NULL,
         ref_key     VARCHAR(64) NOT NULL DEFAULT '',
         channel     VARCHAR(8) NOT NULL,
-        sent_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        sent_at     TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
         ok          BOOLEAN NOT NULL DEFAULT TRUE,
         error       TEXT,
         UNIQUE(user_id, kind, ref_key)
@@ -388,7 +389,7 @@ SCHEMA = [
         user_id    BIGINT  NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
         plan_id    INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
         kind       VARCHAR(8) NOT NULL CHECK (kind IN ('allow', 'deny')),
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (user_id, plan_id)
     );
     """,
@@ -406,8 +407,8 @@ SCHEMA = [
         os            VARCHAR(50),
         name          VARCHAR(255),
         plan_id       INTEGER,
-        created_at    TIMESTAMP,
-        deleted_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        created_at    TIMESTAMPTZ,
+        deleted_at    TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
         deleted_by    VARCHAR(16) NOT NULL DEFAULT 'auto'
     );
     """,
@@ -499,7 +500,7 @@ SCHEMA = [
 # ALTER-ы для случая, когда таблицы уже были созданы старыми версиями.
 ALTERS = [
     "ALTER TABLE devices ADD COLUMN IF NOT EXISTS short_id VARCHAR(10) NOT NULL DEFAULT '';",
-    "ALTER TABLE devices ADD COLUMN IF NOT EXISTS links_updated_at TIMESTAMP;",
+    "ALTER TABLE devices ADD COLUMN IF NOT EXISTS links_updated_at TIMESTAMPTZ;",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(50);",
     # google_email — почта привязанного Google (DISPLAY-ONLY, НЕ login-email и НЕ
     # UNIQUE): показываем в ЛК «какой Google привязан» + Google считается запасным
@@ -512,7 +513,7 @@ ALTERS = [
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS phone_bonus_given BOOLEAN DEFAULT FALSE;",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN NOT NULL DEFAULT FALSE;",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_inactive BOOLEAN NOT NULL DEFAULT FALSE;",
-    "ALTER TABLE users ADD COLUMN IF NOT EXISTS inactive_since TIMESTAMP;",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS inactive_since TIMESTAMPTZ;",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS broadcast_failures INTEGER NOT NULL DEFAULT 0;",
     # Sprint 4 (билинг-флаг): TRUE если последний билинг не смог списать.
     # Снимается при пополнении когда balance >= daily_cost. Используется
@@ -520,7 +521,7 @@ ALTERS = [
     # чтобы «Остановлен» появлялся только после неудачного списания, а
     # не сразу при ручном уменьшении баланса админом.
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS subscription_stopped BOOLEAN NOT NULL DEFAULT FALSE;",
-    "ALTER TABLE users ADD COLUMN IF NOT EXISTS subscription_stopped_at TIMESTAMP;",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS subscription_stopped_at TIMESTAMPTZ;",
     # Денормализация (Sprint 4): дата когда баланса перестанет хватать на
     # daily_cost. Пересчитывается в bulk-billing SQL + add_balance +
     # add_device + delete_device. NULL = нет устройств ИЛИ stopped.
@@ -541,7 +542,7 @@ ALTERS = [
     # channel_bonus_checked_at — throttle авто-проверки подписки на канал для СТАРЫХ юзеров
     # (рег. до go-live) в переходном режиме sub_trial: при заходе в бот проверяем подписку не
     # чаще раза/сутки и авто-начисляем денежный бонус подписанным (событийно, не скан).
-    "ALTER TABLE users ADD COLUMN IF NOT EXISTS channel_bonus_checked_at TIMESTAMP;",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS channel_bonus_checked_at TIMESTAMPTZ;",
     "ALTER TABLE servers ADD COLUMN IF NOT EXISTS api_token VARCHAR(255) NOT NULL DEFAULT '';",
     "ALTER TABLE servers ADD COLUMN IF NOT EXISTS client_host VARCHAR(255) NOT NULL DEFAULT '';",
     # Отображаемое имя сервера («Нидерланды») — имя профиля-контейнера в
@@ -588,7 +589,7 @@ ALTERS = [
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS balance_bonus DECIMAL(10, 2) NOT NULL DEFAULT 0.00;",
     # ── Тарифы (эпик C) ──
     "ALTER TABLE devices ADD COLUMN IF NOT EXISTS plan_id INTEGER REFERENCES plans(id);",
-    "ALTER TABLE devices ADD COLUMN IF NOT EXISTS plan_changed_at TIMESTAMP;",
+    "ALTER TABLE devices ADD COLUMN IF NOT EXISTS plan_changed_at TIMESTAMPTZ;",
     # ── HWID-привязка подписки к устройству ──
     # hwid — единственное поле «замка» (стабильный аппаратный ID от v2raytun
     # и др.). app_name/device_os/device_model — записываем для инфо (не
@@ -627,7 +628,7 @@ ALTERS = [
     # Приостановка снимается автоматически в maybe_resume_subscription
     # (при пополнении включаются от старых к новым, пока хватает баланса).
     "ALTER TABLE devices ADD COLUMN IF NOT EXISTS is_paused BOOLEAN NOT NULL DEFAULT FALSE;",
-    "ALTER TABLE devices ADD COLUMN IF NOT EXISTS paused_at TIMESTAMP;",
+    "ALTER TABLE devices ADD COLUMN IF NOT EXISTS paused_at TIMESTAMPTZ;",
     # ── Бонусные устройства (follow-up: бонусные тарифы) ──
     # is_bonus — устройство выдано как бонус (пробный / промокод / подарок) → бадж «🎁 Бонус».
     # bonus_convert_plan_id — СНИМОК тарифа-приёмника (из карточки бонус-тарифа на момент
@@ -701,10 +702,10 @@ ALTERS = [
     # ── Email-регистрация (эпик F) ──
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS email VARCHAR(255);",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash VARCHAR(255);",
-    "ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified_at TIMESTAMP;",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified_at TIMESTAMPTZ;",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verification_code VARCHAR(10);",
-    "ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verification_expires_at TIMESTAMP;",
-    "ALTER TABLE users ADD COLUMN IF NOT EXISTS email_code_requested_at TIMESTAMP;",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verification_expires_at TIMESTAMPTZ;",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS email_code_requested_at TIMESTAMPTZ;",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS email_code_requests_count INTEGER NOT NULL DEFAULT 0;",
     # Sprint 0.3: счётчик неудачных попыток ввести 6-значный код подтверждения.
     # После 5 неверных кодов сам код инвалидируется → защита от брутфорса
@@ -713,7 +714,7 @@ ALTERS = [
     # Sprint 0.5: magic_token (URL ЛК TG-юзера, cookie email-юзера) теперь
     # имеет sliding TTL. NULL = legacy-токен без срока, первое использование
     # после deploy выставит реальный expires_at. Истёкшие токены отдают 404.
-    "ALTER TABLE users ADD COLUMN IF NOT EXISTS magic_token_expires_at TIMESTAMP;",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS magic_token_expires_at TIMESTAMPTZ;",
     # Бонус за регистрацию через email + привязка Telegram к email-аккаунту
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS email_bonus_given BOOLEAN NOT NULL DEFAULT FALSE;",
     # Sprint 3.B.fix7 / REG-043: one-time бонус инвайтеру за достижение
@@ -750,13 +751,13 @@ ALTERS = [
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS referral_revshare_total "
     "NUMERIC(12, 2) NOT NULL DEFAULT 0;",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS tg_link_token VARCHAR(64);",
-    "ALTER TABLE users ADD COLUMN IF NOT EXISTS tg_link_token_expires_at TIMESTAMP;",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS tg_link_token_expires_at TIMESTAMPTZ;",
     # REG-023: resurrected_at — момент когда soft-deleted юзер был оживлён
     # (ensure_user UPDATE is_deleted=FALSE / api_auth_register reactivation
     # ветка). В течение 7 дней после этой метки юзер может сменить
     # email/TG в ЛК (на случай если потерял доступ к старому). После окна
     # — кнопки смены скрываются до следующего soft-delete.
-    "ALTER TABLE users ADD COLUMN IF NOT EXISTS resurrected_at TIMESTAMP;",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS resurrected_at TIMESTAMPTZ;",
     # REG-024: resurrected_via — через какой канал юзер воскрес ('tg' / 'email').
     # Если 'tg' → можно сменить только email (TG он уже доказал); если 'email'
     # → можно сменить только TG. После однократной смены — обнуляем
@@ -819,8 +820,8 @@ ALTERS = [
         identity_type   VARCHAR(8)   NOT NULL,
         identity_value  VARCHAR(255) NOT NULL,
         received_bonus  BOOLEAN      NOT NULL DEFAULT FALSE,
-        linked_at       TIMESTAMP    NOT NULL DEFAULT NOW(),
-        bonus_at        TIMESTAMP
+        linked_at       TIMESTAMPTZ    NOT NULL DEFAULT NOW(),
+        bonus_at        TIMESTAMPTZ
     );
     """,
     # REG-026: миграция для prod-БД где таблица уже существует с SET NULL.
@@ -1001,7 +1002,7 @@ ALTERS = [
     """
     CREATE TABLE IF NOT EXISTS blacklisted_domains (
         domain    TEXT PRIMARY KEY,
-        added_at  TIMESTAMP NOT NULL DEFAULT NOW(),
+        added_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         reason    TEXT
     );
     """,
@@ -1031,7 +1032,7 @@ ALTERS = [
         value        TEXT         NOT NULL DEFAULT '',
         title        VARCHAR(255) NOT NULL DEFAULT '',
         placeholders VARCHAR(255) NOT NULL DEFAULT '',
-        updated_at   TIMESTAMP    NOT NULL DEFAULT NOW(),
+        updated_at   TIMESTAMPTZ    NOT NULL DEFAULT NOW(),
         updated_by   VARCHAR(64)  NOT NULL DEFAULT 'system',
         PRIMARY KEY (key, lang),
         CHECK (lang IN ('ru', 'en'))
@@ -1050,7 +1051,7 @@ ALTERS = [
     #        Хранится ALWAYS UPPERCASE. Сравнение — тоже uppercase.
     # bonus_amount — начисление на balance_bonus (только бонусы, никаких %).
     # max_uses / current_uses — лимит и счётчик активаций. max_uses=NULL → безлимит.
-    # expires_at — NULL = не истекает, иначе TIMESTAMP.
+    # expires_at — NULL = не истекает, иначе TIMESTAMPTZ.
     # created_by — админ-username / 'system' / 'bot:...'.
     # Cleanup: cron cleanup_promocodes раз в сутки удаляет строки где
     #   (current_uses >= max_uses) OR (expires_at < NOW()).
@@ -1060,8 +1061,8 @@ ALTERS = [
         bonus_amount  DECIMAL(10,2) NOT NULL CHECK (bonus_amount > 0),
         max_uses      INTEGER       CHECK (max_uses IS NULL OR max_uses > 0),
         current_uses  INTEGER       NOT NULL DEFAULT 0 CHECK (current_uses >= 0),
-        expires_at    TIMESTAMP,
-        created_at    TIMESTAMP     NOT NULL DEFAULT NOW(),
+        expires_at    TIMESTAMPTZ,
+        created_at    TIMESTAMPTZ     NOT NULL DEFAULT NOW(),
         created_by    VARCHAR(64)   NOT NULL DEFAULT 'admin'
     );
     """,
@@ -1072,7 +1073,7 @@ ALTERS = [
     CREATE TABLE IF NOT EXISTS user_promo_activations (
         user_id         BIGINT        NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
         code            VARCHAR(20)   NOT NULL,
-        activated_at    TIMESTAMP     NOT NULL DEFAULT NOW(),
+        activated_at    TIMESTAMPTZ     NOT NULL DEFAULT NOW(),
         bonus_credited  DECIMAL(10,2) NOT NULL,
         PRIMARY KEY (user_id, code)
     );
@@ -1183,7 +1184,7 @@ ALTERS = [
         id          SERIAL      PRIMARY KEY,
         name        VARCHAR(64) NOT NULL UNIQUE,
         description VARCHAR(255),
-        created_at  TIMESTAMP   NOT NULL DEFAULT NOW()
+        created_at  TIMESTAMPTZ   NOT NULL DEFAULT NOW()
     );
     """,
     """
@@ -1261,7 +1262,7 @@ ALTERS = [
         server_id  INTEGER     NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
         conn_type  VARCHAR(32) NOT NULL DEFAULT '',
         sort_order INTEGER     NOT NULL DEFAULT 0,
-        created_at TIMESTAMP   NOT NULL DEFAULT NOW()
+        created_at TIMESTAMPTZ   NOT NULL DEFAULT NOW()
     );
     """,
     #  conn_type2: ВТОРАЯ сторона для ПАРНОГО (split) пула — TCP-подключение того же
@@ -1294,7 +1295,7 @@ ALTERS = [
     CREATE TABLE IF NOT EXISTS user_allowed_plans (
         user_id     BIGINT      NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
         plan_id     INTEGER     NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
-        granted_at  TIMESTAMP   NOT NULL DEFAULT NOW(),
+        granted_at  TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
         granted_by  VARCHAR(64) NOT NULL DEFAULT 'admin',
         PRIMARY KEY (user_id, plan_id)
     );
@@ -1447,7 +1448,7 @@ ALTERS = [
         origin_server_id INTEGER REFERENCES servers(id) ON DELETE SET NULL,
         enabled          BOOLEAN NOT NULL DEFAULT TRUE,
         sort_order       INTEGER NOT NULL DEFAULT 0,
-        created_at       TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        created_at       TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     );
     """,
     #   params — механизм обхода per-front (JSON: path, uplink_method, xPadding*,
@@ -1629,9 +1630,9 @@ ALTERS = [
         target_user_id    BIGINT REFERENCES users(user_id) ON DELETE CASCADE,
         max_views         INTEGER,
         max_unique_users  INTEGER,
-        expires_at        TIMESTAMP,
+        expires_at        TIMESTAMPTZ,
         is_active         BOOLEAN NOT NULL DEFAULT TRUE,
-        created_at        TIMESTAMP NOT NULL DEFAULT NOW(),
+        created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         created_by        VARCHAR(64) NOT NULL DEFAULT 'admin',
         CHECK (kind <> 'personal' OR target_user_id IS NOT NULL)
     );
@@ -1643,8 +1644,8 @@ ALTERS = [
     CREATE TABLE IF NOT EXISTS notification_views (
         notification_id  BIGINT NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
         user_id          BIGINT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-        viewed_at        TIMESTAMP NOT NULL DEFAULT NOW(),
-        dismissed_at     TIMESTAMP,
+        viewed_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        dismissed_at     TIMESTAMPTZ,
         PRIMARY KEY (notification_id, user_id)
     );
     """,
@@ -1681,7 +1682,7 @@ ALTERS = [
     "ALTER TABLE devices ADD COLUMN IF NOT EXISTS assigned_server_ids INTEGER[];",
     # last_rebalanced_at — метка когда прошёл последний rebalance (авто/ручной).
     # NULL = ещё ни разу, идёт в очередь ночного cron'а как «стал плохо» приоритетным.
-    "ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_rebalanced_at TIMESTAMP;",
+    "ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_rebalanced_at TIMESTAMPTZ;",
     # ── Беклог 8.3.3: Pull-based GC (Zero-Downtime rebalance) ──
     # synced_server_ids — «фактическое» состояние: на каких серверах клиент
     # реально живёт (по факту последнего pull подписки из VPN-приложения).
@@ -1717,7 +1718,7 @@ ALTERS = [
         plan_id        INTEGER,
         plan_name      VARCHAR(100),
         price_per_day  DECIMAL(10, 2) NOT NULL,
-        created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        created_at     TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     );
     """,
     "ALTER TABLE transaction_items ADD COLUMN IF NOT EXISTS amount_num NUMERIC(10, 2);",
@@ -1760,7 +1761,7 @@ ALTERS = [
         proxied      BOOLEAN      NOT NULL DEFAULT FALSE,
         enabled      BOOLEAN      NOT NULL DEFAULT TRUE,
         notes        VARCHAR(255),
-        created_at   TIMESTAMP    NOT NULL DEFAULT NOW()
+        created_at   TIMESTAMPTZ    NOT NULL DEFAULT NOW()
     );
     """,
     # Целевые IP домена (= желаемые A-записи). server_id NULL → мастер; ip — текст
@@ -1771,7 +1772,7 @@ ALTERS = [
         domain_id  INTEGER NOT NULL REFERENCES edge_domains(id) ON DELETE CASCADE,
         server_id  INTEGER REFERENCES servers(id) ON DELETE CASCADE,
         ip         VARCHAR(45) NOT NULL,
-        created_at TIMESTAMP   NOT NULL DEFAULT NOW(),
+        created_at TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
         UNIQUE (domain_id, ip)
     );
     """,
@@ -1829,7 +1830,7 @@ ALTERS = [
         token      VARCHAR(64) PRIMARY KEY,
         label      VARCHAR(100),
         enroll_ssh BOOLEAN   NOT NULL DEFAULT TRUE,
-        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     """,
     """
@@ -1889,7 +1890,7 @@ ALTERS = [
         outbound   BOOLEAN   NOT NULL DEFAULT TRUE,
         routing    JSONB     NOT NULL DEFAULT '{}'::jsonb,
         note       VARCHAR(200) NOT NULL DEFAULT '',
-        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     """,
     """
@@ -1936,7 +1937,7 @@ INDEXES = [
     # (user_id, type, created_at) покрывает и WHERE, и ORDER BY.
     "CREATE INDEX IF NOT EXISTS idx_transactions_user_type_created ON transactions(user_id, type, created_at DESC);",
     # Sprint 3.D: ускоряет REFRESH user_topup_stats (gaps-and-islands по income-датам).
-    "CREATE INDEX IF NOT EXISTS idx_transactions_income_user_date ON transactions(user_id, (created_at::date)) WHERE type = 'income';",
+    "CREATE INDEX IF NOT EXISTS idx_transactions_income_user_date ON transactions(user_id, ((created_at AT TIME ZONE 'UTC')::date)) WHERE type = 'income';",
     # Sprint 2.D: для финансовой отчётности по amount_num
     "CREATE INDEX IF NOT EXISTS idx_transactions_user_amount ON transactions(user_id, amount_num) WHERE amount_num IS NOT NULL;",
     # Блок D: детали списания разворачиваются по transaction_id при клике.
@@ -2031,7 +2032,7 @@ MVIEWS = [
         FROM transactions WHERE type = 'income' GROUP BY user_id
     ),
     days AS (
-        SELECT DISTINCT user_id, created_at::date AS d FROM transactions WHERE type = 'income'
+        SELECT DISTINCT user_id, (created_at AT TIME ZONE 'UTC')::date AS d FROM transactions WHERE type = 'income'
     ),
     islands AS (
         SELECT user_id, d - (ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY d))::int AS grp
@@ -2085,10 +2086,10 @@ MVIEWS = [
     BEGIN
         IF NOT EXISTS (
             SELECT 1 FROM pg_matviews
-             WHERE matviewname = 'user_traffic_total'
+             WHERE schemaname = 'public' AND matviewname = 'user_traffic_total'
                AND definition ILIKE '%lifetime_traffic%'
         ) THEN
-            DROP MATERIALIZED VIEW IF EXISTS user_traffic_total CASCADE;
+            DROP MATERIALIZED VIEW IF EXISTS user_traffic_total RESTRICT;
             CREATE MATERIALIZED VIEW user_traffic_total AS
             WITH recent AS (
                 SELECT user_id,
@@ -2110,7 +2111,7 @@ MVIEWS = [
             merged AS (
                 SELECT user_id, up, down, last_captured_at FROM recent
                 UNION ALL
-                SELECT user_id, up, down, NULL::timestamp FROM archived
+                SELECT user_id, up, down, NULL::timestamptz FROM archived
             )
             SELECT user_id,
                    COALESCE(SUM(up), 0)::bigint         AS up_bytes,
@@ -2133,7 +2134,7 @@ MVIEWS = [
 # за весь срок. NULL duration_days сохраняет ранее созданные записи без конверсии.
 TARIFF_SCHEMA = [
     """ALTER TABLE devices
-           ADD COLUMN IF NOT EXISTS term_period_start TIMESTAMP,
+           ADD COLUMN IF NOT EXISTS term_period_start TIMESTAMPTZ,
            ADD COLUMN IF NOT EXISTS term_snapshot_id BIGINT NOT NULL DEFAULT 0,
            ADD COLUMN IF NOT EXISTS term_used_bytes BIGINT NOT NULL DEFAULT 0,
            ADD COLUMN IF NOT EXISTS term_blocked BOOLEAN NOT NULL DEFAULT FALSE""",
@@ -2158,6 +2159,120 @@ TARIFF_SCHEMA = [
 ]
 
 
+# Explicit manifest. Never convert unrelated extension tables or reinterpret
+# an already zoned instant on a subsequent run.
+UTC_COLUMNS = {
+    "audit_log": "ts".split(),
+    "blacklisted_domains": "added_at".split(),
+    "bypass_ips": "created_at".split(),
+    "cdn_fronts": "created_at".split(),
+    "connection_templates": "created_at updated_at".split(),
+    "device_ip_log": "first_seen_at last_seen_at".split(),
+    "device_traffic_snapshots": "captured_at".split(),
+    "devices": "plan_changed_at links_updated_at created_at paused_at last_rebalanced_at term_period_start".split(),
+    "devices_history": "created_at deleted_at".split(),
+    "domain_pool": "created_at".split(),
+    "edge_domain_targets": "created_at".split(),
+    "edge_domains": "created_at".split(),
+    "identity_history": "linked_at bonus_at".split(),
+    "inbound_host_overrides": "updated_at".split(),
+    "master_ips": "created_at".split(),
+    "node_tokens": "created_at".split(),
+    "notification_log": "sent_at".split(),
+    "notification_views": "viewed_at dismissed_at".split(),
+    "notifications": "expires_at created_at".split(),
+    "payments": "created_at completed_at disputed_at".split(),
+    "plans": "created_at".split(),
+    "pool_connections": "created_at".split(),
+    "promo_codes": "expires_at created_at".split(),
+    "routing_rules": "created_at".split(),
+    "server_pools": "created_at".split(),
+    "servers": "created_at".split(),
+    "site_content": "updated_at".split(),
+    "sub_settings": "updated_at".split(),
+    "tariff_access": "created_at".split(),
+    "transaction_items": "created_at".split(),
+    "transactions": "created_at".split(),
+    "user_allowed_plans": "granted_at".split(),
+    "user_promo_activations": "activated_at".split(),
+    "users": "created_at frozen_at inactive_since subscription_stopped_at channel_bonus_checked_at email_verified_at email_verification_expires_at email_code_requested_at magic_token_expires_at tg_link_token_expires_at resurrected_at".split(),
+    "xray_pending_ops": "scheduled_at created_at".split(),
+}
+
+UTC_INDEXES = [
+    "CREATE INDEX IF NOT EXISTS idx_users_excluded_analytics ON users(user_id) WHERE excluded_from_analytics = TRUE",
+    "CREATE INDEX IF NOT EXISTS idx_users_created_live ON users(created_at) WHERE is_deleted = FALSE",
+    "CREATE INDEX IF NOT EXISTS idx_traffic_captured ON device_traffic_snapshots(captured_at)",
+    """CREATE INDEX IF NOT EXISTS idx_payments_confirmed_time
+       ON payments ((coalesce(completed_at, created_at))) WHERE status='confirmed'""",
+]
+
+
+async def migrate_utc(conn) -> int:
+    """Atomic standalone upgrade. Does not execute historical data migrations."""
+    async with conn.transaction():
+        # A released savepoint keeps SET LOCAL until its outer transaction ends.
+        settings = await conn.fetch("""
+            SELECT setting, current_setting(setting) AS previous
+              FROM unnest(ARRAY['search_path','TimeZone','lock_timeout',
+                                'statement_timeout']) AS setting""")
+        await conn.execute("""
+            SET LOCAL search_path = public, pg_catalog;
+            SET LOCAL TIME ZONE 'UTC';
+            SET LOCAL lock_timeout = '5s';
+            SET LOCAL statement_timeout = '120s';
+            SELECT pg_advisory_xact_lock(174262, 1)
+        """)
+        types = {(r[0], r[1]): r[2] for r in await conn.fetch("""
+            SELECT table_name, column_name, data_type FROM information_schema.columns
+            WHERE table_schema='public' AND table_name=ANY($1::text[])""", list(UTC_COLUMNS))}
+        changes = {}
+        for table, names in UTC_COLUMNS.items():
+            for name in names:
+                kind = types.get((table, name))
+                if kind == "timestamp without time zone":
+                    changes.setdefault(table, []).append(name)
+                elif kind != "timestamp with time zone":
+                    raise RuntimeError(f"Unexpected type of {table}.{name}: {kind}")
+
+        # Dependencies must be rebuilt before COMMIT. Refuse to silently discard
+        # custom grants, ownership or dependent views.
+        for table, view in (("transactions", "user_topup_stats"),
+                            ("device_traffic_snapshots", "user_traffic_total")):
+            if table not in changes:
+                continue
+            custom = await conn.fetchval("""
+                SELECT relacl IS NOT NULL OR relowner <> current_user::regrole
+                FROM pg_class WHERE relnamespace='public'::regnamespace
+                AND relkind='m' AND relname=$1""", view)
+            if custom:
+                raise RuntimeError(f"Review ownership or grants on {view} before migration")
+            await conn.execute(f"DROP MATERIALIZED VIEW IF EXISTS public.{view} RESTRICT")
+        if "transactions" in changes:
+            await conn.execute("DROP INDEX IF EXISTS public.idx_transactions_income_user_date")
+        for table, names in changes.items():
+            clauses = ", ".join(
+                f"ALTER COLUMN {name} TYPE timestamptz USING {name} AT TIME ZONE 'UTC'"
+                for name in names)
+            await conn.execute(f"ALTER TABLE public.{table} {clauses}")
+        for stmt in UTC_INDEXES:
+            await conn.execute(stmt)
+        for stmt in INDEXES:
+            if "idx_transactions_income_user_date" in stmt:
+                await conn.execute(stmt)
+        for stmt in MVIEWS:
+            await conn.execute(stmt)
+        if not await conn.fetchval("""
+            SELECT count(*) = 2 AND bool_and(ispopulated)
+            FROM pg_matviews WHERE schemaname='public'
+            AND matviewname IN ('user_topup_stats','user_traffic_total')"""):
+            raise RuntimeError("UTC migration: missing or unpopulated materialized view")
+        for table in changes:
+            await conn.execute(f"ANALYZE public.{table}")
+        await conn.executemany("SELECT set_config($1,$2,true)", [tuple(r) for r in settings])
+        return sum(map(len, changes.values()))
+
+
 async def _create_schema(conn) -> None:
     for stmt in SCHEMA:
         await conn.execute(stmt)
@@ -2176,22 +2291,27 @@ async def _create_schema(conn) -> None:
     await conn.execute(AGENT_DEFAULT_SCHEMA)
     for stmt in TARIFF_SCHEMA:
         await conn.execute(stmt)
+    await migrate_utc(conn)
     for stmt in INDEXES:
-        await conn.execute(stmt)
-    for stmt in MVIEWS:
         await conn.execute(stmt)
     log.info("Схема, индексы и mviews созданы")
 
 
-async def main() -> None:
+async def main(*, utc_only=False) -> None:
     log.info("Подключение к %s@%s/%s", config.DB_USER, config.DB_HOST, config.DB_NAME)
     conn = await db.connect()
     try:
-        await _create_schema(conn)
+        if utc_only:
+            log.info("UTC columns converted: %d", await migrate_utc(conn))
+        else:
+            await _create_schema(conn)
         log.info("✅ Миграция завершена успешно")
     finally:
         await conn.close()
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--utc-only", action="store_true")
+    asyncio.run(main(utc_only=parser.parse_args().utc_only))

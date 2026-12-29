@@ -5,13 +5,13 @@
 DeviceError в свой формат ответа.
 """
 
+from core.time_utils import utc_now
 import asyncio
 import logging
 import uuid
 from datetime import datetime, UTC
 
 from core import config
-from core.utils import msk_char
 
 from core import db
 
@@ -348,7 +348,7 @@ async def extend_device_free_days(conn, device_id: str, days: int) -> None:
     row = await conn.fetchrow("SELECT expires_at FROM devices WHERE id = $1", device_id)
     if not row:
         raise DeviceError("Устройство не найдено")
-    new_exp = stack_free_days(row["expires_at"], datetime.now(UTC), days)
+    new_exp = stack_free_days(row["expires_at"], utc_now(), days)
     uid, dshort = await _set_bonus_expiry_reactivate(conn, device_id, new_exp)
     await _log_bonus_extend(conn, uid, dshort, days)
 
@@ -364,7 +364,7 @@ async def extend_device_to(conn, device_id: str, until) -> None:
     until_aware = until if getattr(until, "tzinfo", None) else until.replace(tzinfo=UTC)
     new_exp = gift_extend_expiry(row["expires_at"], until_aware)
     uid, dshort = await _set_bonus_expiry_reactivate(conn, device_id, new_exp)
-    _days = max(1, (until_aware - datetime.now(UTC)).days)
+    _days = max(1, (until_aware - utc_now()).days)
     await _log_bonus_extend(conn, uid, dshort, _days)
 
 
@@ -377,7 +377,7 @@ def add_quote(plan, user_count, now, *, prorate_enabled: bool,
       (None → тариф недоступен для этого числа пользователей).
     - day: charge_now = pro-rata за остаток суток (полные часы до полуночи,
       округл. вниз) при prorate_enabled, иначе полный день; daily_cost = ставка.
-    now — время СЕРВЕРА (datetime.now()), чтобы pro-rata совпала с реальным
+    now — время UTC, чтобы pro-rata совпала с реальным
     списанием (у клиента может быть другой часовой пояс). Тест=бой — см.
     CLAUDE.md «Pro-rata и тарифы»."""
     from stores import prorate as _prorate, bypass as _bypass
@@ -552,7 +552,7 @@ async def add_device(conn, user_id: int, name: str, os: str,
         # ниже. Числа — из сетки, без хардкода. Подневный биллинг такие устройства
         # пропускает (_BULK_BILLING_SQL: billing_period='day').
         is_monthly = (plan.get("billing_period") == "month")
-        prorate_now = datetime.now()
+        prorate_now = utc_now()
         prorate_hours = 0
         monthly_user_count = max(1, int(user_count or 1))
         if plan.get("billing_period") == "term":
@@ -658,7 +658,7 @@ async def add_device(conn, user_id: int, name: str, os: str,
 
         # activated_at: NULL = pending (deferred, спишем при первом /sub),
         # NOW() = активна сразу (старое поведение, флаг off).
-        activated_val = None if deferred else datetime.now(UTC)
+        activated_val = None if deferred else utc_now()
         await conn.execute(
             """INSERT INTO devices
                   (id, short_id, device_short, user_id, plan_id, plan_changed_at,
@@ -707,7 +707,7 @@ async def add_device(conn, user_id: int, name: str, os: str,
                 if bonus_until is not None:
                     free_expiry = bonus_until if bonus_until.tzinfo else bonus_until.replace(tzinfo=UTC)
                 else:
-                    free_expiry = stack_free_days(None, datetime.now(UTC), free_days)
+                    free_expiry = stack_free_days(None, utc_now(), free_days)
                 await conn.execute(
                     "UPDATE devices SET expires_at = $1, is_bonus = $2, "
                     "bonus_convert_plan_id = $3 WHERE id = $4",
@@ -734,7 +734,7 @@ async def add_device(conn, user_id: int, name: str, os: str,
             if bonus_until is not None:
                 free_expiry = bonus_until if bonus_until.tzinfo else bonus_until.replace(tzinfo=UTC)
             else:
-                free_expiry = stack_free_days(None, datetime.now(UTC), free_days)
+                free_expiry = stack_free_days(None, utc_now(), free_days)
             await conn.execute(
                 "UPDATE devices SET expires_at = $1, is_bonus = $2, "
                 "bonus_convert_plan_id = $3 WHERE id = $4",
@@ -761,10 +761,10 @@ async def add_device(conn, user_id: int, name: str, os: str,
                     f"{required:.2f}₽/мес",
                 )
             # expires_at пишем в aware-UTC (timestamptz) — так же, как читает/
-            # сравнивает месячный воркер (datetime.now(UTC)); без наивной неоднозначности.
+            # сравнивает месячный воркер (utc_now()); без наивной неоднозначности.
             # skip_first_day: сегодняшний день покупки НЕ входит в месяц (у месячного —
             # 30 дней без сегодняшнего, в отличие от дневного pro-rata).
-            new_expiry = bypass.next_monthly_expiry(datetime.now(UTC), skip_first_day=True)
+            new_expiry = bypass.next_monthly_expiry(utc_now(), skip_first_day=True)
             await conn.execute(
                 "UPDATE devices SET expires_at = $1, user_count = $2 WHERE id = $3",
                 new_expiry, monthly_user_count, device_id,
@@ -930,7 +930,7 @@ async def activate_device(conn, device_id: str) -> dict:
             is_bonus=bool(dev["is_bonus"]),
             has_expiry=dev["expires_at"] is not None,
             is_monthly=is_monthly)
-        now = datetime.now()
+        now = utc_now()
         dshort = dev["device_short"] or dev["short_id"] or device_id[:8]
         if is_free:
             required = 0.0
@@ -982,7 +982,7 @@ async def activate_device(conn, device_id: str) -> dict:
                 "INSERT INTO transactions (user_id, type, title, description) "
                 "VALUES ($1, 'action', $2, $3)", user_id, title, desc)
         if is_monthly:
-            new_exp = bypass.next_monthly_expiry(datetime.now(UTC), skip_first_day=True)
+            new_exp = bypass.next_monthly_expiry(utc_now(), skip_first_day=True)
             await conn.execute("UPDATE devices SET expires_at=$1 WHERE id=$2",
                                new_exp, device_id)
         await conn.execute(
@@ -1046,7 +1046,7 @@ async def resume_device_on_sub(conn, device_id: str) -> dict:
         # Под глобальным стопом такая подписка оживёт сама, когда стоп снимет резюм
         # соседней истёкшей подписки (sibling-pause её не трогает — expires в будущем).
         if not _billing.drop_prepaid_on_resume(
-                [{"expires_at": dev["expires_at"]}], datetime.now(UTC)):
+                [{"expires_at": dev["expires_at"]}], utc_now()):
             return {"ok": True, "already": True, "reason": "prepaid"}
         user_id = int(dev["user_id"])
         await db.lock_user(conn, user_id)
@@ -1565,7 +1565,7 @@ async def change_device_plan(conn, user_id: int, device_id: str, new_plan_id: in
                     f"{_dshort} — {new_plan['name']} {required:.2f}₽/мес")
             # expires_at — aware-UTC, как читает воркер sihabypass. skip_first_day:
             # сегодняшний день не входит в месяц (см. add_device).
-            new_expiry = bypass.next_monthly_expiry(datetime.now(UTC), skip_first_day=True)
+            new_expiry = bypass.next_monthly_expiry(utc_now(), skip_first_day=True)
             await conn.execute(
                 "UPDATE devices SET expires_at = $1 WHERE id = $2",
                 new_expiry, device_id)
@@ -1604,7 +1604,7 @@ async def change_device_plan(conn, user_id: int, device_id: str, new_plan_id: in
     surcharge = 0.0
     if config.PRORATE_ENABLED and new_price > old_price and not device.get("is_paused"):
         surcharge = _prorate.prorate_amount(
-            new_price - old_price, datetime.now(), config.PRORATE_ROUND_STEP,
+            new_price - old_price, utc_now(), config.PRORATE_ROUND_STEP,
         )
         if surcharge > 0:
             bal = float(await conn.fetchval(
@@ -1778,7 +1778,7 @@ async def _reactivate_paused_device_prorata(
     if config.PRORATE_ENABLED:
         from stores import prorate as _prorate
         surcharge = _prorate.prorate_amount(
-            price, datetime.now(), config.PRORATE_ROUND_STEP,
+            price, utc_now(), config.PRORATE_ROUND_STEP,
         )
         if surcharge > 0:
             bal = float(await conn.fetchval(
@@ -1810,7 +1810,7 @@ async def _reactivate_paused_device_prorata(
         )
         if surcharge > 0:
             from stores import prorate as _prorate2
-            _hours = _prorate2.full_hours_until_midnight(datetime.now())
+            _hours = _prorate2.full_hours_until_midnight(utc_now())
             result["charged"] = await users_store.charge_activation(
                 conn, user_id, surcharge,
                 "Включение подписки",
@@ -1887,7 +1887,7 @@ async def _reactivate_paused_device_monthly(
             raise InsufficientBalanceError(required, bal)
 
     # expires_at — aware-UTC (как читает sihabypass); сегодня не входит в месяц.
-    new_expiry = bypass.next_monthly_expiry(datetime.now(UTC), skip_first_day=True)
+    new_expiry = bypass.next_monthly_expiry(utc_now(), skip_first_day=True)
     async with conn.transaction():
         await db.lock_user(conn, user_id)
         # activated_at = COALESCE(..., NOW()): месячное продление СПИСЫВАЕТ месяц →
@@ -2093,7 +2093,7 @@ async def list_user_devices(conn, user_id: int) -> list[dict]:
                   d.expires_at,
                   d.activated_at,
                   COALESCE(d.delete_on_expiry, FALSE) AS delete_on_expiry,
-                  {msk_char('d.created_at', 'DD.MM.YYYY HH24:MI')} AS created
+                  d.created_at AS created
            FROM devices d
            LEFT JOIN plans p ON p.id = d.plan_id
            WHERE d.user_id = $1

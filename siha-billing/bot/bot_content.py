@@ -1487,11 +1487,11 @@ def pay_expire_line(secs: int, now: datetime) -> str:
     Владелец просил вместо расплывчатого «ограниченное время» показывать
     КОНКРЕТНОЕ: до какого часа ссылка жива и сколько это минут. `secs` —
     результат `payments.pay_expire_seconds` (он уже клампит 60с…6ч), `now` —
-    локальное время мастера (оно МСК, см. CLAUDE.md «Время»).
+    время UTC с явным обозначением зоны.
     """
     s = max(60, int(secs or 0))
     mins = s // 60
-    when = (now + timedelta(seconds=s)).strftime("%H:%M")
+    when = (now + timedelta(seconds=s)).strftime("%H:%M UTC")
     left = f"{mins} мин" if mins < 60 else f"{mins // 60} ч {mins % 60:02d} мин"
     return f"⏳ Ссылка действует до <b>{when}</b> (~{left})."
 

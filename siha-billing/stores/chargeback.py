@@ -150,8 +150,7 @@ SELECT r.id, r.user_id, r.amount::float8 AS amount,
        COALESCE(NULLIF(u.username,''), NULLIF(u.login,''),
                 NULLIF(u.email,''), u.user_short) AS display_name,
        COALESCE(u.is_chargeback_banned, FALSE) AS already_banned,
-       TO_CHAR(r.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Moscow',
-               'DD.MM.YYYY HH24:MI') AS created
+       r.created_at AS created
   FROM chargeback_reviews r
   LEFT JOIN users u ON u.user_id = r.user_id
  WHERE r.status = 'pending'

@@ -29,6 +29,7 @@ NO_CACHE = {"Cache-Control":"no-store"}
 @asynccontextmanager
 async def lifespan(app):
     app.state.db = await asyncpg.create_pool(
+        server_settings={"timezone": "UTC"},
         host="127.0.0.1", port=int(os.environ["DB_PORT"]), user=os.environ["DB_USER"],
         database=os.environ["DB_NAME"], min_size=1, max_size=6, command_timeout=15,
         password=(Path(os.environ["CREDENTIALS_DIRECTORY"])/"DB_PASS").read_text().strip())

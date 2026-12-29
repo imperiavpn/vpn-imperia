@@ -272,11 +272,11 @@ async def _run(pool) -> None:
             return
 
         # ── применяем: сетка + слоты + деньги в ОДНОЙ транзакции ────────────
-        # МСК — тот же месяц-тег, что у scripts/refund_tier_diff.py: claim-ключи
+        # UTC — тот же месяц-тег, что у scripts/refund_tier_diff.py: claim-ключи
         # (kind='tier_refund') двух скриптов обязаны совпадать, иначе возврат
         # мог бы уйти дважды.
         month_tag = await conn.fetchval(
-            f"SELECT TO_CHAR(NOW() AT TIME ZONE '{utils.DISPLAY_TZ}', 'YYYY-MM')")
+            f"SELECT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM')")
         refunded = skipped = 0
         try:
             async with conn.transaction():

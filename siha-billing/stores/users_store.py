@@ -15,13 +15,13 @@ Email клиента xray = «{user_short}_{device_short}», 7 hex + _ + 4 hex u
 (например A1B2C3D_A1B2). user_short хранится в users, device_short в devices.
 """
 
+from core.time_utils import utc_now
 import json
 import secrets
 import string
 from decimal import Decimal
 
 from core import config
-from core.utils import msk_char
 
 
 def _parse_price_tiers(raw):
@@ -1394,10 +1394,10 @@ SELECT u.user_id,
        u.balance_main::float8                              AS balance_main,
        u.balance_bonus::float8                             AS balance_bonus,
        (u.balance_main + u.balance_bonus)::float8          AS balance,
-       {msk_char('u.created_at', 'DD.MM.YYYY')}                 AS created,
-       CAST(EXTRACT(EPOCH FROM u.created_at) AS BIGINT)    AS created_ts,
+       u.created_at                 AS created,
+       u.created_at AS created_ts,
        u.is_inactive,
-       {msk_char('u.inactive_since', 'DD.MM.YYYY HH24:MI')}      AS inactive_since,
+       u.inactive_since      AS inactive_since,
        u.broadcast_failures,
        COALESCE(u.subscription_stopped, FALSE)             AS subscription_stopped,
        COALESCE(u.excluded_from_analytics, FALSE)          AS excluded_from_analytics,
@@ -1793,7 +1793,7 @@ async def maybe_resume_subscription(conn, user_id: int) -> bool:
     from datetime import UTC
     from datetime import datetime as _dt
     devs = drop_prepaid_on_resume(
-        resume_billable([dict(d) for d in devs]), _dt.now(UTC))
+        resume_billable([dict(d) for d in devs]), utc_now())
     if not devs:
         # Устройств нет — просто снять stopped, если стоял.
         if urow["stopped"]:
@@ -1850,7 +1850,7 @@ async def maybe_resume_subscription(conn, user_id: int) -> bool:
         from datetime import datetime as _dt
         from stores import prorate as _prorate
         _dev_by_id = {str(d["id"]): d for d in devs}
-        _now = _dt.now()
+        _now = utc_now()
         _hours = _prorate.full_hours_until_midnight(_now)
         # Детализация по каждому возобновлённому устройству (ID/имя/тариф/часы/сумма).
         _items = []
@@ -1945,7 +1945,7 @@ async def attach_tg_via_token(
             return {"status": "expired"}
         from datetime import datetime as _dt
         if email_user["tg_link_token_expires_at"] \
-                and _dt.utcnow() > email_user["tg_link_token_expires_at"]:
+                and utc_now() > email_user["tg_link_token_expires_at"]:
             await conn.execute(
                 "UPDATE users SET tg_link_token = NULL, "
                 "tg_link_token_expires_at = NULL WHERE user_id = $1",
@@ -2649,11 +2649,7 @@ def analytics_exclude_subquery(col: str = "user_id") -> str:
 async def get_user_detail(conn, user_id) -> dict | None:
     """Полная карточка: данные + устройства + история транзакций.
 
-    Все `TO_CHAR(*)_at` идут через двойную конверсию
-    `AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Moscow'`: колонки объявлены как
-    TIMESTAMP (naive), в БД хранится UTC. Без конверсии админ видел бы 21:00
-    вместо 00:00 МСК (сдвиг −3 часа). Первое AT TIME ZONE привязывает naive к
-    UTC, второе конвертирует в московское naive."""
+    Моменты передаются в UTC вместе со смещением."""
     user = await conn.fetchrow(
         """SELECT user_id, username, phone, email, google_email, login, tg_id, user_short,
                   balance_main::float8 AS balance_main,
@@ -2665,22 +2661,10 @@ async def get_user_detail(conn, user_id) -> dict | None:
                   COALESCE(is_chargeback_banned, FALSE) AS is_chargeback_banned,
                   COALESCE(is_frozen, FALSE) AS is_frozen,
                   COALESCE(excluded_from_analytics, FALSE) AS excluded_from_analytics,
-                  TO_CHAR(
-                      chargeback_banned_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Moscow',
-                      'DD.MM.YYYY HH24:MI'
-                  ) AS chargeback_banned_at,
-                  TO_CHAR(
-                      frozen_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Moscow',
-                      'DD.MM.YYYY HH24:MI'
-                  ) AS frozen_at,
-                  TO_CHAR(
-                      inactive_since AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Moscow',
-                      'DD.MM.YYYY HH24:MI'
-                  ) AS inactive_since,
-                  TO_CHAR(
-                      created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Moscow',
-                      'DD.MM.YYYY'
-                  ) AS created
+                  chargeback_banned_at AS chargeback_banned_at,
+                  frozen_at AS frozen_at,
+                  inactive_since AS inactive_since,
+                  created_at AS created
            FROM users WHERE user_id = $1 AND is_deleted = FALSE""",
         int(user_id),
     )
@@ -2692,21 +2676,12 @@ async def get_user_detail(conn, user_id) -> dict | None:
                   plan_id, assigned_server_ids,
                   COALESCE(is_paused, FALSE) AS is_paused,
                   COALESCE(auto_renew, TRUE) AS auto_renew,
-                  TO_CHAR(
-                      created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Moscow',
-                      'DD.MM.YY'
-                  ) AS created,
-                  TO_CHAR(
-                      last_rebalanced_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Moscow',
-                      'DD.MM.YY HH24:MI'
-                  ) AS last_rebalanced,
+                  created_at AS created,
+                  last_rebalanced_at AS last_rebalanced,
                   -- Панельное «Был в сети» (traffic_collector пишет из
                   -- /panel/api/clients/lastOnline). NULL = ещё не заполнено /
                   -- ни разу не онлайн.
-                  TO_CHAR(
-                      last_online_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Moscow',
-                      'DD.MM.YY HH24:MI'
-                  ) AS last_online
+                  last_online_at AS last_online
              FROM devices
             WHERE user_id = $1
             ORDER BY created_at DESC""",
@@ -2723,10 +2698,7 @@ async def get_user_detail(conn, user_id) -> dict | None:
     history = await conn.fetch(
         """SELECT REGEXP_REPLACE(title, ' [A-Z0-9]{4}$', '') AS title,
                   type, description AS descr, amount,
-                  TO_CHAR(
-                      created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Moscow',
-                      'DD.MM.YY HH24:MI'
-                  ) AS ts
+                  created_at AS ts
            FROM transactions WHERE user_id = $1
            ORDER BY created_at DESC LIMIT 100""",
         int(user_id),
@@ -2801,8 +2773,7 @@ async def get_user_transparency(conn, user_id: int, *,
 
     ref_rows = await conn.fetch(
         """SELECT r.user_id, r.user_short, r.full_name, r.email,
-                  TO_CHAR(r.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Moscow',
-                          'DD.MM.YY') AS created,
+                  r.created_at AS created,
                   EXISTS(SELECT 1 FROM payments p
                           WHERE p.user_id = r.user_id AND p.status = 'confirmed') AS topped_up
              FROM users r
@@ -2868,10 +2839,7 @@ async def get_user_history_page(conn, user_id, *, offset: int = 0,
     rows = await conn.fetch(
         """SELECT REGEXP_REPLACE(title, ' [A-Z0-9]{4}$', '') AS title,
                   type, description AS descr, amount,
-                  TO_CHAR(
-                      created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Moscow',
-                      'DD.MM.YY HH24:MI'
-                  ) AS ts
+                  created_at AS ts
              FROM transactions WHERE user_id = $1
             ORDER BY created_at DESC
             LIMIT $2 OFFSET $3""",

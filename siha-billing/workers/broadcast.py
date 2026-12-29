@@ -20,6 +20,7 @@
   broadcast_failures, после 3-х → inactive.
 """
 
+from datetime import datetime, UTC
 import asyncio
 import logging
 import time
@@ -48,7 +49,11 @@ _state = {
 
 
 def get_progress() -> dict:
-    return dict(_state)
+    result = dict(_state)
+    for key in ("started_at", "finished_at"):
+        if result[key] is not None:
+            result[key] = datetime.fromtimestamp(result[key], tz=UTC).isoformat()
+    return result
 
 
 async def _fetch_recipients() -> list[tuple[int, int]]:

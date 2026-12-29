@@ -21,6 +21,8 @@
 """
 from __future__ import annotations
 
+from core.log_setup import configure_logging
+from core.time_utils import utc_now
 import asyncio
 import base64
 import json
@@ -459,7 +461,7 @@ async def _publish_web_event(thread_id: int, text: str, *, direction: str,
         r = await redis_store.get_redis()
         data = {
             "direction": direction, "sender_role": sender_role, "text": text or "",
-            "created_at": datetime.now(UTC).isoformat(),
+            "created_at": utc_now().isoformat(),
         }
         if file_type:
             data["id"] = msg_id
@@ -616,7 +618,7 @@ async def _dispatch_session(bot: Bot, conn, thread: dict | None, session: dict) 
     отдохнувшим, после ESCALATE_MIN мин — всем свободным. Нет свободных → пинг
     владельцу в топик треда. Возвращает число отправленных."""
     free = await ss.free_operators(conn)
-    now = datetime.now(UTC)
+    now = utc_now()
     opened = session.get("opened_at") or now
     try:
         elapsed_min = (now - opened).total_seconds() / 60.0
@@ -655,7 +657,7 @@ async def _route_client_to_session(bot: Bot, conn, thread: dict, wtext: str, *,
     """Сообщение клиента → сессия: создать новую (нет открытой / протухла) и
     задиспатчить, либо релейнуть в топик назначенного оператора. file_id/file_type —
     вложение: в активную сессию отдаём медиа оператору как есть (file_id)."""
-    now = datetime.now(UTC)
+    now = utc_now()
     open_sess = await ss.open_session_for_thread(conn, thread["id"])
     if ss.should_start_new_session(open_sess, now, config.SUPPORT_SESSION_GAP_HOURS):
         if open_sess:                                        # протухла — закрыть/скрыть
@@ -806,7 +808,7 @@ async def _notify_client_new_reply(bot: Bot, conn, thread: dict, *,
                 conn, kind="personal", title=_SUP_INAPP_TITLE,
                 body=_SUP_REPLY_INAPP_BODY, target_user_id=int(uid),
                 created_by="system",
-                expires_at=datetime.utcnow() + timedelta(days=config.NOTIFY_INAPP_TTL_DAYS))
+                expires_at=utc_now() + timedelta(days=config.NOTIFY_INAPP_TTL_DAYS))
             await ss.mark_web_nudge(conn, thread["id"], nid)
         except Exception as e:                       # noqa: BLE001 — колокольчик не критичен
             log.warning("support web-nudge fail thread=%s: %s", thread["id"], e)
@@ -1047,7 +1049,7 @@ async def _on_close(callback, session_id: int) -> None:
 
 # ─────────────── Sweep: авто-закрытие 12ч / очередь / ретеншн ───────────────
 async def _sweep_once(bot: Bot) -> None:
-    now = datetime.now(UTC)
+    now = utc_now()
     pool = await db.get_pool()
     async with pool.acquire() as conn:
         # 1. Авто-закрытие: оператор ответил последним, клиент молчит ≥ idle_hours.
@@ -1152,5 +1154,5 @@ async def main():
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
+    configure_logging(level=logging.INFO)
     asyncio.run(main())

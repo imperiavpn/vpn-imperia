@@ -8,6 +8,8 @@
 Управление устройствами и баланс — через inline-кнопки и FSM (эпик D).
 """
 
+from core.log_setup import configure_logging
+from core.time_utils import utc_now
 import asyncio
 import html as _html
 import io
@@ -63,7 +65,7 @@ from core import utils
 
 from prometheus_client import start_http_server
 
-logging.basicConfig(level=config.LOG_LEVEL, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+configure_logging(level=config.LOG_LEVEL, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 log = logging.getLogger("bot")
 
 
@@ -2878,7 +2880,7 @@ async def _create_topup_and_send(message: types.Message, user_id: int, amount: f
     # юзер видит прежний текст экрана оплаты без изменений.
     _exp_sec = payments.pay_expire_seconds(result.get("expiresIn"),
                                            config.BOT_PAY_EXPIRE_MIN)
-    _exp_line = ("\n\n" + bc.pay_expire_line(_exp_sec, datetime.now())) if v2 else ""
+    _exp_line = ("\n\n" + bc.pay_expire_line(_exp_sec, utc_now())) if v2 else ""
     sent = await message.answer(
         f"💸 Платёж на <b>{amount:.0f}₽</b> создан.\n\n"
         "Перейдите по кнопке ниже, выберите способ оплаты и завершите перевод. "
@@ -3016,14 +3018,11 @@ async def _render_history(
         ) or 0
         total_pages = max(1, (total + _HIST_PAGE_SIZE - 1) // _HIST_PAGE_SIZE)
         page = max(0, min(page, total_pages - 1))
-        # created_at — TIMESTAMP naive (UTC в БД), а бот показывает МСК-
-        # время юзерам в РФ. Двойная конверсия naive→UTC→MSK: без неё в
-        # истории списание в полночь МСК показывалось как 21:00.
         rows = await conn.fetch(
             f"""SELECT id, type, title, amount,
                       TO_CHAR(
-                          created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Moscow',
-                          'DD.MM HH24:MI'
+                          created_at AT TIME ZONE 'UTC',
+                          'DD.MM HH24:MI "UTC"'
                       ) AS ts
                FROM transactions WHERE user_id = $1 {where_type}
                ORDER BY created_at DESC
@@ -3286,7 +3285,7 @@ def _device_view_text(d: dict, quota: dict | None = None,
     auto_renew = bool(d.get("auto_renew", True))
     is_paused = bool(d.get("is_paused", False))
     # Остаток ПЕР-ПОДПИСКИ для месячной (оплачено до истечения) — общий хелпер с ЛК.
-    _sub_left = device_service.monthly_sub_left_label(d, _dt.now(UTC))
+    _sub_left = device_service.monthly_sub_left_label(d, utc_now())
     sub_left_line = f"\nОсталось: ⏳ {_sub_left}" if _sub_left else ""
     quota_line = ""
     if quota and quota.get("total_gb", 0) > 0:  # total 0 = лимит не задан → не показываем
@@ -4751,7 +4750,7 @@ async def _confirm_deferred_add(callback, state, app_id):
     grid = bypass.effective_tier_prices(
         plan.get("price_tiers"), bypass_settings.tier_prices())
     q = device_service.add_quote(
-        plan, user_count, _dt.now(),
+        plan, user_count, utc_now(),
         prorate_enabled=config.PRORATE_ENABLED,
         prorate_step=config.PRORATE_ROUND_STEP, grid=grid)
     meta = app_registry.app_meta(app_id) or {}

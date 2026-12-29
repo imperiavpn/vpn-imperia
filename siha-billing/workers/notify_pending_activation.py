@@ -51,6 +51,8 @@
 """
 from __future__ import annotations
 
+from core.log_setup import configure_logging
+from core.time_utils import utc_now
 import asyncio
 import logging
 from datetime import UTC, datetime
@@ -58,7 +60,7 @@ from datetime import UTC, datetime
 from core import config, db, utils
 from stores import activation, hwid_connections, notifications
 
-logging.basicConfig(level=config.LOG_LEVEL,
+configure_logging(level=config.LOG_LEVEL,
                     format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("notify_pending_activation")
 
@@ -182,7 +184,7 @@ async def _free_slots_pass(pool, sem: asyncio.Semaphore,
             return
         used_map = await hwid_connections.used_slots_map(
             conn, [r["device_id"] for r in rows])
-    now = datetime.now(UTC)
+    now = utc_now()
     for row in rows:
         cap = hwid_connections.cap_for(None, row.get("user_count"))
         used = int(used_map.get(str(row["device_id"]), 0))
@@ -223,8 +225,8 @@ async def main() -> None:
         daily_hour = int(getattr(config, "PENDING_ACTIVATION_DAILY_HOUR", 11) or 0)
     except (TypeError, ValueError):
         daily_hour = 11
-    # Час дня — по ЛОКАЛЬНОМУ времени сервера (МСК), как и прежний таймер 11:25.
-    daily_slot = datetime.now().hour == daily_hour
+    # Час ежедневного уведомления задаётся в UTC.
+    daily_slot = utc_now().hour == daily_hour
     try:
         delete_days = int(getattr(config, "PENDING_ACTIVATION_DELETE_DAYS", 9) or 0)
     except (TypeError, ValueError):
@@ -250,7 +252,7 @@ async def main() -> None:
     try:
         async with pool.acquire() as conn:
             rows = [dict(r) for r in await conn.fetch(_SQL_PENDING)]
-        now = datetime.now(UTC)
+        now = utc_now()
         log.info("неактивированных подписок: %d", len(rows))
         for row in rows:
             age = activation.pending_age_days(row["created_at"], now)

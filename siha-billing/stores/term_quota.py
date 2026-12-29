@@ -27,8 +27,8 @@ async def account(conn):
         SELECT d.id, d.user_id, d.user_count, d.term_blocked, d.is_paused, d.term_used_bytes,
                d.term_period_start, d.term_snapshot_id, d.data_quota_gb_bonus AS bonus,
                p.data_quota_gb, p.quota_tiers, p.duration_days,
-               greatest(d.activated_at AT TIME ZONE 'UTC', d.plan_changed_at) AS started,
-               now() AT TIME ZONE 'UTC' AS current_utc,
+               greatest(d.activated_at, d.plan_changed_at) AS started,
+               now() AS current_utc,
                NOT u.subscription_stopped AND (d.expires_at IS NULL OR d.expires_at > now()) AS can_resume
           FROM devices d JOIN plans p ON p.id=d.plan_id JOIN users u ON u.user_id=d.user_id
          WHERE p.billing_period='term' AND d.activated_at IS NOT NULL
@@ -45,10 +45,10 @@ async def account(conn):
                          (86400::numeric * p.duration_days))::bigint AS period
               FROM devices d JOIN plans p ON p.id=d.plan_id
               CROSS JOIN LATERAL (SELECT greatest(d.term_period_start,
-                   d.activated_at AT TIME ZONE 'UTC', d.plan_changed_at) AS start_at) a
+                   d.activated_at, d.plan_changed_at) AS start_at) a
               JOIN device_traffic_snapshots s ON s.device_id=d.id
                AND s.id > d.term_snapshot_id AND s.captured_at >= a.start_at
-               AND s.captured_at <= now() AT TIME ZONE 'UTC'
+               AND s.captured_at <= now()
              WHERE d.id=ANY($1::text[])
              GROUP BY d.id, period ORDER BY d.id, period
         """, [r["id"] for r in rows])

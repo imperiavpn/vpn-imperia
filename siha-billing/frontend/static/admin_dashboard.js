@@ -85,7 +85,7 @@ async function loadBlacklist(){
   if(!items.length){ tbody.innerHTML='<tr><td colspan="4" class="text-gray-500 text-center py-6">Список пуст</td></tr>'; return; }
   tbody.innerHTML = items.map(it=>{
     const dom = esc(it.domain);
-    const added = it.added_at ? (it.added_at.replace('T',' ').slice(0,16)+' UTC') : '';
+    const added = it.added_at ? ImperiaTime.format(it.added_at) : '';
     const reason = esc(it.reason||'');
     return `<tr class="border-t border-gray-700/50">
       <td class="px-3 py-2 font-mono text-red-400">${dom}</td>
@@ -364,7 +364,7 @@ async function loadUserAllowedPlans(uid){
   const gRows = granted.map(g=>`
     <div class="flex items-center justify-between bg-gray-900/60 rounded-lg px-2 py-1.5 text-xs">
       <span><i class="fa-solid fa-lock text-yellow-400 mr-1"></i><b class="text-white">${esc(g.plan_name)}</b>
-        <span class="text-gray-500 ml-1">${g.granted_at ? g.granted_at.replace('T',' ').slice(0,16) : ''}</span>
+        <span class="text-gray-500 ml-1">${g.granted_at ? ImperiaTime.format(g.granted_at) : ''}</span>
       </span>
       <button onclick="uapRevoke(${uid},${g.plan_id})" class="text-red-400 hover:text-red-300 text-xs"><i class="fa-solid fa-xmark"></i> Отозвать</button>
     </div>`).join('') || '<div class="text-gray-500 text-xs">Нет выданных приватных тарифов.</div>';
@@ -434,7 +434,8 @@ async function loadPromoCodes(){
           ? '<span class="text-red-400 text-xs">Истёк</span>'
           : '<span class="text-yellow-400 text-xs">Исчерпан</span>');
     const uses = it.current_uses + (it.max_uses ? '/' + it.max_uses : ' / ∞');
-    const expires = it.expires_at ? it.expires_at.replace('T',' ').slice(0,16) : '—';
+    const expires = !it.expires_at ? '—' : it.bonus_amount ? ImperiaTime.format(it.expires_at)
+      : 'по '+ImperiaTime.format(new Date(Date.parse(it.expires_at)-1),'date');
     return `<tr class="border-t border-gray-700/50">
       <td class="px-3 py-2"><code class="text-purple-300 font-mono">${esc(it.code)}</code></td>
       <td class="px-3 py-2 text-right font-semibold text-green-400">${it.bonus_amount ? '+'+it.bonus_amount+'₽' : '🎁 подарок'}</td>
@@ -459,8 +460,10 @@ async function pcCreate(){
     if(!until){ alert('Укажите дату окончания подарка'); return; }
     const grant = parseInt(document.getElementById('pc-grant-plan').value, 10);
     if(!grant){ alert('Выберите бонус-тариф'); return; }
-    // Конец выбранного дня (23:59:59) — устройство живёт весь этот календарный день.
-    payload = { mode:'gift', code, expires_at: until + 'T23:59:59', grant_plan_id: grant };
+    let deadline;
+    try { deadline=ImperiaTime.instant(ImperiaTime.nextDay(until)+'T00:00'); }
+    catch(e){ alert(e.message); return; }
+    payload = { mode:'gift', code, expires_at: deadline, grant_plan_id: grant };
     if(maxUses) payload.max_uses = maxUses;
   } else {
     const bonus = parseFloat(document.getElementById('pc-bonus').value);
@@ -516,7 +519,7 @@ async function loadSiteContent(){
         ? '<div class="text-[11px] text-gray-500">Плейсхолдеры: <code>' + esc(it.placeholders) + '</code></div>'
         : '';
     const meta = it.updated_at
-        ? '<span class="text-[10px] text-gray-500">' + esc(it.updated_at.replace('T',' ').slice(0,16)) + ' UTC · ' + esc(it.updated_by || '') + '</span>'
+        ? '<span class="text-[10px] text-gray-500">' + esc(ImperiaTime.format(it.updated_at)) + ' · ' + esc(it.updated_by || '') + '</span>'
         : '';
     return `<div class="bg-gray-900 rounded-xl border border-gray-700 p-3">
       <div class="flex items-center justify-between mb-1 gap-2">
@@ -577,7 +580,7 @@ async function loadNotifications(){
   tbody.innerHTML = items.map(it=>{
     const kindColor = it.kind==='ad' ? 'text-purple-400' : (it.kind==='personal' ? 'text-yellow-400' : 'text-blue-400');
     const title = esc(it.title);
-    const expires = it.expires_at ? it.expires_at.replace('T',' ').slice(0,16) : '—';
+    const expires = it.expires_at ? ImperiaTime.format(it.expires_at) : '—';
     const status = it.is_active
       ? '<span class="text-green-400 text-xs">Активно</span>'
       : '<span class="text-gray-500 text-xs">Выкл</span>';
@@ -613,7 +616,7 @@ async function nnCreate(){
     if(mu > 0) payload.max_unique_users = mu;
   }
   const exp = document.getElementById('nn-expires').value;
-  if(exp) payload.expires_at = exp;
+  if(exp) { try { payload.expires_at=ImperiaTime.instant(exp); } catch(e){alert(e.message);return;} }
   const j = await (await fetch('/admin/api/notification', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})).json();
   if(j.status==='ok'){
     document.getElementById('nn-title').value='';
@@ -1493,7 +1496,7 @@ async function loadUsers(){
       <td class="px-3 py-3 text-right text-gray-300">${u.topup_streak}</td>
       <td class="px-3 py-3 text-center text-gray-300">${devCell}</td>
       <td class="px-3 py-3 text-right text-gray-300 text-xs">${fmtBytes(u.traffic_bytes||0)}</td>
-      <td class="px-3 py-3 text-right text-xs text-gray-500">${esc(u.created)}</td>
+      <td class="px-3 py-3 text-right text-xs text-gray-500">${esc(ImperiaTime.format(u.created))}</td>
       <td class="px-3 py-3 text-right"><button onclick="event.stopPropagation();openBalance(${u.user_id})" class="bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 px-3 py-1.5 rounded-lg text-xs font-semibold"><i class="fa-solid fa-wallet mr-1"></i> Баланс</button></td></tr>`;
   }).join('');
   document.getElementById('users-total').innerText='Всего: '+(j.total||0);
@@ -1503,16 +1506,20 @@ function exportUsers(){window.open('/admin/api/users/export?'+userQuery().toStri
 
 /* ---- СОБЫТИЯ ---- */
 function _toLocalDtInput(d){
-  // YYYY-MM-DDTHH:mm для input[type=datetime-local], учитывая локальный TZ
-  const pad=n=>String(n).padStart(2,'0');
-  return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'T'+pad(d.getHours())+':'+pad(d.getMinutes());
+  return ImperiaTime.input(d);
 }
 function applyEventsPeriod(){
   const p=document.getElementById('ev-period').value;
   if(p==='custom') return;
   const now=new Date();
   const from=new Date(now);
-  if(p==='day') from.setDate(now.getDate()-1);
+  if(p==='today'){
+    const day=ImperiaTime.input(now).slice(0,10);
+    document.getElementById('ev-from').value=day+'T00:00';
+    document.getElementById('ev-to').value=ImperiaTime.nextDay(day)+'T00:00';
+    return;
+  }
+  if(p==='day') from.setTime(+now-86400000);
   else if(p==='week') from.setDate(now.getDate()-7);
   else if(p==='month') from.setMonth(now.getMonth()-1);
   else if(p==='year') from.setFullYear(now.getFullYear()-1);
@@ -1525,21 +1532,38 @@ function _eventLabel(e){
           device_del:'🗑 − Устройство'}[e]||e;
 }
 async function loadEvents(){
-  if(!document.getElementById('ev-from').value) applyEventsPeriod();
+  if(document.getElementById('ev-period').value!=='custom') applyEventsPeriod();
   const fromI=document.getElementById('ev-from').value;
   const toI=document.getElementById('ev-to').value;
   const types=Array.from(document.querySelectorAll('.ev-type:checked')).map(c=>c.value).join(',');
   const user=document.getElementById('ev-user').value.trim();
   const qs=new URLSearchParams();
-  if(fromI) qs.set('since', new Date(fromI).toISOString().slice(0,19));
-  if(toI) qs.set('until', new Date(toI).toISOString().slice(0,19));
+  qs.set('tz',ImperiaTime.tz);
+  try {
+    const period=document.getElementById('ev-period').value;
+    if(period==='today'){
+      qs.set('since',fromI.slice(0,10));
+      qs.set('until',fromI.slice(0,10));
+    }else if(period!=='custom'){
+      const now=new Date(), lower=new Date(now);
+      if(period==='day') lower.setTime(+now-86400000);
+      if(period==='week') lower.setDate(now.getDate()-7);
+      if(period==='month') lower.setMonth(now.getMonth()-1);
+      if(period==='year') lower.setFullYear(now.getFullYear()-1);
+      qs.set('since',lower.toISOString());
+      qs.set('until',now.toISOString());
+    }else{
+      if(fromI) qs.set('since',ImperiaTime.instant(fromI));
+      if(toI) qs.set('until',ImperiaTime.instant(toI));
+    }
+  } catch(e) { alert(e.message); return; }
   if(types) qs.set('types', types);
   if(user) qs.set('user', user);
   const tb=document.getElementById('events-rows');
   tb.innerHTML='<tr><td colspan="6" class="text-gray-500 text-center py-8">Загрузка…</td></tr>';
-  const j=await(await fetch('/admin/api/events?'+qs.toString())).json();
+  const j=ImperiaTime.accept(await(await fetch('/admin/api/events?'+qs.toString())).json());
   if(j.status!=='ok'){tb.innerHTML='<tr><td colspan="6" class="text-red-400 text-center py-8">'+esc(j.msg||'Ошибка')+'</td></tr>';return;}
-  document.getElementById('ev-total').innerText='Найдено: '+(j.total||0);
+  document.getElementById('ev-total').innerText='Показано '+(j.total||0)+(j.registration_total?' · Регистраций за период '+j.registration_total:'');
   if(!(j.items||[]).length){tb.innerHTML='<tr><td colspan="6" class="text-gray-500 text-center py-8">Ничего не найдено</td></tr>';return;}
   tb.innerHTML=j.items.map(it=>{
     const amount=it.amount_num!==null && it.amount_num!==undefined
@@ -1547,7 +1571,7 @@ async function loadEvents(){
       : (it.amount?esc(it.amount):'—');
     const uid=it.user_id?`<button onclick="openUserDetail(${it.user_id})" class="text-blue-400 hover:underline">${esc(it.display_name||('#'+it.user_id))}</button>`:'—';
     return `<tr class="border-t border-gray-700/60">
-      <td class="px-4 py-2 text-xs text-gray-400 whitespace-nowrap">${esc(it.ts)}</td>
+      <td class="px-4 py-2 text-xs text-gray-400 whitespace-nowrap">${esc(ImperiaTime.format(it.ts))}</td>
       <td class="px-3 py-2 text-xs">${_eventLabel(it.event)}</td>
       <td class="px-3 py-2 text-sm">${uid}</td>
       <td class="px-3 py-2 text-sm">${esc(it.title||'')}</td>
@@ -1586,7 +1610,7 @@ async function loadRefundablePayments(uid){
     const ps=(j&&j.payments)||[];
     if(!ps.length){sel.innerHTML='<option value="">нет платежей к возврату</option>';return;}
     sel.innerHTML='<option value="">— выберите платёж —</option>'+ps.map(function(p){
-      return '<option value="'+p.id+'">'+p.amount.toFixed(2)+'₽ · '+(p.completed||'')+' · '+String(p.provider_payment_id).slice(0,8)+'</option>';
+      return '<option value="'+p.id+'">'+p.amount.toFixed(2)+'₽ · '+ImperiaTime.format(p.completed)+' · '+String(p.provider_payment_id).slice(0,8)+'</option>';
     }).join('');
   }catch(e){sel.innerHTML='<option value="">ошибка загрузки</option>';}
 }
@@ -1760,9 +1784,9 @@ async function openUserDetail(uid){
     const asgn = Array.isArray(d.assigned_server_ids) && d.assigned_server_ids.length
       ? d.assigned_server_ids.join(', ')
       : '—';
-    const rebLbl = d.last_rebalanced ? ('rebalance: ' + esc(d.last_rebalanced)) : 'rebalance: —';
+    const rebLbl = d.last_rebalanced ? ('rebalance: ' + esc(ImperiaTime.format(d.last_rebalanced))) : 'rebalance: —';
     // Панельное «Был в сети» (devices.last_online_at из /clients/lastOnline).
-    const onlineLbl = d.last_online ? ('онлайн: ' + esc(d.last_online)) : 'онлайн: —';
+    const onlineLbl = d.last_online ? ('онлайн: ' + esc(ImperiaTime.format(d.last_online))) : 'онлайн: —';
     // Партия #6: бейдж паузы — юзер видит «на паузе» в ЛК, а админ раньше нет.
     // Причина по auto_renew: partial billing (нехватка средств) vs выкл юзером.
     const pausedChip = d.is_paused
@@ -1779,7 +1803,7 @@ async function openUserDetail(uid){
     return `<div class="bg-gray-900/60 rounded-xl p-3 border border-gray-700 mb-2">
       <div class="flex flex-col gap-2"><div class="flex items-center gap-2 min-w-0">
         <i class="fa-brands ${ic}"></i><div class="min-w-0"><div class="font-semibold text-sm flex items-center gap-1"><span class="truncate">${esc(shortDisplay)} ${esc(d.name||'')}</span>${pausedChip}</div>
-        <div class="text-xs text-gray-500 break-words">${esc(d.os||'')} · ${esc(d.created)} · srv: ${esc(asgn)} · ${rebLbl} · ${onlineLbl}</div></div></div>
+        <div class="text-xs text-gray-500 break-words">${esc(d.os||'')} · ${esc(ImperiaTime.format(d.created))} · srv: ${esc(asgn)} · ${rebLbl} · ${onlineLbl}</div></div></div>
         <div class="flex flex-wrap items-center gap-1">
           <button onclick="copyText('${encodeURIComponent(d.sub_url)}',this)" class="text-xs bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded-lg"><i class="fa-regular fa-copy"></i> ссылка</button>
           <button onclick="previewSub('${esc(d.id)}');event.stopPropagation();return false" class="text-xs bg-cyan-500/20 text-cyan-300 hover:bg-cyan-500/30 px-2 py-1 rounded-lg" title="Превью подписки: клиенту сейчас / на паузе / нет средств"><i class="fa-solid fa-eye"></i> превью</button>
@@ -1795,10 +1819,10 @@ async function openUserDetail(uid){
               class="text-center text-xs text-gray-500 py-2 hidden">Загрузка…</div>`)
     :'<div class="text-gray-500 text-sm py-2">Истории нет</div>';
   const cab=u.cabinet_url?`<a href="${esc(u.cabinet_url)}" target="_blank" class="text-blue-400 text-xs hover:underline"><i class="fa-solid fa-up-right-from-square mr-1"></i>кабинет</a>`:'';
-  const inact=u.is_inactive?`<div class="text-xs text-orange-400 mt-1"><i class="fa-solid fa-ban mr-1"></i>Бот заблокирован/аккаунт удалён${u.inactive_since?' · с '+esc(u.inactive_since):''}${u.broadcast_failures?' · ошибок: '+u.broadcast_failures:''}</div>`:'';
+  const inact=u.is_inactive?`<div class="text-xs text-orange-400 mt-1"><i class="fa-solid fa-ban mr-1"></i>Бот заблокирован/аккаунт удалён${u.inactive_since?' · с '+esc(ImperiaTime.format(u.inactive_since)):''}${u.broadcast_failures?' · ошибок: '+u.broadcast_failures:''}</div>`:'';
   // Чарджбэк-бан: чип-предупреждение + кнопка тоггла (бан ручной).
   const cbBanned=!!u.is_chargeback_banned;
-  const cbChip=cbBanned?`<div class="text-xs text-red-400 mt-1"><i class="fa-solid fa-hand mr-1"></i>Чарджбэк-бан${u.chargeback_banned_at?' · с '+esc(u.chargeback_banned_at):''} · заход по его hwid блокируется</div>`:'';
+  const cbChip=cbBanned?`<div class="text-xs text-red-400 mt-1"><i class="fa-solid fa-hand mr-1"></i>Чарджбэк-бан${u.chargeback_banned_at?' · с '+esc(ImperiaTime.format(u.chargeback_banned_at)):''} · заход по его hwid блокируется</div>`:'';
   const cbBtn=cbBanned
     ? `<button onclick="chargebackUnban(${u.user_id})" class="text-xs bg-green-600/20 text-green-400 hover:bg-green-600/30 px-3 py-1 rounded-lg font-semibold" title="Снять чарджбэк-бан и очистить его hwid из ЧС"><i class="fa-solid fa-unlock mr-1"></i>снять бан</button>`
     : `<button onclick="chargebackBan(${u.user_id})" class="text-xs bg-red-700/30 text-red-300 hover:bg-red-700/50 px-3 py-1 rounded-lg font-semibold" title="Забанить по чарджбэку: все его hwid в ЧС, /sub блокируется"><i class="fa-solid fa-hand mr-1"></i>чарджбэк-бан</button>`;
@@ -1806,7 +1830,7 @@ async function openUserDetail(uid){
   // ставится АВТОМАТИЧЕСКИ вебхуком на Disputed; снимается сама на Confirmed, а
   // вручную — только снятие (ручной «заморозить» не нужен).
   const frozen=!!u.is_frozen;
-  const frzChip=frozen?`<div class="text-xs text-cyan-300 mt-1"><i class="fa-solid fa-snowflake mr-1"></i>Заморожен (спор по платежу)${u.frozen_at?' · с '+esc(u.frozen_at):''} · VPN off, биллинг на паузе</div>`:'';
+  const frzChip=frozen?`<div class="text-xs text-cyan-300 mt-1"><i class="fa-solid fa-snowflake mr-1"></i>Заморожен (спор по платежу)${u.frozen_at?' · с '+esc(ImperiaTime.format(u.frozen_at)):''} · VPN off, биллинг на паузе</div>`:'';
   const frzBtn=frozen
     ? `<button onclick="disputeUnfreeze(${u.user_id})" class="text-xs bg-cyan-600/20 text-cyan-300 hover:bg-cyan-600/30 px-3 py-1 rounded-lg font-semibold" title="Снять заморозку по спору: VPN снова работает, биллинг учитывает юзера"><i class="fa-solid fa-sun mr-1"></i>разморозить</button>`
     : '';
@@ -1853,7 +1877,7 @@ async function openUserDetail(uid){
     const parts=[];
     if(r.user_short) parts.push('#'+esc(r.user_short));
     if(r.email) parts.push(esc(r.email));
-    if(r.created) parts.push(esc(r.created));
+    if(r.created) parts.push(esc(ImperiaTime.format(r.created)));
     const nm = esc(r.name || ('ID '+r.user_id));
     const paid = ('topped_up' in r)
       ? (r.topped_up
@@ -1922,7 +1946,7 @@ async function openUserDetail(uid){
         <div class="flex-1 min-w-0"><div class="font-bold text-lg break-words">${esc(display)}</div>
         <div class="text-xs text-gray-500 font-mono">ID ${u.user_id}</div>
         ${altLine}
-        <div class="text-xs text-gray-500 mt-0.5">Регистрация: ${esc(u.created)} ${cab}</div>
+        <div class="text-xs text-gray-500 mt-0.5">Регистрация: ${esc(ImperiaTime.format(u.created))} ${cab}</div>
         ${inact}${cbChip}${frzChip}${partnerChip}${exChip}</div>
         <div class="text-right shrink-0"><div class="text-2xl font-bold whitespace-nowrap ${u.balance<=0?'text-red-400':'text-green-400'}">${u.balance.toFixed(2)}₽</div>
         <div class="text-[10px] text-gray-500 whitespace-nowrap">${u.balance_main.toFixed(2)} + <span class="text-purple-300">${u.balance_bonus.toFixed(2)}</span> бонус</div></div>
@@ -1962,7 +1986,7 @@ function _adminHistRow(h){
            :                      'text-blue-400 fa-microchip';
   return `<div class="flex items-center justify-between bg-gray-900/60 p-2.5 rounded-xl border border-gray-700 mb-1.5">
     <div class="flex items-center gap-2 min-w-0"><i class="fa-solid ${ic}"></i><div class="min-w-0"><div class="text-sm font-medium truncate">${esc(h.title||'')}</div>
-    ${h.descr?`<div class="text-xs text-gray-500 truncate">${esc(h.descr)}</div>`:''}<div class="text-[10px] text-gray-600">${esc(h.ts)}</div></div></div>
+    ${h.descr?`<div class="text-xs text-gray-500 truncate">${esc(h.descr)}</div>`:''}<div class="text-[10px] text-gray-600">${esc(ImperiaTime.format(h.ts))}</div></div></div>
     <div class="text-sm font-bold flex-shrink-0">${esc(h.amount||'')}</div></div>`;
 }
 
@@ -2708,7 +2732,7 @@ async function loadChargebackReviews(){
       <div class="min-w-0">
         <div class="text-sm font-semibold"><button onclick="openUserDetail(${it.user_id})" class="text-blue-400 hover:underline">${name}</button> <span class="text-gray-500 font-mono text-xs">#${it.user_id}</span>${banned}</div>
         <div class="text-xs text-gray-400 mt-0.5">Отозвано <b class="text-red-300">${(it.amount||0).toFixed(2)}₽</b> · баланс после: ${(it.balance_after||0).toFixed(2)}₽ · ${susp}</div>
-        <div class="text-[10px] text-gray-600">${esc(it.created||'')}</div>
+        <div class="text-[10px] text-gray-600">${esc(ImperiaTime.format(it.created))}</div>
       </div>
       <div class="flex gap-1 flex-shrink-0">
         <button onclick="decideChargeback(${it.id},'confirm')" class="text-xs bg-red-700/40 text-red-200 hover:bg-red-700/60 px-3 py-1.5 rounded-lg font-semibold"><i class="fa-solid fa-hand mr-1"></i>Подтвердить бан</button>
@@ -2748,7 +2772,7 @@ async function loadPartnerWithdrawals(){
         <div class="text-sm font-semibold"><button onclick="openUserDetail(${it.partner_id})" class="text-blue-400 hover:underline">${name}</button> <span class="text-gray-500 font-mono text-xs">#${it.partner_id}</span></div>
         <div class="text-xs text-gray-300 mt-0.5">На руки <b class="text-green-400">${it.net_usdt} USDT</b> <span class="text-gray-500">(с сейфа ${it.gross_usdt}, комиссия ${it.commission_usdt})</span> · <b>${esc(it.network)}</b></div>
         <div class="text-xs text-gray-400 mt-0.5 break-all">→ <span class="font-mono">${esc(it.address)}</span>${memo}</div>
-        <div class="text-[10px] text-gray-600">${esc(it.created_at||'')}</div>
+        <div class="text-[10px] text-gray-600">${esc(ImperiaTime.format(it.created_at))}</div>
       </div>
       <div class="flex gap-1 flex-shrink-0">
         <button onclick="decidePartnerWithdrawal(${it.id},'paid')" class="text-xs bg-green-700/40 text-green-200 hover:bg-green-700/60 px-3 py-1.5 rounded-lg font-semibold"><i class="fa-solid fa-check mr-1"></i>Выплачено</button>
@@ -2793,7 +2817,7 @@ async function loadPayments(){
       const lowBal = r.balance_main < gross;
       // П.9: risk-цвет с бэкенда. Fallback на lowBal если сервер старый.
       const risk = r.risk_color || (lowBal ? 'red' : 'yellow');
-      const riskReason = esc(r.risk_reason || '');
+      const riskReason = esc(r.risk_reason || '') + (r.risk_payment_at ? ' · '+ImperiaTime.format(r.risk_payment_at) : '');
       const borderCls = risk==='green'?'border-green-500/50'
                       : risk==='red'?'border-red-500/60'
                       : 'border-yellow-500/40';
@@ -2819,7 +2843,7 @@ async function loadPayments(){
               <div class="font-bold">${name} <span class="text-gray-400 text-xs font-mono">ID ${r.user_id}</span></div>
               <span class="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded ${badgeCls}" title="${riskReason}"><i class="fa-solid ${badgeIcon} mr-1"></i>${badgeText}</span>
             </div>
-            <div class="text-xs text-gray-500">Подал: ${esc(r.created)}</div>
+            <div class="text-xs text-gray-500">Подал: ${esc(ImperiaTime.format(r.created))}</div>
             <div class="text-sm text-gray-300 mt-1">${esc(r.reason||'—')}</div>
             <div class="text-xs text-gray-400 mt-1">Основной баланс: ${r.balance_main.toFixed(2)}₽ · <span class="text-gray-500">${riskReason}</span></div>
             <button onclick="toggleRefundDetails(${r.id})" class="text-xs text-blue-400 hover:text-blue-300 mt-2"><i class="fa-solid fa-clock-rotate-left mr-1"></i>Показать историю</button>
@@ -2855,7 +2879,7 @@ async function loadPayments(){
         <div class="min-w-0">
           <div class="font-semibold text-sm">${name} <span class="text-gray-500 text-xs font-mono">${p.user_id}</span></div>
           <div class="text-xs text-gray-500 font-mono">${esc(p.provider_payment_id||'')}</div>
-          <div class="text-xs text-gray-500">${esc(p.created)}${p.completed?' → '+esc(p.completed):''}</div>
+          <div class="text-xs text-gray-500">${esc(ImperiaTime.format(p.created))}${p.completed?' → '+esc(ImperiaTime.format(p.completed)):''}</div>
         </div>
         <div class="text-right">
           <div class="text-lg font-bold">${p.amount.toFixed(2)} <span class="text-xs text-gray-400">${p.currency}</span></div>
@@ -3099,7 +3123,7 @@ async function toggleRefundDetails(reqId){
              +   '</div>'
              +   '<div class="text-right whitespace-nowrap">'
              +     '<div class="font-mono">'+esc(h.amount||'')+'</div>'
-             +     '<div class="text-gray-500 text-[10px]">'+esc(h.created)+'</div>'
+             +     '<div class="text-gray-500 text-[10px]">'+esc(ImperiaTime.format(h.created))+'</div>'
              +   '</div>'
              + '</div>';
       }).join('') + '</div>'
@@ -3118,7 +3142,7 @@ async function toggleRefundDetails(reqId){
              +   '</div>'
              +   '<div class="text-right whitespace-nowrap">'
              +     '<div class="font-mono text-green-400">+'+p.amount.toFixed(2)+' ₽</div>'
-             +     '<div class="text-gray-500 text-[10px]">'+esc(p.completed||'—')+'</div>'
+             +     '<div class="text-gray-500 text-[10px]">'+esc(ImperiaTime.format(p.completed))+'</div>'
              +   '</div>'
              + '</div>';
       }).join('') + '</div>'
@@ -3130,7 +3154,7 @@ async function toggleRefundDetails(reqId){
     +     '<div class="text-xs font-semibold text-gray-400 mb-2"><i class="fa-solid fa-user mr-1"></i> Юзер</div>'
     +     '<div class="text-sm"><span class="text-gray-500">Имя:</span> '+esc(u.display_name||'—')+'</div>'
     +     '<div class="text-sm"><span class="text-gray-500">Балансы:</span> '+ (u.balance_main||0).toFixed(2) +' ₽ · <span class="text-purple-400">'+ (u.balance_bonus||0).toFixed(2) +' ₽</span></div>'
-    +     '<div class="text-sm"><span class="text-gray-500">Регистрация:</span> '+esc(u.reg_date||'—')+'</div>'
+    +     '<div class="text-sm"><span class="text-gray-500">Регистрация:</span> '+esc(ImperiaTime.format(u.reg_date))+'</div>'
     +   '</div>'
     +   '<div>'
     +     '<div class="text-xs font-semibold text-gray-400 mb-2"><i class="fa-solid fa-arrow-trend-up mr-1"></i> Последние пополнения (10)</div>'
@@ -3154,13 +3178,13 @@ async function loadTraffic(){
   fromInp.classList.toggle('hidden', period !== 'custom');
   toInp.classList.toggle('hidden', period !== 'custom');
 
-  const qs = new URLSearchParams({scope, period});
+  const qs = new URLSearchParams({scope, period, tz:ImperiaTime.tz});
   if (scope === 'user' && uid.value) qs.set('user_id', uid.value);
   if (period === 'custom') {
     if (fromInp.value) qs.set('custom_from', fromInp.value);
     if (toInp.value) qs.set('custom_to', toInp.value);
   }
-  const j = await (await fetch('/admin/api/traffic?' + qs.toString())).json();
+  const j = ImperiaTime.accept(await (await fetch('/admin/api/traffic?' + qs.toString())).json());
   if (j.status !== 'ok') {
     document.getElementById('tr-result').innerHTML = '<div class="text-red-400 text-center py-4">Ошибка</div>';
     return;
@@ -3642,7 +3666,7 @@ async function loadErrors(){
     const ic=e.level==='error'?'fa-circle-xmark':e.level==='warning'?'fa-triangle-exclamation':'fa-circle-info';
     return `<div class="bg-gray-800 rounded-xl p-3 border ${c}"><div class="flex items-start gap-3"><i class="fa-solid ${ic} mt-1"></i>
       <div class="min-w-0 flex-1"><div class="font-semibold text-sm">${esc(e.message)}</div>
-      <div class="text-xs text-gray-400 mt-0.5"><span class="font-mono">${esc(e.ts)}</span>${e.source?' · <span class="text-gray-500">'+esc(e.source)+'</span>':''}${e.server_name?' · <span class="text-gray-300">'+esc(e.server_name)+'</span>':''}</div>
+      <div class="text-xs text-gray-400 mt-0.5"><span class="font-mono">${esc(ImperiaTime.format(e.ts))}</span>${e.source?' · <span class="text-gray-500">'+esc(e.source)+'</span>':''}${e.server_name?' · <span class="text-gray-300">'+esc(e.server_name)+'</span>':''}</div>
       ${e.details?`<pre class="text-xs text-gray-500 mt-2 whitespace-pre-wrap break-all bg-black/40 p-2 rounded-lg">${esc(e.details)}</pre>`:''}
       ${(e.context&&Object.keys(e.context).length)?`<details class="mt-2"><summary class="text-xs text-blue-300 cursor-pointer select-none">Подробнее</summary><div class="text-xs text-gray-400 mt-2 bg-black/40 p-2 rounded-lg space-y-1 break-all">${Object.entries(e.context).map(([k,v])=>`<div><span class="text-gray-500">${esc(k)}:</span> ${esc(String(v))}</div>`).join('')}</div></details>`:''}</div></div></div>`;
   }).join('');
@@ -3722,8 +3746,8 @@ function tmRenderHwid(items){
     <td class="px-3 py-2 font-mono text-xs text-gray-300 break-all">${r.hwid?esc(r.hwid):"<span class='text-gray-600'>не привязан</span>"}</td>
     <td class="px-3 py-2 text-xs text-gray-300 break-all">${esc(osApp)}</td>
     <td class="px-3 py-2 text-right ${attCls}">${att}${att>0?' <i class="fa-solid fa-triangle-exclamation"></i>':''}</td>
-    <td class="px-3 py-2 text-xs text-gray-500 whitespace-nowrap">${esc(r.bound_at||'—')}</td>
-    <td class="px-3 py-2 text-xs text-gray-400 whitespace-nowrap">${esc(r.last_mismatch||'—')}</td></tr>`;
+    <td class="px-3 py-2 text-xs text-gray-500 whitespace-nowrap">${esc(ImperiaTime.format(r.bound_at))}</td>
+    <td class="px-3 py-2 text-xs text-gray-400 whitespace-nowrap">${esc(ImperiaTime.format(r.last_mismatch))}</td></tr>`;
   }).join('');
   return tmTable(head,body);
 }
@@ -3734,7 +3758,7 @@ function tmRenderByApp(items){
     <td class="px-3 py-2 text-right font-semibold">${r.uniq_devices}</td>
     <td class="px-3 py-2 text-right text-gray-400">${r.hits}</td>
     <td class="px-3 py-2 text-right text-gray-400">${r.uniq_ips}</td>
-    <td class="px-3 py-2 text-xs text-gray-400 whitespace-nowrap">${esc(r.last_seen||'')}</td></tr>`).join('');
+    <td class="px-3 py-2 text-xs text-gray-400 whitespace-nowrap">${esc(ImperiaTime.format(r.last_seen))}</td></tr>`).join('');
   return tmTable(head,body);
 }
 function tmRenderBySub(items){
@@ -3747,8 +3771,8 @@ function tmRenderBySub(items){
     <td class="px-3 py-2 text-right ${r.uniq_ips>=3?'text-amber-400 font-semibold':'text-gray-400'}">${r.uniq_ips}</td>
     <td class="px-3 py-2 text-right ${r.uniq_uas>=2?'text-amber-400 font-semibold':'text-gray-400'}">${r.uniq_uas}</td>
     <td class="px-3 py-2 text-xs text-gray-300 break-all">${esc(r.last_ua||'—')}${shared?' <i class="fa-solid fa-users-viewfinder text-amber-400" title="Возможный шеринг: несколько IP/приложений на одном токене"></i>':''}</td>
-    <td class="px-3 py-2 text-xs text-gray-500 whitespace-nowrap">${esc(r.first_seen||'')}</td>
-    <td class="px-3 py-2 text-xs text-gray-400 whitespace-nowrap">${esc(r.last_seen||'')}</td></tr>`;
+    <td class="px-3 py-2 text-xs text-gray-500 whitespace-nowrap">${esc(ImperiaTime.format(r.first_seen))}</td>
+    <td class="px-3 py-2 text-xs text-gray-400 whitespace-nowrap">${esc(ImperiaTime.format(r.last_seen))}</td></tr>`;
   }).join('');
   return tmTable(head,body);
 }
@@ -3758,7 +3782,7 @@ function tmRenderRaw(items){
     const hdr=JSON.stringify(e.raw_headers||{},null,2);
     const hcount=Object.keys(e.raw_headers||{}).length;
     return `<tr class="border-t border-gray-700/50 align-top">
-      <td class="px-3 py-2 whitespace-nowrap font-mono text-xs text-gray-400">${esc(e.ts)}</td>
+      <td class="px-3 py-2 whitespace-nowrap font-mono text-xs text-gray-400">${esc(ImperiaTime.format(e.ts))}</td>
       <td class="px-3 py-2">${tmDeviceCell(e,false)}</td>
       <td class="px-3 py-2 font-mono text-xs text-gray-300 whitespace-nowrap">${esc(e.ip||'—')}</td>
       <td class="px-3 py-2 text-xs text-gray-200 break-all" style="max-width:28rem">${esc(e.user_agent||'—')}</td>
@@ -3820,8 +3844,8 @@ async function loadXrayRetry(){
   const tbody=document.getElementById('xrayretry-rows');
   if(!items.length){tbody.innerHTML='<tr><td colspan="8" class="text-gray-500 text-center py-8">Очередь пуста ✓</td></tr>';return;}
   tbody.innerHTML=items.map(r=>{
-    const created=r.created_at?r.created_at.replace('T',' ').slice(0,19):'';
-    const next=r.scheduled_at?r.scheduled_at.replace('T',' ').slice(0,19):'';
+    const created=r.created_at?ImperiaTime.format(r.created_at):'';
+    const next=r.scheduled_at?ImperiaTime.format(r.scheduled_at):'';
     const status=r.dead?'<span class="text-red-400 font-bold">DEAD</span>':next;
     // У DEAD тоже нужна «✕»: мёртвая задача иначе висит в списке вечно (боевой
     // ноя-2026 — три disable на ноды, где клиента нет, убрать было нечем).
@@ -3884,7 +3908,7 @@ async function loadAudit(){
   const tbody=document.getElementById('audit-rows');
   if(!rows.length){tbody.innerHTML='<tr><td colspan="5" class="text-gray-500 text-center py-8">Пусто</td></tr>';return;}
   tbody.innerHTML=rows.map(r=>{
-    const ts=r.ts?r.ts.replace('T',' ').slice(0,19):'';
+    const ts=r.ts?ImperiaTime.format(r.ts):'';
     const details=_renderAuditDetails(r.details);
     return `<tr class="border-t border-gray-700/50 align-top">
       <td class="px-3 py-2 text-gray-400 whitespace-nowrap font-mono text-xs">${esc(ts)}</td>
@@ -4558,7 +4582,7 @@ async function loadDashboard(){
   const g=document.getElementById('dashboard-grid');
   g.innerHTML='<div class="text-gray-500 col-span-full text-center py-8">Загрузка...</div>';
   let j;
-  try{ j=await(await fetch('/admin/api/dashboard')).json(); }
+  try{ j=ImperiaTime.accept(await(await fetch('/admin/api/dashboard?'+ImperiaTime.query)).json()); }
   catch(e){ g.innerHTML='<div class="text-red-400 col-span-full text-center py-8">Ошибка сети</div>'; return; }
   if(j.status!=='ok'){g.innerHTML='<div class="text-red-400 col-span-full text-center py-8">'+esc(j.msg||'Ошибка')+'</div>';return;}
   const u=j.users||{}, inc=j.income||{}, pay=j.payments||{}, dev=j.devices||{},
@@ -4606,7 +4630,7 @@ const _dashCharts = {};
 
 async function loadDashboardCharts(){
   let j;
-  try{ j=await(await fetch('/admin/api/dashboard/charts')).json(); }
+  try{ j=ImperiaTime.accept(await(await fetch('/admin/api/dashboard/charts?'+ImperiaTime.query)).json()); }
   catch(e){ return; }
   if(j.status!=='ok'){ return; }
   // Подписи оси X: короткая форма DD.MM
@@ -4614,9 +4638,7 @@ async function loadDashboardCharts(){
     const [y,m,d] = s.split('-'); return d+'.'+m;
   });
   // Если Chart.js ещё не загрузился (defer) — ждём.
-  if(typeof Chart === 'undefined'){
-    setTimeout(loadDashboardCharts, 200); return;
-  }
+  if(typeof Chart === 'undefined'){ console.warn('Chart.js недоступен'); return; }
   drawDashChart('chart-topups', 'bar', labels, [
     {label:'Пополнения, ₽', data:j.topups_by_day||[],
      backgroundColor:'rgba(34,197,94,0.55)', borderColor:'rgba(34,197,94,1)', borderWidth:1}
@@ -4645,7 +4667,7 @@ async function loadDashboardCharts(){
 // не отдаёт per-inbound разбивку, данных нет.
 async function loadTrafficPreferences(){
   let j;
-  try{ j = await(await fetch('/admin/api/dashboard/traffic_preferences')).json(); }
+  try{ j = ImperiaTime.accept(await(await fetch('/admin/api/dashboard/traffic_preferences?'+ImperiaTime.query)).json()); }
   catch(e){ return; }
   if (j.status !== 'ok') return;
   const ts = j.top_server;
@@ -5584,7 +5606,7 @@ async function loadProdVersion(){
     const dirty=j.dirty?'<span class="text-yellow-400"> · есть незакоммиченные правки</span>':'';
     el.innerHTML=`<div><b class="text-gray-200">${esc(j.commit)}</b> <span class="text-gray-400">(${esc(j.branch)})</span>${dirty}</div>
       <div class="text-gray-400 mt-1">${esc(j.subject||'')}</div>
-      <div class="text-gray-500 mt-1">${esc(j.committed_at||'')}</div>
+      <div class="text-gray-500 mt-1">${esc(ImperiaTime.format(j.committed_at))}</div>
       ${j.prod_ok_tag?`<div class="text-gray-500 mt-1">тег: ${esc(j.prod_ok_tag)}</div>`:''}
       ${j.rollback_point?`<div class="text-gray-500 mt-1">точка отката: <code>${esc(j.rollback_point)}</code></div>`:''}`;
   }catch(e){ el.textContent='сбой'; }
@@ -5633,7 +5655,7 @@ function rollbackRow(v){
     <div class="min-w-0 flex-1">
       <div class="flex items-center gap-2 flex-wrap">
         <code class="text-gray-200">${esc(v.sha||'')}</code>
-        <span class="text-gray-500 text-xs">${esc(v.date||'')}</span>
+        <span class="text-gray-500 text-xs">${esc(ImperiaTime.format(v.date))}</span>
         ${cur}
       </div>
       <div class="text-gray-400 text-xs mt-0.5 break-words">${esc(v.subject||'')}</div>

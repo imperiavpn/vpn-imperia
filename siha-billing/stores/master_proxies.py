@@ -1,4 +1,5 @@
 """Persistent 3proxy inventory. Server cards and install events are read-only."""
+from core.time_utils import iso_utc
 import json
 
 SCHEMA = """
@@ -97,9 +98,9 @@ async def active(c):
 
 async def overview(pool):
     rows = await pool.fetch("""SELECT n.server_id AS id,s.name,n.verified_ip AS ip,n.domain,n.port,
-        n.enabled,n.status,n.latency_ms,n.last_error_code AS error,n.last_check_at::text AS checked,
-        n.cooldown_until::text AS retry_at,coalesce(p.active_server_id=n.server_id,false) AS active
+        n.enabled,n.status,n.latency_ms,n.last_error_code AS error,n.last_check_at AS checked,
+        n.cooldown_until AS retry_at,coalesce(p.active_server_id=n.server_id,false) AS active
         FROM master_proxy_nodes n JOIN servers s ON s.id=n.server_id CROSS JOIN master_proxy_state p
         WHERE s.is_active AND NOT coalesce(s.is_origin,false) AND s.host=n.verified_ip
         AND lower(s.client_host)=n.domain ORDER BY active DESC,n.server_id""")
-    return [dict(row) for row in rows]
+    return [dict(row, checked=iso_utc(row["checked"]), retry_at=iso_utc(row["retry_at"])) for row in rows]

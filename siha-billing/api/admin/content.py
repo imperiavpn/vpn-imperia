@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+from core.time_utils import parse_instant
 from fastapi import APIRouter, Request
 
 from core import utils
@@ -550,7 +551,7 @@ async def api_notification_create(request: Request):
     if expires_at_raw:
         try:
             # HTML datetime-local отдаёт 'YYYY-MM-DDTHH:MM'.
-            expires_at = datetime.fromisoformat(str(expires_at_raw))
+            expires_at = parse_instant(str(expires_at_raw))
         except ValueError:
             return {"status": "error", "msg": "expires_at: неверный формат"}
     try:

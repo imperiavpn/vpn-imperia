@@ -24,6 +24,7 @@ Feature-flag: `NOTIFY_BONUS_REMINDER_ENABLED=false` → dry-run.
 
 from __future__ import annotations
 
+from core.log_setup import configure_logging
 import asyncio
 import logging
 
@@ -32,7 +33,7 @@ from core import db
 from stores import notifications
 
 
-logging.basicConfig(level=config.LOG_LEVEL,
+configure_logging(level=config.LOG_LEVEL,
                     format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("notify_bonus_reminder")
 

@@ -21,6 +21,7 @@
 """
 from __future__ import annotations
 
+from core.time_utils import iso_utc
 import logging
 import math
 
@@ -111,12 +112,9 @@ def history_item(row: dict) -> dict:
         # в «Начислениях» (транзакция = сколько принёс реферал, вне зависимости от того,
         # был ли сейф в минусе). В конвертацию же уходит net (amount_rub).
         "earned_rub": round(net_rub + debt_off, 2),
-        "date": accrued.strftime("%d.%m.%Y") if accrued else "",
-        "accrued_at": accrued.strftime("%d.%m.%Y %H:%M") if accrued else "",
-        "converted_at": conv.strftime("%d.%m.%Y %H:%M") if conv else "",
-        # Сортируемые даты (YYYY-MM-DD) для фильтра по периоду в ЛК.
-        "ymd": accrued.strftime("%Y-%m-%d") if accrued else "",
-        "converted_ymd": conv.strftime("%Y-%m-%d") if conv else "",
+        "date": iso_utc(accrued),
+        "accrued_at": iso_utc(accrued),
+        "converted_at": iso_utc(conv),
     }
 
 
@@ -136,7 +134,6 @@ def group_conversions(items: list[dict]) -> list[dict]:
         g = groups.get(key)
         if g is None:
             g = {"converted_at": it.get("converted_at") or "",
-                 "ymd": it.get("converted_ymd") or "",
                  "rate": float(it.get("rate") or 0),
                  "total_rub": 0.0, "total_gross_rub": 0.0,
                  "total_usdt": 0.0, "count": 0, "txns": []}
@@ -192,10 +189,9 @@ def withdrawal_item(row: dict) -> dict:
         "memo": row.get("memo") or "",
         "state": row.get("state") or "requested",
         "note": row.get("admin_note") or "",
-        "date": created.strftime("%d.%m.%Y") if created else "",
-        "created_at": created.strftime("%d.%m.%Y %H:%M") if created else "",
-        "paid_at": paid.strftime("%d.%m.%Y %H:%M") if paid else "",
-        "ymd": created.strftime("%Y-%m-%d") if created else "",
+        "date": iso_utc(created),
+        "created_at": iso_utc(created),
+        "paid_at": iso_utc(paid),
     }
 
 
@@ -355,16 +351,13 @@ _STATE_FILTER_SQL = {
 }
 
 
-def _msk_date_where(col: str, params: list, date_from: str, date_to: str) -> list[str]:
-    """Добавляет в params даты и возвращает WHERE-условия по периоду (в МСК).
-    col — SQL-выражение timestamptz-колонки (напр. 'e.accrued_at')."""
-    conds: list[str] = []
-    if date_from:
-        params.append(str(date_from))
-        conds.append(f"({col} AT TIME ZONE 'Europe/Moscow')::date >= ${len(params)}::date")
-    if date_to:
-        params.append(str(date_to))
-        conds.append(f"({col} AT TIME ZONE 'Europe/Moscow')::date <= ${len(params)}::date")
+def _utc_date_where(col, params, date_from, date_to):
+    """Bounds are already converted by the caller, preserving btree range scans."""
+    conds = []
+    for value, op in ((date_from, ">="), (date_to, "<")):
+        if value:
+            params.append(value)
+            conds.append(f"{col} {op} ${len(params)}::timestamptz")
     return conds
 
 
@@ -372,13 +365,13 @@ async def partner_history(conn, partner_id: int, *, offset: int = 0, limit: int 
                           status: str = "all", date_from: str = "",
                           date_to: str = "") -> dict:
     """Страница истории начислений (пагинация offset/limit + фильтр статус/период).
-    Время — в МСК. Возвращает {items, has_more}. Форматирование — history_item."""
+    Время — в UTC. Возвращает {items, has_more}. Форматирование — history_item."""
     where = ["e.partner_id = $1"]
     params: list = [int(partner_id)]
     sf = _STATE_FILTER_SQL.get(status)
     if sf:
         where.append(sf)
-    where += _msk_date_where("e.accrued_at", params, date_from, date_to)
+    where += _utc_date_where("e.accrued_at", params, date_from, date_to)
     params.append(int(limit) + 1)
     lim = f"${len(params)}"
     params.append(int(offset))
@@ -386,8 +379,8 @@ async def partner_history(conn, partner_id: int, *, offset: int = 0, limit: int 
     rows = await conn.fetch(
         f"""SELECT e.id, e.amount_rub, e.amount_usdt, e.rate_rub_usdt, e.state,
                    e.debt_offset_rub,
-                   (e.accrued_at   AT TIME ZONE 'Europe/Moscow') AS accrued_at,
-                   (e.converted_at AT TIME ZONE 'Europe/Moscow') AS converted_at,
+                   e.accrued_at AS accrued_at,
+                   e.converted_at AS converted_at,
                    u.full_name AS ref_name, u.email AS ref_email
               FROM partner_earnings e
               LEFT JOIN users u ON u.user_id = e.referral_id
@@ -399,12 +392,12 @@ async def partner_history(conn, partner_id: int, *, offset: int = 0, limit: int 
 
 
 async def partner_conversions(conn, partner_id: int, *, offset: int = 0, limit: int = 20,
-                              date_from: str = "", date_to: str = "") -> dict:
+                              date_from=None, date_to=None) -> dict:
     """Страница операций автоконвертации (пагинация ПО ОПЕРАЦИЯМ — группам
     converted_at). Возвращает {items, has_more}. Группировка — group_conversions."""
     where = ["partner_id = $1", "state = 'converted'"]
     params: list = [int(partner_id)]
-    where += _msk_date_where("converted_at", params, date_from, date_to)
+    where += _utc_date_where("converted_at", params, date_from, date_to)
     params.append(int(limit) + 1)
     lim = f"${len(params)}"
     params.append(int(offset))
@@ -424,8 +417,8 @@ async def partner_conversions(conn, partner_id: int, *, offset: int = 0, limit: 
     rows = await conn.fetch(
         """SELECT e.id, e.amount_rub, e.amount_usdt, e.rate_rub_usdt, e.state,
                   e.debt_offset_rub,
-                  (e.accrued_at   AT TIME ZONE 'Europe/Moscow') AS accrued_at,
-                  (e.converted_at AT TIME ZONE 'Europe/Moscow') AS converted_at,
+                  e.accrued_at AS accrued_at,
+                  e.converted_at AS converted_at,
                   u.full_name AS ref_name, u.email AS ref_email
              FROM partner_earnings e
              LEFT JOIN users u ON u.user_id = e.referral_id
@@ -441,18 +434,18 @@ async def partner_withdrawals_history(conn, partner_id: int, *, offset: int = 0,
                                       limit: int = 20, date_from: str = "",
                                       date_to: str = "") -> dict:
     """Страница истории выводов/переводов партнёра (пагинация + период). Время —
-    МСК. Возвращает {items, has_more}. Шейп — withdrawal_item."""
+    UTC. Возвращает {items, has_more}. Шейп — withdrawal_item."""
     where = ["partner_id = $1"]
     params: list = [int(partner_id)]
-    where += _msk_date_where("created_at", params, date_from, date_to)
+    where += _utc_date_where("created_at", params, date_from, date_to)
     params.append(int(limit) + 1)
     lim = f"${len(params)}"
     params.append(int(offset))
     off = f"${len(params)}"
     rows = await conn.fetch(
         f"""SELECT id, amount_usdt, commission_usdt, network, address, memo, state,
-                   (created_at AT TIME ZONE 'Europe/Moscow') AS created_at,
-                   (paid_at    AT TIME ZONE 'Europe/Moscow') AS paid_at, admin_note
+                   created_at AS created_at,
+                   paid_at AS paid_at, admin_note
               FROM partner_withdrawals
              WHERE {' AND '.join(where)}
              ORDER BY created_at DESC LIMIT {lim} OFFSET {off}""",

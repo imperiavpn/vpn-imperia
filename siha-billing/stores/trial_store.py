@@ -36,27 +36,18 @@ class TrialError(Exception):
 
 # ─────────────── Чистые функции (тестируемы без БД) ───────────────
 def parse_since(raw: str | None) -> datetime | None:
-    """MODE3_TRIAL_SINCE (строка из business_settings) → naive-UTC datetime либо
-    None (пусто/мусор → фича выключена). Принимает 'YYYY-MM-DD', 'YYYY-MM-DD HH:MM',
-    ISO с 'T'/'Z'. Naive — для сравнения с users.created_at (TIMESTAMP без tz, UTC)."""
-    if not raw:
+    """Legacy configuration without offset has always specified UTC."""
+    if not raw or not str(raw).strip():
         return None
-    s = str(raw).strip().replace("T", " ").replace("Z", "").strip()
-    if not s:
+    try:
+        return _utc(datetime.fromisoformat(str(raw).strip()))
+    except ValueError:
+        logging.getLogger(__name__).warning("Invalid trial start timestamp")
         return None
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(s, fmt)
-        except ValueError:
-            continue
-    return None
 
 
-def _naive(dt: datetime) -> datetime:
-    """Привести к naive-UTC (отбросить tz) для однородного сравнения."""
-    if dt.tzinfo is not None:
-        return dt.astimezone(UTC).replace(tzinfo=None)
-    return dt
+def _utc(dt: datetime) -> datetime:
+    return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
 def trial_button_visible(mode: str, created_at, trial_since,
@@ -70,7 +61,7 @@ def trial_button_visible(mode: str, created_at, trial_since,
         return False
     if trial_since is None or created_at is None:
         return False
-    return _naive(created_at) >= _naive(trial_since)
+    return _utc(created_at) >= _utc(trial_since)
 
 
 def button_visible_now(created_at, trial_granted: bool) -> bool:
@@ -86,7 +77,7 @@ def legacy_channel_bonus_eligible(created_at, since, bonus_given: bool) -> bool:
     (created_at>=since) не в счёт — им 1-дневный триал. Чистая (зеркало SQL-гейта), тест=бой."""
     if bonus_given or since is None or created_at is None:
         return False
-    return _naive(created_at) < _naive(since)
+    return _utc(created_at) < _utc(since)
 
 
 # ─────────────── БД: состояние + выдача ───────────────

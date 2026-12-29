@@ -21,6 +21,8 @@
   Если устройств нет (daily_cost = 0) — уведомления НЕ шлём (не подписан).
 """
 
+from core.log_setup import configure_logging
+from core.time_utils import utc_now
 import asyncio
 import logging
 from datetime import date
@@ -32,7 +34,7 @@ from core import db
 from stores import notifications
 
 
-logging.basicConfig(level=config.LOG_LEVEL,
+configure_logging(level=config.LOG_LEVEL,
                     format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("notify_balance")
 
@@ -110,7 +112,7 @@ async def _process_one(sem: asyncio.Semaphore, uid: int, days: int,
 
 
 async def main() -> None:
-    today = date.today().isoformat()
+    today = utc_now().date().isoformat()
     pool = await db.get_pool()
     sent = 0
     skipped = 0

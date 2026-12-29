@@ -173,8 +173,8 @@ window.loadOwner = (() => {
         errors[n.error]||'Ожидает проверки';
       name.append(el('strong','#'+n.id+' · '+n.name+' · '+label,n.active?'op-active-proxy':''),
         el('small',n.domain+' · '+n.ip+':'+n.port+(n.latency_ms!==null?' · '+n.latency_ms+' мс':'')));
-      if(n.checked) name.append(el('small','Проверка '+new Date(n.checked).toLocaleString('ru-RU')+
-        (n.retry_at?' · повтор после '+new Date(n.retry_at).toLocaleTimeString('ru-RU'):'')));
+      if(n.checked) name.append(el('small','Проверка '+ImperiaTime.format(n.checked)+
+        (n.retry_at?' · повтор после '+ImperiaTime.format(n.retry_at,'time'):'')));
       row.append(name);
       if(n.enabled){
         row.append(button('Проверить',()=>check('check',n.id)));

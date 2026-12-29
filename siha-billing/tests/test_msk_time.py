@@ -1,92 +1,56 @@
-"""Время: в БД UTC, пользователю — МСК (боевая жалоба ноя-2026).
-
-Колонки объявлены TIMESTAMP (без зоны), зона сессии Postgres — UTC (пин в
-`core/db.create_pool`), значит в БД лежит UTC. Всё, что видит человек, обязано
-конвертироваться в МСК ЧЕРЕЗ `core.utils.msk/msk_char` — раньше конверсию
-копировали руками и в части запросов забывали, отчего одни экраны админки
-показывали МСК, другие UTC (ровно −3 часа).
-"""
-import pathlib
-import re
-
+"""UTC storage and browser-local calendar regressions."""
+from datetime import datetime, date, timedelta, UTC
+import logging
+from pathlib import Path
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 import pytest
-
-from core.utils import DISPLAY_TZ, msk, msk_char, msk_dt
-
-_ROOT = pathlib.Path(__file__).resolve().parent.parent
-_DIRS = ("api", "stores", "bot", "workers", "core")
-# Колонки времени: TO_CHAR по ним без конверсии = показ UTC вместо МСК.
-_TIME_COL = re.compile(
-    r"TO_CHAR\(\s*(?!NOW\(\))([A-Za-z_][\w.]*)\s*,", re.I)
-_IS_TIME = re.compile(r"(_at|_ts|^ts|_since|_until|_date)$", re.I)
+from core.time_utils import calendar_range, period_bounds, parse_instant, iso_utc, browser_zone
+from core.log_setup import UTCFormatter
 
 
-def test_msk_wraps_naive_utc_column():
-    assert msk("p.created_at") == (
-        "(p.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Moscow')")
-    assert DISPLAY_TZ == "Europe/Moscow"
+@pytest.mark.parametrize("zone,hour", [("UTC", 0), ("Europe/Moscow",21), ("Asia/Almaty",19)])
+def test_local_calendar(zone, hour):
+    day = date(2026,12,27)
+    a, b = calendar_range(day, day, ZoneInfo(zone))
+    assert a.hour == hour and b-a == timedelta(days=1)
+    assert a.day == (27 if not hour else 26)
+    assert a.tzinfo == b.tzinfo == UTC
+    assert (a, b) == period_bounds("custom", ZoneInfo(zone), str(day), str(day))
 
 
-def test_msk_dt_aware_timestamptz():
-    """timestamptz asyncpg отдаёт aware-UTC. Боевой замер дек-2026:
-    21:37+00 → 00:37 МСК СЛЕДУЮЩЕГО дня (msk() дал бы 18:37 — другой день)."""
-    from datetime import UTC, datetime
-    got = msk_dt(datetime(2026, 9, 22, 21, 37, 21, tzinfo=UTC))
-    assert got == datetime(2026, 9, 23, 0, 37, 21)
-    assert got.tzinfo is None, "наружу отдаём naive, как и msk() в SQL"
+@pytest.mark.parametrize("day,hours", [(date(2026,3,29),23),(date(2026,10,25),25),
+                                        (date(2024,2,29),24),(date(2026,12,31),24)])
+def test_dst_calendar(day, hours):
+    a,b = calendar_range(day,day,ZoneInfo("Europe/Berlin"))
+    assert b-a == timedelta(hours=hours)
 
 
-def test_msk_dt_naive_treated_as_utc():
-    """Колонка без зоны: в БД UTC (пин сессии). Боевая строка «Событий»."""
-    from datetime import datetime
-    assert msk_dt(datetime(2026, 12, 11, 16, 26, 26)) == \
-        datetime(2026, 12, 11, 19, 26, 26)
-
-
-def test_msk_dt_none_passthrough():
-    assert msk_dt(None) is None
-
-
-def test_msk_char_default_and_custom_format():
-    assert msk_char("u.created_at", "DD.MM.YYYY") == (
-        "TO_CHAR((u.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Moscow'), "
-        "'DD.MM.YYYY')")
-    assert msk_char("ts").endswith(", 'DD.MM.YYYY HH24:MI')")
-
-
-@pytest.mark.parametrize("bad", ["created_at'", "x', 'y"])
-def test_quote_in_column_rejected(bad):
-    """Кавычка пришла бы только из нашего же исходника — это SQL-инъекция."""
+def test_require_offset():
+    assert iso_utc(parse_instant("2026-03-01T04:30:00+05:00")) == "2026-02-28T23:30:00+00:00"
+    assert iso_utc(None) is None
     with pytest.raises(ValueError):
-        msk(bad)
-
-
-def test_quote_in_format_rejected():
+        parse_instant("2026-02-01T07:30:00")
     with pytest.raises(ValueError):
-        msk_char("created_at", "DD'MM")
+        period_bounds("custom",UTC,"2026-02-05","2026-02-04")
+    record = logging.LogRecord("qa",20,"",1,"ok",(),None)
+    assert UTCFormatter("%(asctime)s").format(record).endswith("Z")
 
 
-def test_no_raw_to_char_over_time_columns():
-    """СТРАЖ: новый `TO_CHAR(<колонка времени>, …)` без конверсии не пройдёт CI.
+@pytest.mark.asyncio
+async def test_bad_zone_visible(caplog):
+    req=SimpleNamespace(query_params={"tz":"Unknown/Invalid"},
+        app=SimpleNamespace(state=SimpleNamespace(utc_zone_names={"UTC"})))
+    with caplog.at_level(logging.WARNING):
+        zone,meta=await browser_zone(req)
+    assert zone == UTC and meta["tz_warning"] and meta["effective_tz"]=="UTC"
+    assert "Timezone fallback" in caplog.text
 
-    Ловит именно то, из-за чего возник баг: запрос написали, про МСК забыли.
-    Разрешено: уже сконвертированное выражение (`… AT TIME ZONE …`, алиас
-    `*_msk`) и `TO_CHAR(NOW() AT TIME ZONE …)`.
-    """
-    offenders: list[str] = []
-    for d in _DIRS:
-        for path in (_ROOT / d).rglob("*.py"):
-            for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-                stripped = line.lstrip()
-                if stripped.startswith("#"):
-                    continue                      # пояснения в комментариях — не SQL
-                if "AT TIME ZONE" in line or "msk_char(" in line:
-                    continue
-                for col in _TIME_COL.findall(line):
-                    name = col.split(".")[-1]
-                    if name.endswith("_msk") or not _IS_TIME.search(name):
-                        continue
-                    offenders.append(f"{path.relative_to(_ROOT)}:{i}: {line.strip()[:80]}")
-    assert not offenders, (
-        "TO_CHAR по колонке времени без перевода в МСК — используй "
-        "core.utils.msk_char:\n" + "\n".join(offenders))
+
+def test_no_moscow_or_naive_clock_in_services():
+    root=Path(__file__).resolve().parents[1]
+    for folder in ("api","bot","stores","workers","core"):
+        for path in (root/folder).rglob("*.py"):
+            source=path.read_text("utf-8")
+            assert "Europe/Moscow" not in source, path
+            assert ".utcnow()" not in source, path
