@@ -2,7 +2,7 @@
 import json
 import re
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
@@ -80,6 +80,48 @@ class Trial(Offer):
     device_limit: Positive
 
 
+class Settings(Input):
+    version: Positive
+    referral_enabled: StrictBool
+    first_bonus: Money
+    first_threshold: Money
+    referral_percent: Money = Field(le=100)
+    allow_referral_spend: StrictBool
+    block_spend_during_draw: StrictBool
+    ticket_step: Money = Field(gt=0)
+    upgrade_proration_unit: Literal["hour", "day", "second"]
+    upgrade_proration_rounding: Literal["client", "half_up", "service"]
+    order_ttl_minutes: Positive
+    promo_cooldown_seconds: int = Field(strict=True, ge=0, le=2_147_483_647)
+
+    @field_validator("first_bonus", "first_threshold", "referral_percent", "ticket_step", mode="before")
+    @classmethod
+    def parse_amount(cls, value):
+        return cls.parse_price(value)
+
+
+async def settings(conn):
+    row = await conn.fetchrow("SELECT * FROM billing_settings WHERE id=1")
+    return Settings.model_validate({k: row[k] for k in Settings.model_fields}).model_dump(mode="json")
+
+
+async def save_settings(conn, value):
+    version = await conn.fetchval("""
+        UPDATE billing_settings SET referral_enabled=$2,first_bonus=$3,first_threshold=$4,
+          referral_percent=$5,allow_referral_spend=$6,block_spend_during_draw=$7,ticket_step=$8,
+          order_ttl_minutes=$9,promo_cooldown_seconds=$10,
+          upgrade_proration_unit=$11,upgrade_proration_rounding=$12,
+          version=version+1,updated_at=now()
+        WHERE id=1 AND version=$1 RETURNING version
+    """, value.version, value.referral_enabled, value.first_bonus, value.first_threshold,
+        value.referral_percent, value.allow_referral_spend, value.block_spend_during_draw,
+        value.ticket_step, value.order_ttl_minutes, value.promo_cooldown_seconds,
+        value.upgrade_proration_unit, value.upgrade_proration_rounding)
+    if version is None:
+        raise Conflict("Настройки изменились. Обновите страницу.")
+    return {"settings": await settings(conn)}
+
+
 class PlanID(Input):
     id: Positive
 
@@ -102,11 +144,14 @@ async def catalog(conn):
         ] if item["duration_days"] is not None else []
     pools = await conn.fetch("SELECT id, name FROM server_pools ORDER BY sort_order, id")
     trial = await conn.fetchrow("""
-        SELECT enabled, duration_days, price::text AS price, device_limit,
+        SELECT trial_enabled AS enabled, trial_days AS duration_days,
+               trial_price::text AS price, trial_devices AS device_limit,
                ARRAY(SELECT pool_id FROM trial_pools WHERE trial_id = 1 ORDER BY pool_id) AS pool_ids
-        FROM trial_settings WHERE id = 1
+        FROM billing_settings WHERE id = 1 AND trial_days IS NOT NULL
     """)
-    return {"items": plans, "pools": [dict(p) for p in pools], "trial": dict(trial) if trial else None}
+    trial_initial_price = await conn.fetchval("SELECT trial_price::text FROM billing_settings WHERE id=1")
+    return {"trial_initial_price":trial_initial_price,"items": plans, "pools": [dict(p) for p in pools], "trial": dict(trial) if trial else None,
+            "settings": await settings(conn)}
 
 
 async def check_pools(conn, ids):
@@ -163,6 +208,11 @@ async def save(conn, plan: Plan):
 async def save_trial(conn, trial: Trial):
     await check_pools(conn, trial.pool_ids)
     await conn.execute("""
+        UPDATE billing_settings SET trial_enabled=$1,trial_days=$2,trial_price=$3,trial_devices=$4,
+            updated_at=now(),version=version+1 WHERE id=1
+    """, trial.enabled, trial.duration_days, trial.price, trial.device_limit)
+    # Compatibility projection for the existing trial_pools foreign key.
+    await conn.execute("""
         INSERT INTO trial_settings (id, enabled, duration_days, price, device_limit)
         VALUES (1,$1,$2,$3,$4)
         ON CONFLICT (id) DO UPDATE SET enabled=excluded.enabled, duration_days=excluded.duration_days,
@@ -171,7 +221,7 @@ async def save_trial(conn, trial: Trial):
     await conn.execute("DELETE FROM trial_pools WHERE trial_id=1")
     await conn.execute("INSERT INTO trial_pools(trial_id,pool_id) SELECT 1, unnest($1::int[])",
                        trial.pool_ids)
-    return {"enabled": trial.enabled}
+    return {"enabled": trial.enabled, "trial": trial.model_dump(mode="json")}
 
 
 async def toggle(conn, plan: PlanID):

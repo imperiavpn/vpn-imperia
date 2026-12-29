@@ -111,16 +111,16 @@ class StoreTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await conn.fetchval("SELECT grant_plan_id FROM promo_codes WHERE code=$1", code), pid)
         self.assertIsNone(await users_store.selectable_plan(conn, pid, 17))
         from unittest.mock import patch
-        with patch("stores.device_service.add_device", return_value={"device_id":"test-gift"}) as issue:
+        with patch("stores.server_store.resolve_servers_for_plan", return_value=[1]):
             result = await promo_store.activate_gift_code(conn, 17, code)
             self.assertFalse(result["extended"])
-            self.assertEqual(issue.await_args.kwargs["plan_id"], pid)
-            self.assertTrue(issue.await_args.kwargs["is_bonus"])
-        await conn.execute("INSERT INTO users(user_id) VALUES(18)")
-        await conn.execute("INSERT INTO devices(id,user_id,plan_id,is_bonus) VALUES('qa',18,$1,TRUE)", pid)
-        result = await promo_store.activate_gift_code(conn, 18, code, extend_device_id="qa")
-        self.assertTrue(result["extended"])
-        self.assertEqual(await conn.fetchval("SELECT data_quota_gb_bonus FROM devices WHERE id='qa'"), 1.25)
+            row = await conn.fetchrow("SELECT plan_id,user_id FROM subscriptions WHERE device_id=$1",
+                                      result["device_id"])
+            self.assertEqual((row["plan_id"],row["user_id"]),(pid,17))
+            await conn.execute("INSERT INTO users(user_id) VALUES(18)")
+            with self.assertRaises(promo_store.PromoError):
+                await promo_store.activate_gift_code(conn,18,code,extend_device_id=result["device_id"])
+            self.assertEqual(await conn.fetchval("SELECT current_uses FROM promo_codes WHERE code=$1",code),1)
         self.assertIsNone(await users_store.selectable_plan(conn, pid, 18))
         await tariffs.save(conn, offer(id=pid, pool_ids=[pool]))
         self.assertEqual([p["id"] for p in await users_store.get_plans(conn)], [pid])

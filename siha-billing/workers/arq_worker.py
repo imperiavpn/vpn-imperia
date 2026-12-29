@@ -486,24 +486,27 @@ async def nightly_rebalance(ctx, manual: bool = False) -> dict:
     plan_locks = {}
 
     async def apply(dev):
-        device_id, plan_id = dev["id"], int(dev["plan_id"])
+        device_id, plan_id = dev["id"], int(dev["plan_id"] or 0)
+        pools = dev.get("period_pools")
+        opts = {"pool_ids":pools} if pools is not None else {}
+        cache_key = (plan_id,tuple(pools) if pools is not None else None)
         assigned = list(dev["assigned_server_ids"] or [])
         # One lookup per plan, including when several devices share a cold cache.
-        async with plan_locks.setdefault(plan_id, asyncio.Lock()):
-            if plan_id not in resolve_cache:
+        async with plan_locks.setdefault(cache_key, asyncio.Lock()):
+            if cache_key not in resolve_cache:
                 try:
                     async with pool.acquire() as conn:
-                        resolve_cache[plan_id] = await _ss.resolve_servers_for_plan(conn, plan_id)
+                        resolve_cache[cache_key] = await _ss.resolve_servers_for_plan(conn, plan_id, **opts)
                 except Exception as exc:
                     log.error("rebalance resolve plan=%d cause=%s", plan_id, type(exc).__name__)
-                    resolve_cache[plan_id] = None
-            raw = resolve_cache[plan_id]
+                    resolve_cache[cache_key] = None
+            raw = resolve_cache[cache_key]
         if raw is None:
             raise RuntimeError("plan lookup failed")
         async with pool.acquire() as conn:
             selected = raw
             if assigned and raw and config.SMART_ROUTING_HYSTERESIS_ENABLED:
-                selected = await _ss.apply_hysteresis_filter(conn, plan_id, raw, assigned, device_id=device_id)
+                selected = await _ss.apply_hysteresis_filter(conn, plan_id, raw, assigned, device_id=device_id, **opts)
             if assigned and set(selected) == set(assigned):
                 await conn.execute("UPDATE devices SET last_rebalanced_at = NOW() WHERE id = $1", device_id)
                 return "hysteresis_blocked" if raw and set(raw) != set(assigned) else "no_op"
@@ -545,9 +548,20 @@ async def resync_plan_assignments(ctx, plan_id: int) -> dict:
             conn, int(plan_id), limit=batch,
         )
 
+    snapshots = {}
+    snapshot_locks = {}
+
     async def apply(dev):
         assigned = list(dev["assigned_server_ids"] or [])
-        sticky = _ss.sticky_resolution(assigned, direct_ids, pools)
+        routing = (direct_ids,pools)
+        if dev.get("period_pools") is not None:
+            key = tuple(dev["period_pools"])
+            async with snapshot_locks.setdefault(key,asyncio.Lock()):
+                if key not in snapshots:
+                    async with pool.acquire() as conn:
+                        snapshots[key] = await _ss.plan_routing_data(conn,int(plan_id),pool_ids=list(key))
+                routing = snapshots[key]
+        sticky = _ss.sticky_resolution(assigned, *routing)
         if assigned and set(sticky) == set(assigned):
             return "no_op"
         async with pool.acquire() as conn:
@@ -703,10 +717,16 @@ async def _assignment_start(ctx):
     ctx.update(assignment_worker=True, device_slots=asyncio.Semaphore(5),
                panel_slots=asyncio.Semaphore(10), device_locks=WeakValueDictionary(),
                panel_locks=WeakValueDictionary())
+    from stores import subscription_access
+    ctx["access_monitor"] = asyncio.create_task(subscription_access.monitor(ctx))
     log.info("assignment worker ready queue=%s", arq_client.ASSIGN_QUEUE)
 
 
 async def _assignment_stop(ctx):
+    task = ctx.get("access_monitor")
+    if task:
+        task.cancel()
+        await asyncio.gather(task,return_exceptions=True)
     from core import http_client
     async with asyncio.timeout(10):
         await http_client.close_xray_client()
@@ -714,7 +734,7 @@ async def _assignment_stop(ctx):
 
 
 class AssignmentWorkerSettings:
-    """Isolated manual assignments only. No inherited cron, billing, bots or metrics listener."""
+    """Assignments and term access delivery only. No inherited cron, charges or bots."""
     redis_settings = arq_client._redis_settings()
     queue_name = arq_client.ASSIGN_QUEUE
     health_check_key = arq_client.ASSIGN_HEARTBEAT

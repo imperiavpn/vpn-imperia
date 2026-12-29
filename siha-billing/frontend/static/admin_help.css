@@ -1,0 +1,55 @@
+/* Локальная справка для полей админки. */
+button.admin-help-button {
+  display:inline-grid;
+  place-items:center;
+  vertical-align:middle;
+  width:24px;
+  height:24px;
+  margin:-2px 0 -2px 3px;
+  padding:0;
+  border:0;
+  border-radius:50%;
+  color:#a0c1db;
+  background:transparent;
+  font:600 12px/1 system-ui,sans-serif;
+  cursor:help;
+  flex:none;
+  position:relative;
+  touch-action:manipulation;
+}
+button.admin-help-button::before {
+  content:"";
+  position:absolute;
+  inset:3px;
+  border:1px solid currentColor;
+  border-radius:50%;
+  opacity:.72;
+}
+button.admin-help-button:is(:hover,:focus-visible,[aria-expanded=true]) {color:#81eed0;background:#23464e}
+button.admin-help-button:focus-visible {outline:2px solid currentColor;outline-offset:1px}
+.admin-tooltip {
+  position:fixed;
+  inset:auto;
+  z-index:2147483647;
+  box-sizing:border-box;
+  width:max-content;
+  max-width:min(340px,calc(100vw - 24px));
+  margin:0;
+  padding:11px 14px;
+  border:1px solid #476177;
+  border-radius:12px;
+  background:#101e2e;
+  color:#ecf4ff;
+  color-scheme:dark;
+  box-shadow:0 10px 32px #02091373;
+  font:400 13px/1.5 system-ui,sans-serif;
+  text-align:left;
+  white-space:pre-line;
+  overflow-wrap:anywhere;
+  overflow:auto;
+  overscroll-behavior:contain;
+}
+@media (pointer:coarse) {
+  button.admin-help-button {width:32px;height:32px}
+  button.admin-help-button::before {inset:6px}
+}

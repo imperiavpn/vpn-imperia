@@ -545,6 +545,8 @@ async def add_device(conn, user_id: int, name: str, os: str,
             if not plan:
                 raise DeviceError("Тарифов нет — обратитесь в поддержку")
 
+        if plan.get("billing_period") == "term":
+            raise DeviceError("Для этого тарифа оформите подписку на выбранный срок.")
         balance = float(user["balance_main"]) + float(user["balance_bonus"])
         # Phase 5: месячный (обход) тариф — разовое списание по СЕТКЕ ЦЕН тарифа
         # (price_tiers плана поверх business_settings), НЕ подневная pro-rata.
@@ -555,11 +557,6 @@ async def add_device(conn, user_id: int, name: str, os: str,
         prorate_now = utc_now()
         prorate_hours = 0
         monthly_user_count = max(1, int(user_count or 1))
-        if plan.get("billing_period") == "term":
-            counts = sorted(int(k) for k in plan["price_tiers"])
-            monthly_user_count = int(user_count) if user_count is not None else counts[0]
-            if monthly_user_count not in counts:
-                raise DeviceError("Вариант тарифа недоступен")
         if is_monthly:
             grid = bypass.effective_tier_prices(
                 plan.get("price_tiers"), bypass_settings.tier_prices())
@@ -673,12 +670,6 @@ async def add_device(conn, user_id: int, name: str, os: str,
             name, os, links_text,
             list(servers_filter), activated_val,
         )
-        if plan.get("billing_period") == "term":
-            await conn.execute("UPDATE devices SET user_count=$1 WHERE id=$2", monthly_user_count, device_id)
-        # 8.3.3: synced := assigned = target_ids на INSERT — клиент физически
-        # получит подписку при первом же /sub (и мы только что вызвали
-        # add_client_to_all_servers → он реально на них), значит фактическое
-        # состояние совпадает с целевым, не о чем GC'ить.
         if deferred and not is_free_grant:
             # Списание отложено до первого /sub → в «Добавлена» цену не пишем.
             _tx_price = "активируется при первом подключении"
@@ -1236,6 +1227,8 @@ async def request_delete(conn, user_id: int, device_id: str) -> dict:
     )
     if not row:
         raise DeviceError("Устройство не найдено")
+    if await conn.fetchval("SELECT 1 FROM subscriptions WHERE device_id=$1", device_id):
+        raise DeviceError("Подписка на срок автоматически остановится без продления.")
     activated = row["activated_at"] is not None
     if delete_decision(bool(row["is_paused"]), activated) == "immediate":
         await delete_device(conn, user_id, device_id)
@@ -1516,6 +1509,9 @@ async def change_device_plan(conn, user_id: int, device_id: str, new_plan_id: in
     new_plan = await users_store.selectable_plan(conn, new_plan_id, user_id)
     if not new_plan or not new_plan["is_active"]:
         raise DeviceError("Тариф недоступен")
+    if new_plan.get("billing_period") == "term" or await conn.fetchval(
+            "SELECT EXISTS(SELECT FROM subscriptions WHERE device_id=$1)",device_id):
+        raise DeviceError("Смена тарифа доступна через продление подписки.")
     if new_plan["id"] == device["plan_id"]:
         raise DeviceError("Этот тариф уже выбран")
 
@@ -2008,6 +2004,8 @@ async def set_auto_renew(conn, user_id: int, device_id: str,
       • enabled=True, устройство ВЫКЛючено (is_paused, было auto_renew=FALSE) —
         реактивируем СРАЗУ через `_reactivate_paused_device_prorata`
         (требуем баланс ≥ pro-rata, иначе InsufficientBalanceError)."""
+    if await conn.fetchval("SELECT 1 FROM subscriptions WHERE device_id=$1 AND user_id=$2",device_id,user_id):
+        raise DeviceError("Подписка на срок продлевается только отдельным заказом.")
     device = await users_store.get_device_with_plan(conn, device_id)
     if not device or device["user_id"] != user_id:
         raise DeviceError("Устройство не найдено")
@@ -2056,6 +2054,8 @@ async def resume_device(conn, user_id: int, device_id: str) -> dict:
     (`_reactivate_paused_device_monthly`). Кнопка показывается только для
     partial-billing паузы (`is_paused AND auto_renew`); для `auto_renew=FALSE`-паузы
     реактивация — через тумблер автопродления."""
+    if await conn.fetchval("SELECT 1 FROM subscriptions WHERE device_id=$1 AND user_id=$2",device_id,user_id):
+        raise DeviceError("Подписка на срок продлевается только отдельным заказом.")
     device = await users_store.get_device_with_plan(conn, device_id)
     if not device or device["user_id"] != user_id:
         raise DeviceError("Устройство не найдено")
@@ -2457,6 +2457,8 @@ async def rebalance_device(conn, device_id: str, *,
         """SELECT d.id, d.plan_id, d.device_short,
                   d.assigned_server_ids, d.synced_server_ids,
                   d.user_id, d.client_uuid, COALESCE(d.user_count, 1) AS user_count,
+                  (SELECT p.terms->'pools' FROM subscriptions s JOIN subscription_periods p
+                   ON p.id=s.active_period_id WHERE s.device_id=d.id) AS period_pools,
                   u.user_short
              FROM devices d
              JOIN users u ON u.user_id = d.user_id
@@ -2480,7 +2482,7 @@ async def rebalance_device(conn, device_id: str, *,
     override_mode = bool(force_add) or bool(force_remove)
 
     plan_id = row["plan_id"]
-    if not plan_id and not override_mode:
+    if not plan_id and not row.get("period_pools") and not override_mode:
         return RebalanceResult(
             before=list(row["assigned_server_ids"] or []),
             after=list(row["assigned_server_ids"] or []),
@@ -2499,8 +2501,12 @@ async def rebalance_device(conn, device_id: str, *,
     email = users_store.email_for_device(user_short, device_short)
 
     plan = await users_store.get_plan(conn, int(plan_id)) if plan_id else None
-    tariff_name = plan["name"] if plan else "Standard"
-    if plan and not plan.get("is_active") and not override_mode:
+    period_pools = row.get("period_pools")
+    if isinstance(period_pools,str):
+        import json
+        period_pools = json.loads(period_pools)
+    tariff_name = plan["name"] if plan else ("Пробный доступ" if period_pools else "Standard")
+    if plan and not period_pools and not plan.get("is_active") and not override_mode:
         return RebalanceResult(
             before=list(row["assigned_server_ids"] or []),
             after=list(row["assigned_server_ids"] or []),
@@ -2566,7 +2572,7 @@ async def rebalance_device(conn, device_id: str, *,
             new_ids = list(resolved_ids)
         else:
             new_ids = await server_store.resolve_servers_for_plan(
-                conn, int(plan_id),
+                conn, int(plan_id or 0), **({"pool_ids":period_pools} if period_pools else {}),
             )
         if not new_ids:
             log.warning(
@@ -2809,10 +2815,14 @@ async def list_devices_needing_rebalance(conn, limit: int = 500) -> list[dict]:
     Фильтруем: user не удалён, не заморожен (subscription_stopped=FALSE), у
     устройства есть plan_id."""
     rows = await conn.fetch(
-        """SELECT d.id, d.plan_id, d.assigned_server_ids, d.last_rebalanced_at
+        """SELECT d.id, d.plan_id, d.assigned_server_ids, d.last_rebalanced_at,
+                  CASE WHEN s.id IS NOT NULL THEN ARRAY(SELECT pool_id FROM subscription_period_pools
+                       WHERE period_id=s.active_period_id ORDER BY pool_id) END AS period_pools
              FROM devices d
+             LEFT JOIN subscriptions s ON s.device_id=d.id
              JOIN users u ON u.user_id = d.user_id
-            WHERE d.plan_id IS NOT NULL
+            WHERE (d.plan_id IS NOT NULL OR s.is_trial)
+              AND (s.id IS NULL OR (s.transition_at>now() AND s.sync_state='ready' AND NOT d.is_paused))
               AND COALESCE(u.is_deleted, FALSE) = FALSE
               AND COALESCE(u.subscription_stopped, FALSE) = FALSE
             ORDER BY d.last_rebalanced_at NULLS FIRST, d.created_at
@@ -2829,10 +2839,14 @@ async def list_plan_devices_for_resync(conn, plan_id: int,
     (юзер не удалён / не заморожен, plan_id есть), но скоуп — конкретный
     `plan_id`. Возвращает [{id, plan_id, assigned_server_ids}]."""
     rows = await conn.fetch(
-        """SELECT d.id, d.plan_id, d.assigned_server_ids
+        """SELECT d.id, d.plan_id, d.assigned_server_ids,
+                    CASE WHEN s.id IS NOT NULL THEN ARRAY(SELECT pool_id FROM subscription_period_pools
+                       WHERE period_id=s.active_period_id ORDER BY pool_id) END AS period_pools
              FROM devices d
+             LEFT JOIN subscriptions s ON s.device_id=d.id
              JOIN users u ON u.user_id = d.user_id
             WHERE d.plan_id = $1
+              AND (s.id IS NULL OR (s.transition_at>now() AND s.sync_state='ready' AND NOT d.is_paused))
               AND COALESCE(u.is_deleted, FALSE) = FALSE
               AND COALESCE(u.subscription_stopped, FALSE) = FALSE
             ORDER BY d.last_rebalanced_at NULLS FIRST, d.created_at
@@ -3251,9 +3265,12 @@ async def bypass_quota_usage(conn, user_id: int, device_id: str) -> dict | None:
                   COALESCE(d.is_bonus, FALSE) AS is_bonus,
                   COALESCE(d.user_count, 1) AS user_count,
                   COALESCE(d.data_quota_gb_bonus, 0) AS bonus,
-                  p.data_quota_gb, p.quota_tiers, u.user_short, d.device_short,
+                  CASE WHEN ap.id IS NULL THEN p.data_quota_gb ELSE ap.quota_gb END data_quota_gb,
+                  CASE WHEN ap.id IS NULL THEN p.quota_tiers END quota_tiers, u.user_short, d.device_short,
                   p.billing_period, d.term_used_bytes
              FROM devices d JOIN plans p ON p.id = d.plan_id
+             LEFT JOIN subscriptions sub ON sub.device_id=d.id
+             LEFT JOIN subscription_periods ap ON ap.id=sub.active_period_id
              JOIN users u ON u.user_id = d.user_id
             WHERE d.id = $1 AND d.user_id = $2""",
         device_id, user_id,
@@ -3288,9 +3305,12 @@ async def bypass_quota_usage_map(conn, user_id: int) -> dict[str, dict]:
     rows = await conn.fetch(
         """SELECT d.id AS device_id, COALESCE(d.user_count, 1) AS user_count,
                   COALESCE(d.data_quota_gb_bonus, 0) AS bonus,
-                  p.data_quota_gb, p.quota_tiers, u.user_short, d.device_short,
+                  CASE WHEN ap.id IS NULL THEN p.data_quota_gb ELSE ap.quota_gb END data_quota_gb,
+                  CASE WHEN ap.id IS NULL THEN p.quota_tiers END quota_tiers, u.user_short, d.device_short,
                   p.billing_period, d.term_used_bytes
              FROM devices d JOIN plans p ON p.id = d.plan_id
+             LEFT JOIN subscriptions sub ON sub.device_id=d.id
+             LEFT JOIN subscription_periods ap ON ap.id=sub.active_period_id
              JOIN users u ON u.user_id = d.user_id
             WHERE d.user_id = $1
               AND (p.billing_period='term' OR COALESCE(p.is_bypass, FALSE) OR COALESCE(d.is_bonus, FALSE))""",

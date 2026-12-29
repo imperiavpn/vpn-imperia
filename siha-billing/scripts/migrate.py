@@ -2292,16 +2292,21 @@ async def _create_schema(conn) -> None:
     for stmt in TARIFF_SCHEMA:
         await conn.execute(stmt)
     await migrate_utc(conn)
+    from stores.subscription_schema import migrate as migrate_subscriptions
+    await migrate_subscriptions(conn)
     for stmt in INDEXES:
         await conn.execute(stmt)
     log.info("Схема, индексы и mviews созданы")
 
 
-async def main(*, utc_only=False) -> None:
+async def main(*, utc_only=False, subscriptions_only=False) -> None:
     log.info("Подключение к %s@%s/%s", config.DB_USER, config.DB_HOST, config.DB_NAME)
     conn = await db.connect()
     try:
-        if utc_only:
+        if subscriptions_only:
+            from stores.subscription_schema import migrate
+            await migrate(conn)
+        elif utc_only:
             log.info("UTC columns converted: %d", await migrate_utc(conn))
         else:
             await _create_schema(conn)
@@ -2313,5 +2318,7 @@ async def main(*, utc_only=False) -> None:
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser()
-    parser.add_argument("--utc-only", action="store_true")
-    asyncio.run(main(utc_only=parser.parse_args().utc_only))
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--utc-only", action="store_true")
+    group.add_argument("--subscriptions-only", action="store_true")
+    asyncio.run(main(**vars(parser.parse_args())))

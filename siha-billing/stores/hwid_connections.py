@@ -93,6 +93,8 @@ def cap_for(billing_period: str | None, user_count, plan_slots=None,
         uc = max(1, int(user_count or 1))
     except (TypeError, ValueError):
         uc = 1
+    if billing_period == "term":
+        return uc
     floor = 1
     try:
         ps = int(plan_slots or 0)
@@ -502,3 +504,35 @@ async def is_hwid_blocked(conn, device_id: str, hwid: str,
         return False
     return block_active(bool(row["permanent"]), row["blocked_until"],
                         now or datetime.now(UTC))
+
+
+async def resize_term_slots(conn, sid, did, cap, *, keep=None):
+    """Subscription + device are locked by the period transition. Archive overflow."""
+    await conn.execute("""
+        INSERT INTO device_hwids(device_id,hwid,first_seen,last_seen,app_name,device_os,
+                                 device_model,app_version,os_version)
+        SELECT id,hwid,coalesce(hwid_bound_at,now()),hwid_last_seen,app_name,device_os,
+               device_model,app_version,os_version FROM devices
+        WHERE id=$1 AND hwid IS NOT NULL AND hwid<>''
+        ON CONFLICT(device_id,hwid) DO NOTHING
+    """,did)
+    await conn.execute("""
+        WITH retired AS (
+          DELETE FROM device_hwids WHERE device_id=$1 AND hwid IN (
+            SELECT hwid FROM device_hwids WHERE device_id=$1
+            ORDER BY (encode(sha256(convert_to(hwid,'UTF8')),'hex')=ANY($4::text[])) DESC,
+                     first_seen,hwid OFFSET $2
+          ) RETURNING *
+        )
+        INSERT INTO subscription_slot_history(subscription_id,slot) SELECT $3,to_jsonb(r) FROM retired r
+    """,did,cap,sid,keep or [])
+    # The single-slot path uses devices.hwid. Keep one authoritative representation.
+    await conn.execute("""
+        UPDATE devices SET (hwid,hwid_bound_at,hwid_last_seen,app_name,device_os,
+                           device_model,app_version,os_version) = (
+            SELECT hwid,first_seen,last_seen,app_name,device_os,device_model,app_version,os_version
+              FROM device_hwids WHERE device_id=$1 AND $2::integer=1 LIMIT 1
+        ) WHERE id=$1
+    """,did,cap)
+    if cap == 1:
+        await conn.execute("DELETE FROM device_hwids WHERE device_id=$1",did)

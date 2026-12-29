@@ -82,74 +82,27 @@ def legacy_channel_bonus_eligible(created_at, since, bonus_given: bool) -> bool:
 
 # ─────────────── БД: состояние + выдача ───────────────
 async def user_trial_state(conn, user_id: int) -> dict:
-    """{created_at, trial_granted, visible, days} — решает, рисовать ли кнопку «Получить
-    бонус». `visible` требует ещё и НАСТРОЕННЫЙ бонус-тариф роли 'welcome' в карточке (иначе
-    клик дал бы ошибку «бонусный тариф не настроен» — не показываем битую кнопку). `days` —
-    из карточки тарифа (`bonus_days`), а не из config (грант берёт оттуда же)."""
-    from stores import users_store
-    row = await conn.fetchrow(
-        "SELECT created_at, COALESCE(trial_granted, FALSE) AS trial_granted "
-        "FROM users WHERE user_id = $1", int(user_id))
-    if not row:
-        return {"created_at": None, "trial_granted": False, "visible": False, "days": 0}
-    bonus_plan = await users_store.get_bonus_plan(conn, "welcome")
-    days = int(bonus_plan["bonus_days"]) if bonus_plan else 0
-    plan_ok = bool(bonus_plan) and days > 0
-    return {"created_at": row["created_at"],
-            "trial_granted": bool(row["trial_granted"]),
-            "visible": button_visible_now(row["created_at"], row["trial_granted"]) and plan_ok,
-            "days": days}
+    row = await conn.fetchrow("""
+        SELECT u.created_at,u.trial_granted,
+          (b.trial_enabled AND NOT u.trial_granted AND EXISTS(SELECT FROM trial_pools)
+           AND NOT EXISTS(SELECT FROM trial_claims WHERE user_id=u.user_id)) AS visible,
+          b.trial_days AS days,b.trial_price AS price,b.trial_devices AS device_limit
+        FROM users u CROSS JOIN billing_settings b WHERE u.user_id=$1 AND b.id=1
+    """,int(user_id))
+    return dict(row) if row else dict(created_at=None,trial_granted=False,visible=False,days=0)
 
 
 async def grant_trial(conn, user_id: int, *, os: str = "android",
-                      name: str = "Пробный",
-                      extend_device_id: str | None = None) -> dict:
-    """Выдать пробную подписку АТОМАРНО (one-shot claim + grant-free-days, одна tx).
-    Claim через UPDATE ... WHERE NOT trial_granted RETURNING — гонка двух нажатий
-    даёт ровно одну выдачу. Проверяет режим/гейт видимости. Бросает TrialError.
-    extend_device_id → продлить это устройство на N дней (стек), иначе — новое.
-    Возвращает {status:'ok', days, device_id, extended, sub_url?}."""
-    from stores import device_service, users_store
-
-    mode = config.bonus_mode()
-    if mode != "sub_trial":
-        raise TrialError("disabled", "Пробный доступ сейчас недоступен.")
-    since = parse_since(config.MODE3_TRIAL_SINCE)
-    # Тариф / дни / приёмник — из КАРТОЧКИ ТАРИФА (роль 'welcome'), не из config.
-    bonus_plan = await users_store.get_bonus_plan(conn, "welcome")
-    if not bonus_plan or int(bonus_plan["bonus_days"]) <= 0:
-        raise TrialError("disabled", "Пробный доступ сейчас недоступен "
-                                     "(бонусный тариф не настроен).")
-    plan_id = int(bonus_plan["id"])
-    days = int(bonus_plan["bonus_days"])
-    convert_to = bonus_plan.get("convert_to")
-
-    async with conn.transaction():
-        await db.lock_user(conn, int(user_id))
-        row = await conn.fetchrow(
-            "SELECT created_at, COALESCE(trial_granted, FALSE) AS trial_granted "
-            "FROM users WHERE user_id = $1", int(user_id))
-        if not row:
-            raise TrialError("no_user", "Аккаунт не найден.")
-        if not trial_button_visible(mode, row["created_at"], since,
-                                    bool(row["trial_granted"])):
-            if row["trial_granted"]:
-                raise TrialError("already", "Пробный доступ уже был получен.")
-            raise TrialError("not_eligible",
-                             "Пробный доступ недоступен для этого аккаунта.")
-        # One-shot claim: атомарно ставим trial_granted; проигравший гонку — 0 строк.
-        claimed = await conn.fetchval(
-            "UPDATE users SET trial_granted = TRUE "
-            "WHERE user_id = $1 AND COALESCE(trial_granted, FALSE) = FALSE "
-            "RETURNING user_id", int(user_id))
-        if not claimed:
-            raise TrialError("already", "Пробный доступ уже был получен.")
-        if extend_device_id:
-            await device_service.extend_device_free_days(conn, extend_device_id, days)
-            return {"status": "ok", "days": days, "device_id": extend_device_id,
-                    "extended": True}
-        res = await device_service.add_device(
-            conn, int(user_id), name, os, plan_id=plan_id, free_days=days,
-            is_bonus=True, bonus_convert_plan_id=convert_to)
-    return {"status": "ok", "days": days, "device_id": res["device_id"],
-            "sub_url": res.get("sub_url"), "extended": False}
+                      name: str = "Пробный", extend_device_id: str | None = None) -> dict:
+    from uuid import uuid4
+    from stores import device_service, subscriptions
+    if extend_device_id:
+        raise TrialError("invalid", "Триал выдаётся отдельной подпиской.")
+    try:
+        res = await subscriptions.execute(conn,uid=int(user_id),operation="trial",
+            actor=f"user:{user_id}",request_id=uuid4(),os=os)
+    except subscriptions.Invalid as exc:
+        raise TrialError("unavailable",str(exc)) from exc
+    did = await conn.fetchval("SELECT device_id FROM subscriptions WHERE id=$1",res["id"])
+    return dict(status="ok",days=res["days"],device_id=did,
+                sub_url=await device_service._sub_url(did,conn),extended=False)

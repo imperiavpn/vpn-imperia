@@ -541,6 +541,7 @@ async def api_promo_create(request: Request):
                 new_code = await promo_store.create_gift_code(
                     conn, code=(payload.get("code") or None), until=expires_at,
                     grant_plan_id=grant_plan_id, max_uses=max_uses,
+                    grant_days=payload.get("grant_days"),grant_devices=payload.get("grant_devices"),
                     created_by="admin",
                 )
                 return {"status": "ok", "codes": [new_code]}

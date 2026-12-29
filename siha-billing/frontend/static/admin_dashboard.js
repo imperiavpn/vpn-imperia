@@ -416,10 +416,13 @@ async function loadPromoGiftPlans(){
   if(!sel) return;
   try{
     const j=await(await fetch('/admin/api/plans')).json();
-    const plans=j.items||[];
+    const plans=(j.items||[]).filter(p=>p.is_active && p.tiers?.length);
     sel.innerHTML=plans.map(p=>`<option value="${p.id}">${esc(p.name)} (#${p.id})${p.is_private?' · Приватный':''}${p.bonus_role?' 🎁':''}</option>`).join('');
     const promoPlan=plans.find(p=>p.bonus_role==='promo');
     if(promoPlan) sel.value=String(promoPlan.id);
+    sel.onchange=()=>document.getElementById('pc-tier').replaceChildren(
+      ...(plans.find(p=>p.id===Number(sel.value))?.tiers||[]).map(t=>new Option(t.devices+' устр.',t.devices)));
+    sel.onchange();
   }catch(e){ sel.innerHTML='<option value="">— ошибка загрузки —</option>'; }
 }
 async function loadPromoCodes(){
@@ -438,7 +441,7 @@ async function loadPromoCodes(){
       : 'по '+ImperiaTime.format(new Date(Date.parse(it.expires_at)-1),'date');
     return `<tr class="border-t border-gray-700/50">
       <td class="px-3 py-2"><code class="text-purple-300 font-mono">${esc(it.code)}</code></td>
-      <td class="px-3 py-2 text-right font-semibold text-green-400">${it.bonus_amount ? '+'+it.bonus_amount+'₽' : '🎁 подарок'}</td>
+      <td class="px-3 py-2 text-right font-semibold text-green-400">${it.bonus_amount ? '+'+it.bonus_amount+'₽' : it.kind==='gift'?'🎁 '+(it.grant_devices||'')+' устр. '+(it.grant_days?it.grant_days+' дн.':''):'Партнёрский'}</td>
       <td class="px-3 py-2 text-right">${uses}</td>
       <td class="px-3 py-2 text-xs text-gray-500">${expires}</td>
       <td class="px-3 py-2">${statusBadge}</td>
@@ -463,7 +466,13 @@ async function pcCreate(){
     let deadline;
     try { deadline=ImperiaTime.instant(ImperiaTime.nextDay(until)+'T00:00'); }
     catch(e){ alert(e.message); return; }
-    payload = { mode:'gift', code, expires_at: deadline, grant_plan_id: grant };
+    const duration=document.getElementById('pc-days').value;
+    const size=Number(document.getElementById('pc-tier').value);
+    if (!size || (duration && (!Number.isInteger(Number(duration))||Number(duration)<1))) {
+      alert('Проверьте срок и лимит устройств');return;
+    }
+    payload = { mode:'gift',code,expires_at:deadline,grant_plan_id:grant,
+      grant_devices:size,grant_days:duration?Number(duration):null };
     if(maxUses) payload.max_uses = maxUses;
   } else {
     const bonus = parseFloat(document.getElementById('pc-bonus').value);
@@ -1941,6 +1950,7 @@ async function openUserDetail(uid){
       <div id="admin-sec-body-${key}" class="hidden px-4 pb-3">${content}</div>
     </div>`;
   document.getElementById('detail-body').innerHTML=`
+    <button class="bg-blue-600 hover:bg-blue-500 rounded-lg px-3 py-2 mb-3 text-sm" onclick="openTermSubscriptions(${Number(u.user_id)})">Подписки и лимиты</button>
     <div class="bg-gray-900/60 rounded-2xl p-4 border border-gray-700 mb-4">
       <div class="flex justify-between items-start gap-3">
         <div class="flex-1 min-w-0"><div class="font-bold text-lg break-words">${esc(display)}</div>

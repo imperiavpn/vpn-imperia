@@ -155,6 +155,28 @@ def _resp_key(device_id: str) -> str:
     return f"sub:resp:{device_id}"
 
 
+async def term_access(pool, device_id):
+    """Check paid access before any cache hit, including stale and background paths."""
+    async with asyncio.timeout(3):
+        return await pool.fetchrow("""
+            SELECT s.revision,p.ends_at,p.tier,
+              (p.starts_at<=statement_timestamp() AND statement_timestamp()<p.ends_at AND NOT coalesce(d.is_paused,false)
+               AND NOT d.term_blocked AND NOT coalesce(u.is_deleted,false)
+               AND NOT u.subscription_stopped AND NOT u.is_frozen AND NOT u.is_chargeback_banned
+               AND s.sync_state IN ('ready','partial')) AS allowed
+            FROM subscriptions s JOIN subscription_periods p ON p.id=s.active_period_id
+              JOIN devices d ON d.id=s.device_id JOIN users u ON u.user_id=d.user_id
+            WHERE s.device_id=$1
+        """,device_id)
+
+
+def valid_term_entry(entry, access):
+    if access is None:
+        return not entry.get("access_revision")
+    return (access["allowed"] and entry.get("access_revision")==access["revision"]
+            and time.time()<access["ends_at"].timestamp())
+
+
 async def get_cached_response(device_id: str) -> dict | None:
     """Возвращает {"body": str, "happ_routing": str|None,
     "expires_at_unix": int|None} или None при miss/fail."""
@@ -181,7 +203,8 @@ async def set_cached_response(device_id: str, body: str,
                               is_bypass: bool = False,
                               user_id: int | None = None,
                               has_tg: bool | None = None,
-                              has_email: bool | None = None) -> None:
+                              has_email: bool | None = None,
+                              access_revision: int | None = None) -> None:
     """Кладём отрендеренное тело /sub в кеш. expires_at_unix кладётся
     рядом чтобы на cache hit headers subscription-userinfo собирались
     без DB-запроса. fmt='plain'|'json' + kind (incy/happ/generic для json) —
@@ -196,6 +219,7 @@ async def set_cached_response(device_id: str, body: str,
             "body": body,
             "happ_routing": happ_routing,
             "expires_at_unix": expires_at_unix,
+            "access_revision": access_revision,
             "fmt": fmt,
             "kind": kind,
             "total_bytes": int(total_bytes or 0),
@@ -217,7 +241,12 @@ async def set_cached_response(device_id: str, body: str,
             "has_email": (None if has_email is None else bool(has_email)),
         })
         _ttl = int(ttl) if (ttl and ttl > 0) else _resp_cache_ttl()
-        await r.setex(_resp_key(device_id), max(5, _ttl), payload)
+        _ttl = max(5, _ttl)
+        if access_revision is not None:
+            _ttl = min(_ttl,int((expires_at_unix or 0) - time.time()))
+            if _ttl <= 0:
+                return
+        await r.setex(_resp_key(device_id), _ttl, payload)
     except Exception as e:
         log.warning("set_cached_response fail (%s): %s", device_id, e)
 

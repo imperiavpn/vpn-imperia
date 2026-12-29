@@ -15,7 +15,7 @@ window.loadPlans = (() => {
   const devices = value => quantity(value, 'устройство', 'устройства', 'устройств');
   const tickets = value => quantity(value, 'билет', 'билета', 'билетов');
   let pools = new Map(), trial = null, editing = null, deleting = null;
-  let generation = 0;
+  let generation = 0, trialInitialPrice;
 
   function element(tag, text, cls) {
     const node = document.createElement(tag);
@@ -36,8 +36,8 @@ window.loadPlans = (() => {
   }
   async function api(route = '', payload) {
     const res = await fetch('/admin/api/plans' + route, payload ? {
-      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
-    } : {cache:'no-store'});
+      method:'POST', signal:AbortSignal.timeout(18000), headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
+    } : {cache:'no-store',signal:AbortSignal.timeout(12000)});
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.status !== 'ok') throw Error(data.msg || 'Не удалось выполнить запрос. Повторите попытку.');
     return data;
@@ -94,7 +94,7 @@ window.loadPlans = (() => {
     switchState(trialSwitch, enabled);
     trialForm.querySelector('[role=alert]').textContent = '';
     trialForm.elements.duration_days.value = trial?.duration_days ?? '';
-    trialForm.elements.price.value = trial?.price ?? '0';
+    trialForm.elements.price.value = trial?.price ?? trialInitialPrice;
     trialForm.elements.device_limit.value = trial?.device_limit ?? '';
     picker(trialForm, trial?.pool_ids ?? []);
     trialForm.elements.duration_days.focus();
@@ -119,21 +119,26 @@ window.loadPlans = (() => {
 
   function updateRows() {
     [...rows.children].forEach((row, i) => {
-      const b = row.querySelector('button');
+      const b = row.querySelector('.tf-close');
       b.disabled = rows.childElementCount === 1;
       b.setAttribute('aria-label', 'Удалить вариант ' + (i + 1));
       row.querySelector('input').setCustomValidity('');
     });
   }
+  const tierHelp = {
+    devices: 'Это вариант тарифа (тир). Укажите, сколько устройств можно привязать за эту цену. Минимум 1. Для другого лимита добавьте вариант. Повторять число устройств нельзя.',
+    price: 'Полная цена варианта за весь срок, а не за день или за одно устройство. Укажите сумму больше 0 ₽. Бесплатный доступ настраивается в пробном периоде.',
+    tier_gb: 'Лимит на все устройства этого варианта за период. Пустое поле или 0 — взять общий лимит тарифа. Если и он не задан, трафик безлимитный.'
+  };
   function addTier(tier = {}) {
     const row = element('div', undefined, 'tf-tier');
-    for (const [name, text] of [['devices','Устройства'],['price','Цена, руб.'],['tier_gb','Трафик, ГБ']]) {
-      const label = element('label', text), input = document.createElement('input');
+    for (const [name, text] of [['devices','Устройства'],['price','Цена, ₽'],['tier_gb','Трафик, ГБ']]) {
+      const input = document.createElement('input');
       const quota = name === 'tier_gb';
       Object.assign(input,{name, required:!quota, value:tier[quota ? 'data_quota_gb' : name] ?? ''});
       if (name === 'devices') Object.assign(input,{type:'number',min:1,max:2147483647});
       else Object.assign(input,{type:'text',inputMode:'decimal',placeholder:quota ? 'Общий' : '0,00'});
-      label.append(input); row.append(label);
+      row.append(AdminHelp.field(text, input, tierHelp[name]));
     }
     row.append(button('×', () => { row.remove(); updateRows(); }, 'tf-close'));
     rows.append(row); updateRows(); return row;
@@ -196,7 +201,10 @@ window.loadPlans = (() => {
     const toggle = button('', () => save(null,toggle,'/toggle',{id:item.id},'Статус обновлён.'));
     toggle.setAttribute('role','switch');toggle.setAttribute('aria-label','Активность тарифа ' + item.name);
     switchState(toggle,item.is_active);
-    actions.append(toggle,button('Изменить',()=>openEditor(item)),button('Удалить',()=>{
+    const availability = element('div');
+    availability.append(toggle);
+    AdminHelp.mount(availability, form.elements.is_active.closest('[data-admin-help]').dataset.adminHelp);
+    actions.append(availability,button('Изменить',()=>openEditor(item)),button('Удалить',()=>{
       deleting = item.id;
       get('tf-confirm-text').textContent = 'Тариф «' + item.name + '» и его варианты цен будут удалены. Сами пулы сохранятся.';
       confirmation.querySelector('[role=alert]').textContent = '';
@@ -217,6 +225,189 @@ window.loadPlans = (() => {
     card.append(facts,prices,element('p',item.pool_ids.length ? 'Пулы · ' + poolNames(item.pool_ids) : 'Пулы не выбраны',item.pool_ids.length ? '' : 'tf-hint'));
     return card;
   }
+  const settingsForm = get('tf-billing'), lookup = get('tf-lookup'), decision = get('tf-decision');
+  const ownerBox = get('tf-owner'), accessList = get('tf-access-list');
+  const accessMsg = get('tf-access-notice');
+  const actions = {grant:'Выдать вручную', trial:'Выдать триал', renew:'Продлить вручную',
+    upgrade:'Увеличить лимит', down:'Понизить при продлении', cancel_down:'Отменить понижение'};
+  const states = {pending:'Синхронизация',ready:'Доступ выдан',partial:'Частичный сбой',
+                  error:'Ошибка синхронизации',disabled:'Доступ отключён'};
+  let version, offers = [], ownerId = null, lookupGeneration = 0;
+  const settingsSubmit = settingsForm.querySelector('[type=submit]');
+  const pause = settingsForm.elements.promo_cooldown_seconds;
+  function describePause() {
+    const seconds = pause.valueAsNumber, output = get('tf-pause-value');
+    if (!pause.validity.valid) {
+      output.value = 'Укажите целое число секунд от 0 до '+pause.max+'.';
+      return;
+    }
+    const parts = [[Math.floor(seconds/86400),'дн.'],[Math.floor(seconds/3600)%24,'ч'],
+                   [Math.floor(seconds/60)%60,'мин'],[seconds%60,'сек']];
+    const duration = parts.filter(([n])=>n).map(([n,unit])=>n+' '+unit).join(' ');
+    output.value = seconds === 0 ? 'Пауза отключена' : seconds < 60 ? duration : seconds+' сек = '+duration;
+  }
+  pause.addEventListener('input', describePause);
+  function showSettings(data) {
+    version = data.settings.version;
+    for (const [k,v] of Object.entries(data.settings)) {
+      const field = settingsForm.elements.namedItem(k);
+      if (!field) continue;
+      if (field.type==='checkbox') field.checked = v;
+      else field.value = v;
+    }
+    describePause();
+    settingsSubmit.disabled = false;
+    offers = data.items.filter(x=>x.is_active && x.tiers?.length);
+  }
+  settingsForm.onsubmit = async ev => {
+    ev.preventDefault();
+    const payload={version};
+    for (const el of settingsForm.querySelectorAll('select')) payload[el.name]=el.value;
+    for (const el of settingsForm.querySelectorAll('input')) {
+      payload[el.name]=el.type==='checkbox'?el.checked:
+        el.step==='0.01'?el.value:Number(el.value);
+    }
+    await save(settingsForm,settingsSubmit,'/settings',payload,'Настройки биллинга сохранены.');
+  };
+  function say(message, failed=false) {
+    accessMsg.classList.toggle('tf-error',failed);
+    accessMsg.textContent=message;
+  }
+  function select(line, caption, help) {
+    const select=element('select');
+    line.append(AdminHelp.field(caption, select, help));
+    return select;
+  }
+  const opts = (field, values) => field.replaceChildren(...values.map(([id,text])=>new Option(text,id)));
+  async function ask(operation, args, description, slots=[]) {
+    const payload={uid:ownerId, request_id:crypto.randomUUID(), operation,...args};
+    const apply=get('tf-apply'), alert=decision.querySelector('[role=alert]');
+    get('tf-decision-title').textContent=actions[operation]+' · #'+ownerId;
+    alert.textContent='';
+    if (operation==='upgrade') {
+      try {
+        const {result}=await api('/subscriptions',{...payload,operation:'quote'});
+        if (result.revision!==args.revision) throw Error('Подписка изменилась. Обновите список.');
+        description+='\nДоплата на момент расчёта — '+price(result.amount)+'. Срок сохранится.';
+      } catch(e) { say(e.message,true); return; }
+    }
+    if (payload.uid!==ownerId || decision.open) return;
+    if (['grant','renew','upgrade'].includes(operation)) description+='\nРучная операция без оплаты и начислений.';
+    const preserve=get('tf-preserve');
+    preserve.replaceChildren();
+    if (operation==='down' && slots.length>args.tier) {
+      description+='\nВыберите устройства, которые останутся после продления. По умолчанию сохраняются первые привязанные.';
+      slots.forEach((s,i)=>{
+        const input=element('input');
+        Object.assign(input,{type:'checkbox',value:s.key,checked:i<args.tier});
+        const slot=AdminHelp.field((i+1)+'. '+s.name,input,
+          'Отмеченное устройство сохранит доступ при продлении. Снимите галочку, если вместо него хотите оставить другое устройство.');
+        slot.className='tf-active';
+        preserve.append(slot);
+      });
+    }
+    get('tf-decision-text').textContent=description;
+    apply.disabled=false;
+    apply.onclick=async()=>{
+      if (preserve.childElementCount) {
+        payload.keep=[...preserve.querySelectorAll('input:checked')].map(x=>x.value);
+        if (payload.keep.length!==args.tier) {alert.textContent='Выберите '+devices(args.tier)+'.';return;}
+      }
+      apply.disabled=true;
+      try {
+        const {result}=await api('/subscriptions',payload);
+        decision.close();
+        await lookupOwner('Сохранено · подписка #'+result.id+
+          (result.scheduled?' · новый период с '+ImperiaTime.format(result.start):''));
+      } catch(e) { alert.textContent=e.message;apply.disabled=false; }
+    };
+    decision.showModal();
+  }
+  function renderOwner(data) {
+    const u=data.user;
+    ownerBox.append(element('h3','#'+u.user_id+' · '+(u.login||u.username||'Клиент')));
+    const line=element('div',undefined,'tf-line');
+    if (offers.length) {
+      const plan=select(line,'Тариф','Для ручной выдачи доступны активные тарифы, включая приватные. Клиент получит отдельную подписку без списания денег.');
+      const tier=select(line,'Лимит и цена','Выберите число устройств. Цена показана за весь период для справки. Ручная выдача не создаёт платёж.');
+      opts(plan,offers.map(p=>[p.id,p.name+' · '+days(p.duration_days)+(p.is_private?' · приватный':'')]));
+      plan.onchange=()=>opts(tier,offers.find(x=>x.id===Number(plan.value)).tiers.map(t=>
+        [t.devices,devices(t.devices)+' · '+price(t.price)]));
+      plan.onchange();
+      line.append(button(actions.grant,()=>ask('grant',{plan_id:Number(plan.value),tier:Number(tier.value)},
+        plan.selectedOptions[0].text+' · '+tier.selectedOptions[0].text),'tf-primary'));
+    }
+    if (trial?.enabled && !u.trial_granted) {
+      if (Number(trial.price)===0) line.append(button(actions.trial,()=>ask('trial',{},
+        days(trial.duration_days)+' · '+devices(trial.device_limit)+' · '+poolNames(trial.pool_ids))));
+      else line.append(element('small','Платный триал · '+price(trial.price)+' · требуется оплата'));
+    } else if (u.trial_granted) line.append(element('small','Триал использован'));
+    ownerBox.append(line);
+    if (!data.items.length) accessList.append(element('p','Подписок пока нет.'));
+    for (const s of data.items) {
+      const box=element('article');
+      const status=s.expired?'Истекла':s.term_blocked?'Лимит ГБ исчерпан':s.is_paused?'Пауза':'Действует';
+      const identity='#'+s.id+' · '+s.name;
+      box.append(element('h3',identity+' · '+devices(s.tier)),
+        element('p',status+' до '+ImperiaTime.format(s.paid_until)+' · '+poolNames(s.pools)),
+        element('p',s.quota_gb ? currency.format(s.term_used_bytes/1024**3)+' / '+s.quota_gb+' ГБ':'Безлимит'),
+        element('p',states[s.sync_state]||s.sync_state));
+      if (s.ends_at!==s.paid_until) box.append(element('p','Текущий период до '+ImperiaTime.format(s.ends_at)));
+      for (const [id,err] of Object.entries(s.sync_errors)) box.append(element('p',
+        (id==='worker'?'Очередь':'Нода #'+id)+' · '+err,'tf-error'));
+      const args={sid:s.id,revision:s.revision};
+      if (!s.is_trial) {
+        const next=s.next_tier||s.last_tier||s.tier;
+        const offer=offers.find(p=>p.id===s.plan_id);
+        const t=offer?.tiers.find(t=>t.devices===next);
+        const bar=element('div',undefined,'tf-line');
+        if (s.next_tier) {
+          box.append(element('p','При следующем продлении — '+devices(next)));
+          bar.append(button(actions.cancel_down,()=>ask('cancel_down',args,identity)));
+        }
+        if (t) bar.append(button(actions.renew,()=>ask('renew',args,
+          identity+' · +'+days(offer.duration_days)+' · '+devices(next)+' · '+price(t.price))));
+        if (!s.expired) {
+          const tiers=[...new Set([...s.tiers.filter(n=>n>s.tier),
+            ...(offer?.tiers||[]).map(t=>t.devices).filter(n=>n<s.tier)])].sort((a,b)=>a-b);
+          if (tiers.length) {
+            const field=select(bar,'Изменить лимит','Увеличение действует сразу, срок подписки сохраняется. Сначала можно посмотреть доплату. Уменьшение вступит в силу при следующем продлении.');
+            opts(field,tiers.map(n=>[n,devices(n)]));
+            const btn=button('',()=>{
+              const tier=Number(field.value), op=tier>s.tier?'upgrade':'down';
+              ask(op,{...args,tier},identity+' → '+devices(tier)+(op==='down'?
+                '\nТекущие слоты сохранятся до конца оплаченного срока.':''),s.slots);
+            });
+            field.onchange=()=>{btn.textContent=Number(field.value)>s.tier?'Рассчитать доплату':actions.down;};
+            field.onchange();bar.append(btn);
+          }
+        }
+        box.append(bar);
+      }
+      accessList.append(box);
+    }
+  }
+  async function lookupOwner(message='') {
+    const id=++lookupGeneration;
+    const uid=Number(lookup.elements.uid.value);
+    ownerId=null; ownerBox.replaceChildren(); accessList.replaceChildren();
+    if (!Number.isSafeInteger(uid)||uid<1) {say('Проверьте ID клиента.',true);return;}
+    say('Загрузка…');
+    try {
+      const data=await api('/subscriptions/'+uid);
+      if (id!==lookupGeneration) return;
+      ownerId=uid; renderOwner(data); say(message);
+    } catch(e) {if(id===lookupGeneration) say(e.message,true);}
+  }
+  lookup.onsubmit=ev=>{ev.preventDefault();lookupOwner();};
+  lookup.elements.uid.oninput=()=>{lookupGeneration++;ownerId=null;ownerBox.replaceChildren();accessList.replaceChildren();say('');};
+  window.openTermSubscriptions=uid=>{
+    closeModal();
+    lookup.elements.uid.value=uid;
+    get('tf-access').open=true;
+    switchTab('plans');
+    get('tf-access').scrollIntoView({block:'start'});
+  };
   async function refresh(message='') {
     const current = ++generation;
     notice('Загрузка…');
@@ -225,6 +416,9 @@ window.loadPlans = (() => {
       if (current !== generation) return;
       pools = new Map(data.pools.map(p=>[p.id,p.name]));
       trial = data.trial;
+      trialInitialPrice=data.trial_initial_price;
+      showSettings(data);
+      if (get('tf-access').open && lookup.elements.uid.value) await lookupOwner();
       if (trialForm.hidden) hideTrial();
       get('tf-trial').hidden = false;
       get('tf-trial-summary').textContent = trial ?

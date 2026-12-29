@@ -593,7 +593,7 @@ def _fmt_bytes(n: int) -> str:
     return f"{n}B"
 
 
-async def resolve_servers_for_plan(conn, plan_id: int) -> list[int]:
+async def resolve_servers_for_plan(conn, plan_id: int, *, pool_ids=None) -> list[int]:
     """Smart Routing: собирает set серверов, куда попадёт новое устройство.
 
     Логика:
@@ -643,10 +643,10 @@ async def resolve_servers_for_plan(conn, plan_id: int) -> list[int]:
     pool_rows = await conn.fetch(
         """SELECT pp.pool_id, sp.name AS pool_name,
                   COALESCE(sp.pool_kind, 'server') AS pool_kind
-             FROM plan_pools pp
-             JOIN server_pools sp ON sp.id = pp.pool_id
-            WHERE pp.plan_id = $1""",
-        int(plan_id),
+             FROM (SELECT pool_id FROM plan_pools WHERE plan_id=$1 AND $2::int[] IS NULL
+                   UNION ALL SELECT unnest($2::int[])) pp
+             JOIN server_pools sp ON sp.id = pp.pool_id""",
+        int(plan_id),pool_ids,
     )
 
     picked_from_pools: list[int] = []
@@ -734,7 +734,7 @@ def sticky_resolution(current_assigned, direct_ids, pools) -> list[int]:
     return list(dict.fromkeys(out))
 
 
-async def plan_routing_data(conn, plan_id: int) -> tuple[list[int], list[dict]]:
+async def plan_routing_data(conn, plan_id: int, *, pool_ids=None) -> tuple[list[int], list[dict]]:
     """Данные для `sticky_resolution`, тянутся ОДИН раз на план (не на устройство):
     `(direct_ids, pools)`, где `pools = [{"pool_id", "members": set[int],
     "least_loaded": int|None}]`. Только active-серверы. Та же метрика нагрузки и
@@ -750,9 +750,14 @@ async def plan_routing_data(conn, plan_id: int) -> tuple[list[int], list[dict]]:
     )
     direct_ids = [int(r["server_id"]) for r in direct]
 
-    pool_rows = await conn.fetch(
-        "SELECT pool_id FROM plan_pools WHERE plan_id = $1", int(plan_id),
-    )
+    if pool_ids is not None:
+        pool_rows = await conn.fetch("""
+            SELECT id AS pool_id FROM server_pools WHERE id=ANY($1::int[])
+              AND (NOT $2::boolean OR coalesce(pool_kind,'server') NOT IN ('connection','lifeline'))
+            ORDER BY id
+        """,pool_ids,bool(config.SUB_POOL_V2_ENABLED))
+    else:
+        pool_rows = await conn.fetch("SELECT pool_id FROM plan_pools WHERE plan_id = $1",int(plan_id))
     pools: list[dict] = []
     for pr in pool_rows:
         pid = int(pr["pool_id"])
@@ -779,19 +784,19 @@ async def plan_routing_data(conn, plan_id: int) -> tuple[list[int], list[dict]]:
 
 
 async def resolve_servers_for_plan_sticky(
-    conn, plan_id: int, current_assigned,
+    conn, plan_id: int, current_assigned, *, pool_ids=None,
 ) -> list[int]:
     """Одноразовый липкий резолв для устройства: собирает `plan_routing_data` и
     зовёт `sticky_resolution`. В hot-loop (ресинк тарифа) НЕ использовать —
     там `plan_routing_data` тянется один раз на план, а `sticky_resolution`
     крутится per-device в питоне."""
-    direct_ids, pools = await plan_routing_data(conn, plan_id)
+    direct_ids, pools = await plan_routing_data(conn, plan_id, pool_ids=pool_ids)
     return sticky_resolution(current_assigned, direct_ids, pools)
 
 
 async def apply_hysteresis_filter(
     conn, plan_id: int, proposed_new_ids: list[int],
-    currently_assigned: list[int], device_id: str | None = None,
+    currently_assigned: list[int], device_id: str | None = None, *, pool_ids=None,
 ) -> list[int]:
     """Беклог 8.3.2: анти-ping-pong для ночного rebalance'а.
 
@@ -840,10 +845,10 @@ async def apply_hysteresis_filter(
                   ARRAY(SELECT server_id
                           FROM pool_servers
                          WHERE pool_id = pp.pool_id) AS server_ids
-             FROM plan_pools pp
-             JOIN server_pools sp ON sp.id = pp.pool_id
-            WHERE pp.plan_id = $1""",
-        int(plan_id),
+             FROM (SELECT pool_id FROM plan_pools WHERE plan_id=$1 AND $2::int[] IS NULL
+                   UNION ALL SELECT unnest($2::int[])) pp
+             JOIN server_pools sp ON sp.id = pp.pool_id""",
+        int(plan_id),pool_ids,
     )
     if not pool_rows:
         return list(proposed_new_ids)

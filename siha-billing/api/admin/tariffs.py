@@ -1,11 +1,19 @@
 """Клиенты → Тарифы. Все изменения условий и связей выполняются атомарно."""
+import asyncio
+import logging
+from uuid import UUID
+from typing import Literal
+
 import asyncpg
+from pydantic import Field, model_validator
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from api.admin._common import _is_authed, _need_login_json, audit_log
-from stores import tariffs
+from stores import tariffs, subscriptions
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/admin/api/plans", tags=["plans"])
 
@@ -20,6 +28,12 @@ FIELDS = {
     "devices": "Количество устройств должно быть целым числом от одного.",
     "price": "Укажите цену от 0 до 9 999 999 999,99 ₽ с точностью до копейки.",
     "pool_ids": "Проверьте выбранные пулы.",
+    "upgrade_proration_unit": "Выберите расчёт по часам, дням или секундам.",
+    "upgrade_proration_rounding": "Выберите правило округления доплаты.",
+    "order_ttl_minutes": "Срок заказа задаётся целым числом минут больше нуля.",
+    "referral_percent": "Укажите процент от 0 до 100 с точностью до сотых.",
+    "ticket_step": "Шаг билетов должен быть больше нуля.",
+    "promo_cooldown_seconds": "Интервал промокодов задаётся в секундах от нуля.",
     "tiers": "Укажите хотя бы один вариант цены.",
 }
 
@@ -49,12 +63,12 @@ async def change(request, data, model, operation, action):
         field = next((part for part in reversed(issue["loc"]) if part in FIELDS), None)
         return error(FIELDS.get(field, "Проверьте поля формы и обновите страницу."))
     try:
-        async with request.app.state.db.acquire() as conn:
+        async with asyncio.timeout(10), request.app.state.db.acquire() as conn:
             async with conn.transaction():
                 result = await operation(conn, value)
-                target = f"plan_id={result['id']}" if "id" in result else "trial"
-                await audit_log.log_action(conn, audit_log.admin_who(request), action,
-                                           target=target, details=result)
+                target = f"plan_id={result['id']}" if "id" in result else (
+                    "billing_settings" if "settings" in result else "trial")
+                await subscriptions.audit(conn,audit_log.admin_who(request),action,target,result)
         return {"status": "ok", **result}
     except tariffs.Conflict as exc:
         return error(str(exc), 409)
@@ -62,6 +76,9 @@ async def change(request, data, model, operation, action):
         return error("Тариф с таким названием уже есть.", 409)
     except asyncpg.ForeignKeyViolationError:
         return error("Есть связанные записи или пул удалён. Обновите список.", 409)
+    except Exception as exc:
+        log.error("settings action=%s cause=%s",action,type(exc).__name__)
+        return error("Сохранение не подтверждено. Обновите страницу.",503)
 
 
 @router.post("/save")
@@ -83,3 +100,71 @@ async def delete_plan(request: Request, data: dict):
 @router.post("/trial")
 async def save_trial(request: Request, data: dict):
     return await change(request, data, tariffs.Trial, tariffs.save_trial, "plan.trial")
+
+
+@router.post("/settings")
+async def save_settings(request: Request, data: dict):
+    return await change(request,data,tariffs.Settings,tariffs.save_settings,"billing.settings")
+
+
+class Action(tariffs.Input):
+    uid: int = Field(strict=True,gt=0,le=9223372036854775807)
+    operation: Literal["grant","renew","trial","quote","upgrade","down","cancel_down"]
+    request_id: UUID
+    sid: tariffs.Positive | None = None
+    plan_id: tariffs.Positive | None = None
+    tier: tariffs.Positive | None = None
+    revision: tariffs.Positive | None = None
+    keep: list[str] | None = None
+
+    @model_validator(mode="after")
+    def check_request(self):
+        if self.operation in ("grant","trial"):
+            if self.sid or (self.operation=="grant" and not self.plan_id):
+                raise ValueError("Неверный тариф")
+        elif not self.sid or not self.revision:
+            raise ValueError("Выберите подписку")
+        if self.operation in ("upgrade","down","quote","grant") and not self.tier:
+            raise ValueError("Укажите лимит")
+        return self
+
+
+@router.get("/subscriptions/{uid}")
+async def subscriptions_for_user(request: Request, uid: int):
+    if not _is_authed(request):
+        return _need_login_json()
+    try:
+        async with asyncio.timeout(8),request.app.state.db.acquire() as conn:
+            return {"status":"ok",**await subscriptions.overview(conn,uid)}
+    except subscriptions.Invalid as exc:
+        return error(str(exc),404)
+    except Exception as exc:
+        log.error("subscription list failed cause=%s",type(exc).__name__)
+        return error("Не удалось загрузить подписки.",503)
+
+
+@router.post("/subscriptions")
+async def subscription_action(request: Request, data: dict):
+    if not _is_authed(request):
+        return _need_login_json()
+    try:
+        action = Action.model_validate(data)
+    except ValidationError:
+        return error("Проверьте пользователя, тариф, тир и подписку.")
+    try:
+        async with asyncio.timeout(12),request.app.state.db.acquire() as conn:
+            if action.operation == "quote":
+                result = await subscriptions.quote(conn,action.uid,action.sid,action.tier)
+            else:
+                result = await subscriptions.execute(conn,actor=audit_log.admin_who(request),
+                                                     **action.model_dump())
+        return {"status":"ok","result":result}
+    except subscriptions.Invalid as exc:
+        return error(str(exc),409)
+    except (asyncpg.UniqueViolationError,asyncpg.ForeignKeyViolationError):
+        log.warning("subscription conflict uid=%s op=%s",action.uid,action.operation)
+        return error("Данные изменились. Обновите список подписок.",409)
+    except Exception as exc:
+        log.error("subscription request=%s op=%s cause=%s",action.request_id,action.operation,
+                  type(exc).__name__)
+        return error("Не удалось подтвердить результат. Обновите список перед повтором.",503)

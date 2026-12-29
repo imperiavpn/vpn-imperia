@@ -9,7 +9,7 @@
     коды, а история должна оставаться для аудита и кулдаун-проверки.
 
 Anti-abuse:
-  • Cooldown `config.PROMO_COOLDOWN_SECONDS` (default 6h) — один юзер может
+  • Cooldown `billing_settings.promo_cooldown_seconds` (default 6h) — один юзер может
     активировать ЛЮБОЙ код не чаще раза в 6 часов.
   • `pg_advisory_xact_lock(user_id)` — сериализует параллельные попытки
     от одного юзера, отсекает race «отправил код дважды в разные вкладки».
@@ -262,7 +262,7 @@ async def activate(conn, user_id: int, code_input: str) -> dict:
     if not normalized or not _MANUAL_RE.match(normalized):
         raise PromoError("bad_format", "Введи промокод (латиница A-Z и цифры)")
 
-    cooldown = int(getattr(config, "PROMO_COOLDOWN_SECONDS", 6 * 3600))
+    cooldown = await conn.fetchval("SELECT promo_cooldown_seconds FROM billing_settings WHERE id=1")
 
     async with conn.transaction():
         # 1. Advisory lock — сериализуем параллельные попытки одного user_id.
@@ -398,7 +398,7 @@ async def create_partner_code(conn, owner_user_id: int, *, code: str | None = No
 
 
 async def create_gift_code(conn, *, code: str | None = None, until,
-                           grant_plan_id: int, max_uses: int | None = None,
+                           grant_plan_id: int, max_uses: int | None = None, grant_days=None, grant_devices=None,
                            created_by: str = "admin") -> str:
     """Создать подарочный код (kind='gift', админский) с ФИКСИРОВАННОЙ датой окончания.
     `until` (datetime) — и валидность кода, и дата окончания выданного устройства (тот же
@@ -408,7 +408,16 @@ async def create_gift_code(conn, *, code: str | None = None, until,
         raise ValueError("Укажите дату окончания подарочного кода")
     if not grant_plan_id:
         raise ValueError("Выберите бонус-тариф для подарочного кода")
-    ok = await conn.fetchval("SELECT 1 FROM plans WHERE id = $1", int(grant_plan_id))
+    ok = await conn.fetchrow("SELECT price_tiers,billing_period FROM plans WHERE id=$1",int(grant_plan_id))
+    if ok and ok["billing_period"]=="term":
+        from stores.subscriptions import unpack
+        tiers = unpack(ok["price_tiers"])
+        if grant_devices is None:
+            grant_devices = min(map(int,tiers))
+        if type(grant_devices) is not int or str(grant_devices) not in tiers:
+            raise ValueError("Выберите доступный тир подарка.")
+    if grant_days is not None and (type(grant_days) is not int or not 0<grant_days<=2147483647):
+        raise ValueError("Срок подарка задаётся целым числом дней больше нуля.")
     if not ok:
         raise ValueError("Выбранный бонус-тариф не найден")
     normalized = validate_manual(code) if code else generate_code()
@@ -417,9 +426,9 @@ async def create_gift_code(conn, *, code: str | None = None, until,
     try:
         await conn.execute(
             """INSERT INTO promo_codes
-                  (code, kind, grant_plan_id, bonus_amount, max_uses, expires_at, created_by)
-               VALUES ($1, 'gift', $2, NULL, $3, $4, $5)""",
-            normalized, int(grant_plan_id), max_uses, until, created_by,
+                  (code, kind, grant_plan_id, bonus_amount, max_uses, expires_at, created_by,grant_days,grant_devices)
+               VALUES ($1, 'gift', $2, NULL, $3, $4, $5,$6,$7)""",
+            normalized, int(grant_plan_id), max_uses, until, created_by, grant_days,grant_devices,
         )
     except Exception as e:
         if "duplicate" in str(e).lower() or "unique" in str(e).lower():
@@ -496,7 +505,7 @@ async def validate_gift_code(conn, user_id: int, code_input: str) -> dict:
     from datetime import datetime
     ncode = normalize(code_input)
     row = await conn.fetchrow(
-        "SELECT expires_at, "
+        "SELECT expires_at, grant_days, "
         "  (max_uses IS NOT NULL AND current_uses >= max_uses) AS exhausted, "
         "  (expires_at IS NOT NULL AND expires_at <= NOW()) AS expired "
         "FROM promo_codes WHERE code = $1 AND kind = 'gift'", ncode)
@@ -508,7 +517,7 @@ async def validate_gift_code(conn, user_id: int, code_input: str) -> dict:
         raise PromoError("exhausted", "Все активации промокода уже использованы.")
     until = row["expires_at"]
     ua = until if getattr(until, "tzinfo", None) else until.replace(tzinfo=UTC)
-    days = max(1, (ua - utc_now()).days)
+    days = row["grant_days"] or max(1, (ua - utc_now()).days)
     return {"code": ncode, "days": days, "until": ua}
 
 
@@ -560,7 +569,7 @@ async def activate_partner_code(conn, user_id: int, code_input: str, *,
     from stores import device_service, users_store
 
     normalized = normalize(code_input)
-    cooldown = int(getattr(config, "PROMO_COOLDOWN_SECONDS", 6 * 3600))
+    cooldown = await conn.fetchval("SELECT promo_cooldown_seconds FROM billing_settings WHERE id=1")
     # Тариф / дни / приёмник — из КАРТОЧКИ ТАРИФА (роль 'promo'), не из config.
     bonus_plan = await users_store.get_bonus_plan(conn, "promo")
     if not bonus_plan or int(bonus_plan["bonus_days"]) <= 0:
@@ -648,7 +657,7 @@ async def activate_gift_code(conn, user_id: int, code_input: str, *,
     from stores import device_service
 
     normalized = normalize(code_input)
-    cooldown = int(getattr(config, "PROMO_COOLDOWN_SECONDS", 6 * 3600))
+    cooldown = await conn.fetchval("SELECT promo_cooldown_seconds FROM billing_settings WHERE id=1")
 
     async with conn.transaction():
         await db.lock_user(conn, int(user_id))
@@ -667,7 +676,7 @@ async def activate_gift_code(conn, user_id: int, code_input: str, *,
                 WHERE code = $1 AND kind = 'gift'
                   AND (max_uses IS NULL OR current_uses < max_uses)
                   AND (expires_at IS NULL OR expires_at > NOW())
-              RETURNING grant_plan_id, expires_at""", normalized)
+              RETURNING grant_plan_id, expires_at, grant_days, grant_devices""", normalized)
         if not row:
             ex = await conn.fetchrow(
                 "SELECT (expires_at IS NOT NULL AND expires_at <= NOW()) AS expired "
@@ -684,17 +693,32 @@ async def activate_gift_code(conn, user_id: int, code_input: str, *,
                 "UPDATE promo_codes SET current_uses = current_uses - 1 WHERE code = $1",
                 normalized)
             raise PromoError("invalid", "Подарочный код настроен неверно (нет тарифа/даты).")
-        try:
-            await conn.execute(
-                """INSERT INTO user_promo_activations (user_id, code, bonus_credited)
-                   VALUES ($1, $2, 0)""", int(user_id), normalized)
-        except Exception as e:
-            if "duplicate" in str(e).lower() or "unique" in str(e).lower():
-                await conn.execute(
-                    "UPDATE promo_codes SET current_uses = current_uses - 1 WHERE code = $1",
-                    normalized)
-                raise PromoError("already", "Ты уже активировал этот промокод.") from e
-            raise
+        used = await conn.fetchval("""
+            INSERT INTO user_promo_activations(user_id,code,bonus_credited)
+            VALUES($1,$2,0) ON CONFLICT DO NOTHING RETURNING TRUE
+        """,int(user_id),normalized)
+        if not used:
+            raise PromoError("already","Этот промокод уже использован.")
+        if await conn.fetchval("SELECT billing_period='term' FROM plans WHERE id=$1",grant_plan_id):
+            from stores import subscriptions
+            from uuid import uuid4
+            sid = None
+            if extend_device_id:
+                sid = await conn.fetchval("""
+                    SELECT id FROM subscriptions WHERE device_id=$1 AND user_id=$2 AND plan_id=$3
+                """,extend_device_id,user_id,grant_plan_id)
+                if not sid:
+                    raise PromoError("invalid","Выберите свою подписку на этот тариф.")
+            try:
+                result = await subscriptions.execute(conn,uid=user_id,operation="gift",
+                    plan_id=grant_plan_id,sid=sid,tier=row["grant_devices"],gift_days=row["grant_days"],
+                    gift_until=None if row["grant_days"] else until,os=os,
+                    actor=f"user:{user_id}",request_id=uuid4())
+            except subscriptions.Invalid as exc:
+                raise PromoError("invalid",str(exc)) from exc
+            did = await conn.fetchval("SELECT device_id FROM subscriptions WHERE id=$1",result["id"])
+            return dict(status="ok",days=row["grant_days"] or max(1,(until-utc_now()).days),
+                        device_id=did,extended=bool(sid),sub_url=await device_service._sub_url(did,conn))
         conv = await conn.fetchval(
             "SELECT bonus_convert_to_plan_id FROM plans WHERE id = $1", int(grant_plan_id))
         _now = utc_now()
@@ -730,7 +754,7 @@ async def list_active(conn, limit: int = 500) -> list[dict]:
     """Активные + истёкшие/исчерпанные (пока cleanup не удалил).
     Сортировка: свежие сверху. Отдельная колонка `status` = live / exhausted / expired."""
     rows = await conn.fetch(
-        """SELECT code, bonus_amount, max_uses, current_uses, expires_at,
+        """SELECT code, kind, grant_days, grant_devices, bonus_amount, max_uses, current_uses, expires_at,
                   created_at, created_by,
                   (max_uses IS NOT NULL AND current_uses >= max_uses)    AS is_exhausted,
                   (expires_at IS NOT NULL AND expires_at <= NOW())       AS is_expired
@@ -749,7 +773,8 @@ async def list_active(conn, limit: int = 500) -> list[dict]:
             status = "live"
         out.append({
             "code":         r["code"],
-            "bonus_amount": float(r["bonus_amount"]),
+            "bonus_amount": float(r["bonus_amount"] or 0),
+            "kind":r["kind"],"grant_days":r["grant_days"],"grant_devices":r["grant_devices"],
             "max_uses":     int(r["max_uses"]) if r["max_uses"] else None,
             "current_uses": int(r["current_uses"]),
             "expires_at":   r["expires_at"].isoformat() if r["expires_at"] else None,

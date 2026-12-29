@@ -288,21 +288,124 @@
             <div><h3>Пробный доступ</h3><p id="tf-trial-summary"></p></div>
           </div>
           <div class="tf-actions">
-            <button type="button" id="tf-trial-switch" role="switch" aria-label="Пробный доступ" aria-checked="false"></button>
+            <div data-admin-help="Один пробный период на аккаунт, без автопродления. Если выключить, новые пробные подписки не выдаются. Уже выданные действуют до конца срока.">
+              <button type="button" id="tf-trial-switch" role="switch" aria-label="Пробный доступ" aria-checked="false"></button>
+            </div>
             <button type="button" aria-controls="tf-trial-form" aria-expanded="false" id="tf-trial-edit">Настроить</button>
           </div>
         </div>
         <form id="tf-trial-form" hidden>
           <div class="tf-grid">
-            <label>Срок, дней<input name="duration_days" type="number" min="1" max="2147483647" required></label>
-            <label>Цена, руб.<input name="price" type="text" inputmode="decimal" placeholder="0" required></label>
-            <label>Лимит устройств<input name="device_limit" type="number" min="1" max="2147483647" required></label>
+            <div data-admin-help="Сколько дней действует пробная подписка с момента выдачи. Минимум 1 день. Чтобы остановить выдачу, выключите пробный доступ.">
+              <label for="tf-trial-form-duration-days">Срок пробного доступа, дней</label>
+              <input id="tf-trial-form-duration-days" name="duration_days" type="number" min="1" max="2147483647" required>
+            </div>
+            <div data-admin-help="0 ₽ — один бесплатный пробный период. При цене выше нуля доступ откроется только после подтверждения оплаты. Повторно получить пробный доступ нельзя.">
+              <label for="tf-trial-form-price">Цена пробного доступа, ₽</label>
+              <input id="tf-trial-form-price" name="price" type="text" inputmode="decimal" placeholder="0" required>
+            </div>
+            <div data-admin-help="Сколько устройств можно привязать к пробной подписке. Минимум 1 устройство, безлимитного варианта нет.">
+              <label for="tf-trial-form-device-limit">Лимит устройств</label>
+              <input id="tf-trial-form-device-limit" name="device_limit" type="number" min="1" max="2147483647" required>
+            </div>
           </div>
-          <fieldset><legend>Пулы серверов</legend><div class="tf-pool-list"></div></fieldset>
+          <fieldset data-admin-help="Отметьте группы серверов, доступные клиенту. Без выбранных пулов настройки можно сохранить, но доступа к серверам не будет."><legend>Пулы серверов</legend><div class="tf-pool-list"></div></fieldset>
           <p role="alert"></p>
           <div class="tf-actions"><button type="button" data-cancel>Отмена</button><button type="submit" class="tf-primary">Сохранить пробный доступ</button></div>
         </form>
       </article>
+      <div class="tf-tools">
+        <details id="tf-access">
+          <summary>Подписки клиентов</summary>
+          <p class="tf-explainer">Введите ID клиента, чтобы посмотреть его подписки, выдать или продлить доступ и изменить лимит устройств. Эти же действия доступны в карточке клиента.</p>
+          <form id="tf-lookup" class="tf-line">
+            <div data-admin-help="Введите числовой ID из списка «Клиенты». Нужен ID аккаунта, а не номер подписки, телефон или имя пользователя. Нажмите «Показать».">
+              <label for="tf-lookup-uid">ID клиента</label>
+              <input id="tf-lookup-uid" name="uid" inputmode="numeric" pattern="[1-9][0-9]*" required placeholder="ID из списка клиентов">
+            </div>
+            <button type="submit">Показать</button>
+          </form>
+          <div id="tf-owner"></div>
+          <div id="tf-access-notice" role="status" aria-live="polite"></div>
+          <div id="tf-access-list"></div>
+        </details>
+        <details id="tf-settings">
+          <summary>Настройки биллинга</summary>
+          <form id="tf-billing">
+            <h3>Заказы и промокоды</h3>
+            <p>Срок жизни заказа будет применяться после подключения оплаты на этапе №4.2.</p>
+            <div class="tf-pair">
+              <div data-admin-help="Столько минут действует счёт, сохраняются резерв реферальных средств и рассчитанная цена апгрейда. Затем заказ автоматически отменяется (expired), резерв снимается. Минимум 1 минута.">
+                <label for="tf-billing-order-ttl-minutes">Срок жизни неоплаченного заказа, мин</label>
+                <input id="tf-billing-order-ttl-minutes" name="order_ttl_minutes" type="number" min="1" required>
+              </div>
+              <div data-admin-help="Сколько секунд один клиент должен ждать после успешной активации промокода.&#10;0 — пауза отключена, следующий промокод можно активировать без ожидания.">
+                <label for="tf-billing-promo-cooldown-seconds">Пауза между активациями промокодов, сек</label>
+                <input id="tf-billing-promo-cooldown-seconds" name="promo_cooldown_seconds" type="number" min="0" max="2147483647" aria-describedby="tf-pause-value" required>
+                <output id="tf-pause-value" for="tf-billing-promo-cooldown-seconds" aria-live="polite"></output>
+              </div>
+              <div data-admin-help="Остаток текущего периода считают в часах, днях или секундах. При почасовом расчёте с округлением вниз за 2 ч 40 мин клиент доплатит за 2 часа. Если осталось меньше часа, нужно продлить подписку на новый лимит.">
+                <label for="tf-billing-upgrade-proration-unit">Шаг расчёта доплаты за апгрейд</label>
+                <select id="tf-billing-upgrade-proration-unit" name="upgrade_proration_unit" required>
+                    <option value="hour">Почасовая</option>
+                    <option value="day">Посуточная</option>
+                    <option value="second">Посекундная</option>
+                  </select>
+              </div>
+              <div data-admin-help="Сначала округляется остаток времени, затем сумма до копейки. За 1 ч 30 мин при почасовом шаге вниз получится 1 час, математически или вверх — 2 часа.&#10;Вниз — в пользу клиента, вверх — в пользу сервиса. При нуле апгрейд недоступен.">
+                <label for="tf-billing-upgrade-proration-rounding">Округление доплаты</label>
+                <select id="tf-billing-upgrade-proration-rounding" name="upgrade_proration_rounding" required>
+                    <option value="client">В пользу клиента — вниз</option>
+                    <option value="half_up">Математическое</option>
+                    <option value="service">В пользу сервиса — вверх</option>
+                  </select>
+              </div>
+            </div>
+            <p class="tf-hint">Округление применяется дважды — к оставшемуся времени и к сумме в копейках. При нулевой доплате апгрейд недоступен.</p>
+            <h3>Реферальные средства и билеты</h3>
+            <p class="tf-hint">Условия для этапа №4.2. Начисления и розыгрыши ещё не запущены.</p>
+            <div class="tf-active" data-admin-help="Клиент получает вознаграждение за оплаты приглашённых им людей. Если снять галочку, новые бонусы и проценты начисляться не будут.">
+              <label><input type="checkbox" id="tf-billing-referral-enabled" name="referral_enabled">Реферальная программа</label>
+            </div>
+            <div class="tf-pair">
+              <div data-admin-help="Разовая сумма для пригласившего за первый отдельный платёж приглашённого выше порога. 0 ₽ отключает этот бонус. Процент от оплат задаётся отдельно.">
+                <label for="tf-billing-first-bonus">Бонус за первый платёж, ₽</label>
+                <input id="tf-billing-first-bonus" name="first_bonus" type="number" min="0" step="0.01" required>
+              </div>
+              <div data-admin-help="Порог разового бонуса. При пороге 100 ₽ платёж 100 ₽ не подходит, а 100,01 ₽ подходит. Мелкие платежи не складываются. При 0 ₽ подходит любая положительная оплата деньгами.">
+                <label for="tf-billing-first-threshold">Платёж строго больше, ₽</label>
+                <input id="tf-billing-first-threshold" name="first_threshold" type="number" min="0" step="0.01" required>
+              </div>
+              <div data-admin-help="Доля каждой фактической оплаты приглашённого, которую получит пригласивший. Сумма, оплаченная бонусами, не учитывается. 0% отключает процентные начисления.">
+                <label for="tf-billing-referral-percent">Процент от оплат, %</label>
+                <input id="tf-billing-referral-percent" name="referral_percent" type="number" min="0" max="100" step="0.01" required>
+              </div>
+              <div data-admin-help="При включённом накоплении в открытом тираже каждая полная сумма шага даёт ещё один билет. Например, при шаге 100 ₽ за 250 ₽ начислят 2 билета, 50 ₽ останутся в накоплении. Ноль недопустим, минимум 0,01 ₽.">
+                <label for="tf-billing-ticket-step">Шаг накопления билета, ₽</label>
+                <input id="tf-billing-ticket-step" name="ticket_step" type="number" min="0.01" step="0.01" required>
+              </div>
+            </div>
+            <div class="tf-active" data-admin-help="Разрешает оплачивать заказы с реферального баланса. Если снять галочку, тратить эти средства нельзя, даже когда тираж не идёт.">
+              <label><input type="checkbox" id="tf-billing-allow-referral-spend" name="allow_referral_spend">Разрешить тратить реферальные средства</label>
+            </div>
+            <div class="tf-active" data-admin-help="Временно запрещает тратить реферальные средства, пока идёт тираж. Если снять галочку, во время тиража действует общее разрешение на оплату с реферального баланса.">
+              <label><input type="checkbox" id="tf-billing-block-spend-during-draw" name="block_spend_during_draw">Запретить трату во время тиража</label>
+            </div>
+            <p role="alert"></p>
+            <button class="tf-primary" type="submit" disabled>Сохранить настройки</button>
+          </form>
+        </details>
+      </div>
+      <dialog id="tf-decision" aria-labelledby="tf-decision-title">
+        <h3 id="tf-decision-title"></h3>
+        <p id="tf-decision-text"></p>
+        <div id="tf-preserve"></div>
+        <p role="alert"></p>
+        <div class="tf-actions">
+          <button type="button" data-cancel>Отмена</button>
+          <button type="button" class="tf-primary" id="tf-apply">Подтвердить</button>
+        </div>
+      </dialog>
       <div id="plans-list" aria-live="polite"></div>
 
       <dialog id="tf-editor" aria-labelledby="tf-title">
@@ -313,16 +416,38 @@
           </header>
           <div class="tf-fields">
             <div class="tf-bar">
-              <label class="tf-name">Название<input name="name" maxlength="100" placeholder="Название тарифа" required autofocus></label>
-              <label class="tf-active"><input type="checkbox" name="is_active" checked> Активен</label>
-              <label class="tf-active" title="Только по промокоду или по решению администратора"><input type="checkbox" name="is_private"> Приватный</label>
+              <div class="tf-name" data-admin-help="Как тариф будет называться в списке и при выборе подписки. Обязательное поле, до 100 символов.">
+                <label for="tf-form-name">Название тарифа</label>
+                <input id="tf-form-name" name="name" maxlength="100" placeholder="Название тарифа" required autofocus>
+              </div>
+              <div class="tf-active" data-admin-help="Включите, чтобы предлагать тариф для новых подписок. Если выключить, тариф исчезнет из выбора, уже выданные периоды сохранятся.">
+                <label><input type="checkbox" id="tf-form-is-active" name="is_active" checked>Активен</label>
+              </div>
+              <div class="tf-active" data-admin-help="Приватный тариф скрыт в каталоге сайта и бота, но доступен по промокоду и для ручной выдачи. Если снять галочку, активный тариф станет публичным.">
+                <label><input type="checkbox" id="tf-form-is-private" name="is_private">Приватный</label>
+              </div>
             </div>
-            <label>Описание<textarea name="description" rows="2" maxlength="10000" placeholder="Необязательно"></textarea></label>
+            <div data-admin-help="Кратко опишите условия и преимущества тарифа. Если оставить пустым, тариф будет без описания.">
+              <label for="tf-form-description">Описание</label>
+              <textarea id="tf-form-description" name="description" rows="2" maxlength="10000" placeholder="Необязательно"></textarea>
+            </div>
             <div class="tf-grid">
-              <label>Срок, дней<input name="duration_days" type="number" min="1" max="2147483647" placeholder="30" required></label>
-              <label>Трафик за срок, ГБ<input name="data_quota_gb" inputmode="decimal" placeholder="Безлимит"></label>
-              <label>Билеты розыгрыша<input name="base_tickets" type="number" min="0" max="2147483647" value="0" required></label>
-              <label>Порядок сортировки<input name="sort_order" type="number" min="-2147483648" max="2147483647" value="0" required></label>
+              <div data-admin-help="Продолжительность одного периода подписки в днях. Минимум 1 день. При продлении новый период добавляется к оставшемуся сроку.">
+                <label for="tf-form-duration-days">Срок действия, дней</label>
+                <input id="tf-form-duration-days" name="duration_days" type="number" min="1" max="2147483647" placeholder="30" required>
+              </div>
+              <div data-admin-help="Общий лимит трафика всех устройств за период. При исчерпании доступ приостанавливается до нового периода. Пустое поле или 0 — безлимит, если у варианта устройств нет своего лимита.">
+                <label for="tf-form-data-quota-gb">Трафик за период, ГБ</label>
+                <input id="tf-form-data-quota-gb" name="data_quota_gb" inputmode="decimal" placeholder="Безлимит">
+              </div>
+              <div data-admin-help="Сколько билетов даёт покупка тарифа при открытом тираже. 0 — без базовых билетов. Накопительные билеты считаются отдельно. Без активного розыгрыша билеты не начисляются.">
+                <label for="tf-form-base-tickets">Базовые билеты розыгрыша</label>
+                <input id="tf-form-base-tickets" name="base_tickets" type="number" min="0" max="2147483647" value="0" required>
+              </div>
+              <div data-admin-help="Чем меньше число, тем выше тариф в списке. 0 — обычное значение между отрицательными и положительными. При равных значениях первым идёт меньший ID.">
+                <label for="tf-form-sort-order">Порядок сортировки</label>
+                <input id="tf-form-sort-order" name="sort_order" type="number" min="-2147483648" max="2147483647" value="0" required>
+              </div>
             </div>
             <fieldset>
               <legend>Устройства, цены и трафик</legend>
@@ -330,7 +455,7 @@
               <div id="tf-tiers"></div>
               <button id="tf-add-tier" type="button">＋ Добавить вариант</button>
             </fieldset>
-            <fieldset><legend>Пулы серверов</legend><div class="tf-pool-list"></div></fieldset>
+            <fieldset data-admin-help="Отметьте группы серверов, доступные клиенту. Без выбранных пулов настройки можно сохранить, но доступа к серверам не будет."><legend>Пулы серверов</legend><div class="tf-pool-list"></div></fieldset>
             <p role="alert"></p>
           </div>
           <footer class="tf-actions">
@@ -1116,7 +1241,7 @@
       <div class="mb-3 hidden" id="pc-gift-wrap">
         <div class="grid md:grid-cols-2 gap-3">
           <label class="text-sm block">
-            <span class="text-gray-400 text-xs uppercase tracking-wider">Действует до (дата окончания устройства)</span>
+            <span class="text-gray-400 text-xs uppercase tracking-wider">Активировать до (включительно)</span>
             <input id="pc-gift-until" type="date" class="w-full mt-1 bg-black/60 border border-gray-700 rounded-lg px-3 py-2 text-sm">
           </label>
           <label class="text-sm block">
@@ -1124,7 +1249,11 @@
             <select id="pc-grant-plan" class="w-full mt-1 bg-black/60 border border-gray-700 rounded-lg px-3 py-2 text-sm"><option value="">— загрузка… —</option></select>
           </label>
         </div>
-        <p class="text-[11px] text-gray-500 mt-1">Кто активирует — получит бонус-устройство, которое закончится в эту дату (Рамадан/Курбан-байрам). Приёмник после окончания — из карточки выбранного тарифа.</p>
+        <div class="grid md:grid-cols-2 gap-3 mt-2">
+          <label>Устройства<select id="pc-tier" class="w-full bg-black/60 rounded-lg p-2"></select></label>
+          <label>Срок после активации, дней<input type="number" min="1" id="pc-days" placeholder="До даты окончания кода" class="w-full bg-black/60 rounded-lg p-2"></label>
+        </div>
+        <p class="text-xs text-gray-400 mt-2">Если срок не задан, подарок действует до конца указанной даты. Для продления нужны тот же тариф и лимит устройств.</p>
       </div>
       <button onclick="pcCreate()" class="bg-green-600 hover:bg-green-500 px-4 py-2 rounded-lg text-sm font-semibold"><i class="fa-solid fa-paper-plane mr-1"></i> Создать</button>
       <div id="pc-result" class="mt-3 text-sm"></div>
@@ -1707,12 +1836,14 @@
   </div>
 </div>
 
-<link rel="stylesheet" href="/admin/static/tariffs.css?v=2">
+<link rel="stylesheet" href="/admin/static/admin_help.css?v=1">
+<link rel="stylesheet" href="/admin/static/tariffs.css?v=terms41h">
 <script src="/admin/static/time.js?v=1" defer></script>
-<script src="/admin/static/tariffs.js?v=2" defer></script>
+<script src="/admin/static/admin_help.js?v=1" defer></script>
+<script src="/admin/static/tariffs.js?v=terms41h" defer></script>
 <link rel="stylesheet" href="/admin/static/owner.css?v=6">
 <script src="/admin/static/owner.js?v=8" defer></script>
 <link rel="stylesheet" href="/admin/static/node_presets.css?v=5">
 <script src="/admin/static/node_presets.js?v=9" defer></script>
-<script src="/admin/static/admin_dashboard.js?v=utc1" defer></script>
+<script src="/admin/static/admin_dashboard.js?v=terms41" defer></script>
 </body></html>

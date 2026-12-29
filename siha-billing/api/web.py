@@ -1211,6 +1211,9 @@ async def _hwid_gate(pool, device_id: str, fp: dict, *, cap_override: int = 0
                         fp["device_model"], fp["app_version"], fp["os_version"],
                         device_id,
                     )
+                    if bound_at is None and cap_override:
+                        current = await conn.fetchval("SELECT hwid FROM devices WHERE id=$1",device_id)
+                        return (current != hwid, current, None)
                     metrics.sub_hwid_total.labels(result="bound").inc()
                     # первый слот (одиночный замок)
                     return (False, hwid, _slot_ev(1, bound_at))
@@ -1259,9 +1262,15 @@ async def _hwid_gate(pool, device_id: str, fp: dict, *, cap_override: int = 0
             _new_count = None   # новый слот → число hwid ПОСЛЕ регистрации
             _bound_at = None    # момент привязки слота (ключ дедупа уведомления)
             async with conn.transaction():
-                await conn.execute(
-                    "SELECT 1 FROM devices WHERE id = $1 FOR UPDATE", device_id,
-                )
+                if cap_override and row["bp"]=="term":
+                    current_cap = await conn.fetchval(
+                        "SELECT user_count FROM devices WHERE id = $1 FOR UPDATE",device_id)
+                    if current_cap!=cap:
+                        return (True,None,None)
+                else:
+                    await conn.execute(
+                        "SELECT 1 FROM devices WHERE id = $1 FOR UPDATE", device_id,
+                    )
                 rows = await conn.fetch(
                     "SELECT hwid FROM device_hwids WHERE device_id = $1", device_id,
                 )
@@ -1314,7 +1323,7 @@ async def _hwid_gate(pool, device_id: str, fp: dict, *, cap_override: int = 0
                     _slot_ev(_new_count, _bound_at) if _new_count else None)
     except Exception as e:  # noqa: BLE001 — HWID не должен ронять выдачу
         log.warning("HWID gate для %s не удался: %s", device_id, e)
-        return (False, None, None)
+        return (bool(cap_override), None, None)
 
 
 async def _hwid_record_mismatch(pool, device_id: str) -> None:
@@ -1787,6 +1796,13 @@ async def _sub_servers_filter(device: dict, device_id: str) -> tuple[set[int] | 
     тарифа серверов в `assigned_server_ids` (временно выключенные ЧЛЕНЫ при этом
     сохраняются — они в member); «backfill» — резолвит least-loaded ОДИН раз и
     пишет, дальше держим стабильно (НЕ ребалансим на каждый /sub)."""
+    if device.get("period_pools") is not None:
+        # Only the confirmed destinations of this period, including trials without plan_id.
+        # A partial sync must never expand an empty set to all active servers.
+        assigned = set(device["assigned_server_ids"] or [])
+        if device["term_sync"] == "partial":
+            assigned.intersection_update(device["synced_server_ids"] or [])
+        return assigned, False
     plan_id = device["plan_id"]
     member: set[int] | None = None
     if plan_id:
@@ -1977,6 +1993,10 @@ async def _pool_connection_profiles(device, device_id: str, email: str, kind: st
         # ПАРНЫЕ (split) пулы — только при SUB_POOL_SPLIT_ENABLED (иначе инертны).
         split_pools = (await pool_store.get_split_pools_for_plan(conn, int(device["plan_id"]))
                        if config.SUB_POOL_SPLIT_ENABLED else [])
+    if device.get("period_pools") is not None:
+        allowed = set(device["period_pools"])
+        pools = [p for p in pools if p["pool"]["id"] in allowed]
+        split_pools = [p for p in split_pools if p["pool"]["id"] in allowed]
     if not pools and not split_pools:
         return []
     served = served_ids or set()
@@ -2330,21 +2350,33 @@ async def get_subscription(request: Request, device_id: str):
     необработанная ошибка основного пути (транзиентный сбой БД/xray/Redis на
     cache-miss) → fail-soft на последнюю известную конфигурацию (кэш/БД/stub)."""
     try:
-        return await _get_subscription_impl(request, device_id)
+        access = await sub_cache.term_access(request.app.state.db,device_id)
+    except Exception as exc:
+        log.error("subscription access unavailable cause=%s",type(exc).__name__)
+        return Response(status_code=503,headers={"Cache-Control":"no-store"})
+    try:
+        return await _get_subscription_impl(request, device_id, access=access)
     except Exception:
         log.exception("/sub %s — необработанная ошибка, fail-soft на кэш", device_id)
         try:
             metrics.sub_requests_total.labels(status="error_fallback").inc()
         except Exception:
             pass
+        if access is not None:
+            return Response(status_code=503,headers={"Cache-Control":"no-store"})
         return await _sub_failsoft_response(request, device_id)
 
 
-async def _get_subscription_impl(request: Request, device_id: str, warm: bool = False):
+async def _get_subscription_impl(request: Request, device_id: str, warm: bool = False, *, access=None):
     # warm=True — ФОНОВАЯ пересборка кэша (Phase 3e): НЕ клиентский запрос, а разогрев.
     # Строим конфиг и пишем кэш, но пропускаем ВСЕ клиентские побочки: телеметрию, HWID-
     # гейт/регистрацию, IP-трекинг/лимит, чарджбэк-энфорс, ленивую активацию/списание,
     # GC, короткую миграцию, уведомления. cached форсим в None (ниже) → идём прямо в билд.
+    if warm:
+        access = await sub_cache.term_access(request.app.state.db,device_id)
+    if access is not None and not access["allowed"]:
+        return Response(status_code=403,headers={"Cache-Control":"no-store"})
+    revision = access["revision"] if access else None
     real_ip = _real_ip(request)
     # Этап исследования: пишем сырьё о запросе (UA/IP/URL/заголовки) в фоне.
     # ДО любого return (cache-hit, stub, locked) — чтобы в ленту попадал
@@ -2422,7 +2454,7 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
     # fp (отпечаток устройства) используем и для уведомлений о подключении ниже.
     bound_hwid = None
     fp = None
-    if not warm and config.SUB_HWID_ENABLED and (not sub_is_debug or debug_dev_limit):
+    if not warm and (access is not None or config.SUB_HWID_ENABLED) and (not sub_is_debug or debug_dev_limit):
         fp = _hwid_fingerprint(request)
         # No-HWID блок (анти-«взломанный клиент / curl»): запрос без x-hwid и без
         # байпаса → ФЕЙКОВЫЙ конфиг (stub на 127.0.0.1) + announce «приложение не
@@ -2444,7 +2476,7 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
                 expires_at_unix=None, stopped=True, request=request,
                 announce_override=announce)
         deny, bound_hwid, slot_event = await _hwid_gate(
-            request.app.state.db, device_id, fp, cap_override=debug_dev_limit)
+            request.app.state.db, device_id, fp, cap_override=access["tier"] if access else debug_dev_limit)
         if deny:
             metrics.sub_hwid_total.labels(result="mismatch").inc()
             log.warning(
@@ -2453,7 +2485,7 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
                 fp["device_os"], fp["device_model"], config.SUB_HWID_ENFORCE,
             )
             await _hwid_record_mismatch(request.app.state.db, device_id)
-            if config.SUB_HWID_ENFORCE:
+            if access or config.SUB_HWID_ENFORCE:
                 metrics.sub_hwid_total.labels(result="blocked").inc()
                 metrics.sub_requests_total.labels(status="hwid_blocked").inc()
                 return await _hwid_block_response(request)
@@ -2523,6 +2555,8 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
     # warm (фоновая пересборка) ВСЕГДА строит заново (cached=None) → пропускает
     # fresh/stale/serve-stale и идёт прямо в билд, чтобы перезаписать кэш свежим телом.
     cached = None if (warm or (sub_is_debug and debug_no_cache)) else await sub_cache.get_cached_response(device_id)
+    if cached and not sub_cache.valid_term_entry(cached,access):
+        cached = None
     # Phase 3 (SWR): запись бывает fresh / stale (soft-флаш «пометить несвежей, держать как
     # last-good») / miss. fresh → отдаём сразу (горячий путь, панель не трогаем). stale →
     # держим как _prev (serve-stale, если пересборка ниже не удастся) и пересобираем. JSON
@@ -2597,7 +2631,7 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
         # не падает из-за пробуждения; device ниже читается уже в пост-состоянии.
         # warm (фоновая пересборка) НИКОГДА не активирует/не списывает (риск двойного
         # списания) — только строит конфиг уже-активной подписки.
-        if not warm and config.DEFERRED_ACTIVATION_ENABLED and not sub_is_debug:
+        if not access and not warm and config.DEFERRED_ACTIVATION_ENABLED and not sub_is_debug:
             try:
                 _w = await conn.fetchrow(
                     "SELECT d.activated_at, "
@@ -2642,6 +2676,10 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
             SELECT d.id, d.short_id, d.device_short, d.name, d.user_id, d.key_string,
                    d.links_updated_at, d.plan_id, d.expires_at,
                    d.assigned_server_ids, d.synced_server_ids, d.cdn_front_id,
+                   sub.sync_state AS term_sync, sub.revision AS access_revision,
+                   CASE WHEN sub.id IS NOT NULL THEN ARRAY(
+                     SELECT pool_id FROM subscription_period_pools WHERE period_id=sub.active_period_id)
+                     END AS period_pools,
                    d.client_uuid,
                    COALESCE(d.is_paused, FALSE) AS is_paused,
                    COALESCE(p.sub_format, 'plain') AS sub_format,
@@ -2660,6 +2698,7 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
                    -- (заодно один консистентный снимок вместо двух чтений).
                    COALESCE(u.subscription_stopped, FALSE) AS subscription_stopped
             FROM devices d JOIN users u ON u.user_id = d.user_id
+            LEFT JOIN subscriptions sub ON sub.device_id=d.id
             LEFT JOIN plans p ON p.id = d.plan_id
             WHERE d.id = $1
         """, device_id)
@@ -2805,6 +2844,8 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
     # отсекаем (иначе «висит»); sub_changed=True → форсим рефреш ссылок ниже, чтобы
     # кэш обновился в течение TTL, а не завис на час. None = легаси (все серверы).
     sub_filter, sub_changed = await _sub_servers_filter(device, device_id)
+    if access and (not sub_filter or device["access_revision"]!=revision):
+        return Response(status_code=503,headers={"Cache-Control":"no-store"})
 
     # ── Ленивая миграция vless-id длинный→HEX12 на нодах (анти-ТСПУ) ──
     # Если устройство с длинным device_id ещё не мигрировано (client_uuid=NULL) и фича
@@ -3072,7 +3113,7 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
                             total_bytes=sub_total_bytes, used_bytes=sub_used_bytes,
                             announce=sub_announce,
                             is_bypass=bool(device["is_bypass"]), user_id=user_id,
-                            has_tg=_jtg, has_email=_jem,
+                            has_tg=_jtg, has_email=_jem, access_revision=revision,
                         )
                     metrics.sub_requests_total.labels(status="ok").inc()
                     return await _build_sub_response(
@@ -3185,7 +3226,7 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
                     else list(device["assigned_server_ids"] or []))
     synced_now = list(device["synced_server_ids"] or [])
     to_gc = sorted(set(synced_now) - set(assigned_now))
-    if not warm and to_gc:   # фоновая пересборка не делает GC (снятие клиента с нод)
+    if not warm and to_gc and device.get("term_sync")!="partial":   # фоновая пересборка не делает GC (снятие клиента с нод)
         async with app.state.db.acquire() as conn:
             await conn.execute(
                 "UPDATE devices SET synced_server_ids = $1::int[] WHERE id = $2",
@@ -3244,7 +3285,7 @@ async def _get_subscription_impl(request: Request, device_id: str, warm: bool = 
             total_bytes=sub_total_bytes, used_bytes=sub_used_bytes,
             announce=sub_announce,
             is_bypass=bool(device["is_bypass"]), user_id=user_id,
-            has_tg=_auth_tg, has_email=_auth_email,
+            has_tg=_auth_tg, has_email=_auth_email, access_revision=revision,
         )
 
     metrics.sub_requests_total.labels(status="ok").inc()
@@ -4867,7 +4908,7 @@ class TrialGrant(BaseModel):
 
 @app.post("/api/trial/grant")
 async def api_trial_grant(data: TrialGrant, request: Request):
-    """Пробный доступ (BONUS_MODE=sub_trial): выдать бесплатную подписку на N дней
+    """Бесплатный триал из billing_settings, однократно на аккаунт. Выдача на срок
     выбранного админом тарифа (без денег на баланс), минуя имя/тариф. One-shot —
     trial_store.grant_trial атомарно ставит trial_granted. Возвращает device_id +
     sub_url → фронт открывает экран выбора приложения (как при add_device)."""
@@ -5854,7 +5895,7 @@ async def api_promo_activate(data: PromoActivate, request: Request):
                 from datetime import datetime as _dt
                 ncode = promo_store.normalize(data.code)
                 grow = await conn.fetchrow(
-                    "SELECT expires_at, "
+                    "SELECT expires_at, grant_plan_id, grant_days, grant_devices, "
                     "  (max_uses IS NOT NULL AND current_uses >= max_uses) AS exhausted, "
                     "  (expires_at IS NOT NULL AND expires_at <= NOW()) AS expired "
                     "FROM promo_codes WHERE code = $1 AND kind = 'gift'", ncode)
@@ -5868,15 +5909,17 @@ async def api_promo_activate(data: PromoActivate, request: Request):
                             "msg": "Все активации промокода уже использованы."}
                 _until = grow["expires_at"]
                 _ua = _until if getattr(_until, "tzinfo", None) else _until.replace(tzinfo=_utc)
-                gdays = max(1, (_ua - utc_now()).days)
+                gdays = grow["grant_days"] or max(1, (_ua - utc_now()).days)
                 # Защита от дурака (как партнёрский): отдаём СПИСОК активных бонусных, решает
                 # фронт. 0 → новое; ≥1 → вопрос «Новая/Продлить»; продлить → 1: подтверждение,
                 # 2+: выбор + подтверждение. Чистая eligible_bonus_for_extend.
-                bonus_devs = await conn.fetch(
-                    "SELECT id, device_short, name, expires_at, is_paused, created_at "
-                    "FROM devices WHERE user_id = $1 AND COALESCE(is_bonus, FALSE) = TRUE "
-                    "ORDER BY created_at ASC", user_id)
-                eligible = promo_store.eligible_bonus_for_extend(bonus_devs)
+                eligible = await conn.fetch("""
+                    SELECT d.id,d.device_short,d.name,s.paid_until AS expires_at,d.is_paused,d.created_at
+                    FROM subscriptions s JOIN devices d ON d.id=s.device_id
+                    WHERE s.user_id=$1 AND s.plan_id=$2 AND ($3::boolean OR s.paid_until<$4)
+                    AND ($5::int IS NULL OR d.user_count=$5)
+                    ORDER BY d.created_at
+                """,user_id,grow["grant_plan_id"],bool(grow["grant_days"]),_ua,grow["grant_devices"])
                 return {"status": "choose_partner", "days": gdays, "code": ncode,
                         "devices": _promo_eligible_payload(eligible),
                         "expires_at": iso_utc(_ua), "msg": "Подарочный промокод"}
@@ -5922,7 +5965,8 @@ async def api_promo_partner_confirm(data: PartnerPromoConfirm, request: Request)
             # бонусную подписку (на паузе = платная/конвертированная — промо её бесплатно не
             # воскрешает). Закрывает прямой вызов API с чужим / неподходящим device_id
             # (раньше extend_id уходил в activate_* без проверки принадлежности и годности).
-            if extend_id is not None:
+            kind = await promo_store.code_kind(conn, data.code)
+            if extend_id is not None and kind != "gift":
                 _ok = await conn.fetchval(
                     "SELECT EXISTS(SELECT 1 FROM devices WHERE id = $1 AND user_id = $2 "
                     "AND COALESCE(is_bonus, FALSE) = TRUE "
@@ -5931,7 +5975,6 @@ async def api_promo_partner_confirm(data: PartnerPromoConfirm, request: Request)
                 if not _ok:
                     return {"status": "error", "reason": "ineligible",
                             "msg": "Эту подписку нельзя продлить промокодом (на паузе/истекла)."}
-            kind = await promo_store.code_kind(conn, data.code)
             try:
                 if kind == "gift":
                     res = await promo_store.activate_gift_code(
