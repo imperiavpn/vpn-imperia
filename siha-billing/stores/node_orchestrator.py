@@ -735,7 +735,7 @@ async def update_all_agents(*, actor: str = "admin") -> dict:
     # Пер-нодовый потолок времени: недоступная ВКЛЮЧЁННАЯ нода не топит батч — по ней
     # ❌ за ≤per_node, остальные доезжают (без этого ретраи одной ноды выбивали шлюзовой
     # 504 до возврата бэкенда). Параллельно → общее время ≈ per_node, не ×N.
-    per_node = max(10, min(int(config.NODE_SSH_TIMEOUT), 30))
+    per_node = _bulk_timeout()
 
     async def _one(srv: dict) -> dict:
         row = {"server_id": srv.get("id"), "name": _agent_target_name(srv)}
@@ -770,7 +770,7 @@ async def harden_ssh_all_nodes(*, dry_run: bool = False, actor: str = "admin") -
     if not eligible:
         return {"ok": False, "ok_count": 0, "failed": 0, "results": [], "skipped": skipped,
                 "error": "Нет включённых нод с ssh-хостом (все выключены/без адреса)."}
-    per_node = max(10, min(int(config.NODE_SSH_TIMEOUT), 30))
+    per_node = _bulk_timeout() if dry_run else max(10, min(int(config.NODE_SSH_TIMEOUT), 30))
 
     async def _one(srv: dict) -> dict:
         row = {"server_id": srv.get("id"), "name": _agent_target_name(srv)}
@@ -830,24 +830,64 @@ def net_stabilize_spec(*, dry_run: bool = True, detect: bool = False,
             "accept_ra_off": bool(accept_ra_off), "swap_enable": bool(swap_enable)}
 
 
-async def _run_bek_verb_via_exit(exit_srv: dict, bek_verb: str, spec: dict, *, timeout: int) -> dict:
-    """НА EXIT: положить egress-ключ (идемпотентно) + выполнить <bek_verb> со spec (бек через
-    exit, т.к. IP бека заблокирован для мастера). Тот же путь, что push_egress_back._run_bek_gw."""
+def _bulk_timeout():
+    # HTTP handler runs EXIT and BACK waves sequentially under NODE_PROVISION_TIMEOUT.
+    # Bound each entire wave (including queue + UFW + connect) and leave time for DB work.
+    budget = max(1, (config.NODE_PROVISION_TIMEOUT - 10) / 2)
+    return min(budget, node_ssh.UFW_WINDOW + config.NODE_SSH_CONNECT_TIMEOUT + config.NODE_SSH_TIMEOUT)
+
+
+# Every relay command opens a new second hop in the existing node agent. Keep at
+# most five attempts in one UFW window, even across concurrent admin requests.
+_relay_windows = {}
+
+
+async def _reserve_relay(address):
+    loop = asyncio.get_running_loop()
+    key = loop, address
+    slots = _relay_windows.setdefault(key, [])
+
+    def release():
+        slots.remove(timer)
+        if not slots:
+            _relay_windows.pop(key, None)
+
+    if len(slots) >= 5:
+        await asyncio.sleep(max(0, slots[0].when() - loop.time()))
+        # Timer callbacks can run before the waiting coroutine resumes.
+        slots = _relay_windows.setdefault(key, [])
+    timer = loop.call_later(node_ssh.UFW_WINDOW, release)
+    slots.append(timer)
+
+
+async def _run_bek_verb_via_exit(exit_srv: dict, bek_verb: str, spec: dict, *, timeout: float) -> dict:
+    """One bounded sequence on the same EXIT. Never retry a dispatched relay."""
     from stores import egress_key as _egk
     priv = _egk.egress_private_openssh(config.SERVERS_FERNET_KEY)
     if not priv:
         return {"ok": False, "error": "egress-ключ не деривится (SERVERS_FERNET_KEY пуст)"}
+    address = (spec["bek_host"], spec["bek_ssh_port"])
+    relay = (asyncio.get_running_loop(), "relay", address)
+    step = "очередь SSH"
     try:
-        ik = await asyncio.wait_for(
-            node_ssh.run(exit_srv, "install-egress-key", _spec_b64({"key": priv})), timeout=timeout)
+        async with asyncio.timeout(timeout), node_ssh._lock_for(("relay", address)):
+            await node_ssh._wait_for_window(relay)
+            async with node_ssh.sequence(exit_srv):
+                step = "install-egress-key"
+                ik = await node_ssh.run(exit_srv, step, _spec_b64({"key": priv}))
+                if not ik.ok:
+                    return {"ok": False, "error": f"{step} на exit не прошёл: {ik.error or (ik.data or {}).get('msg') or ''}"}
+                step = "окно UFW бэка"
+                await _reserve_relay(address)
+                step = bek_verb
+                r = await node_ssh.run(exit_srv, bek_verb, _spec_b64(spec))
+                # EXIT already received the verb. Delay only the next independent request.
+                if not r.ok and (r.data or {}).get("rc") == 255:
+                    tail = str(r.data.get("tail") or r.data.get("msg") or "").lower()
+                    if "connection refused" in tail or "errno 111" in tail:
+                        node_ssh._refused(relay)
     except TimeoutError:
-        return {"ok": False, "error": f"install-egress-key: таймаут >{timeout}с (exit недоступен?)"}
-    if not ik.ok:
-        return {"ok": False, "error": f"install-egress-key на exit не прошёл: {ik.error or (ik.data or {}).get('msg') or ''}"}
-    try:
-        r = await asyncio.wait_for(node_ssh.run(exit_srv, bek_verb, _spec_b64(spec)), timeout=timeout)
-    except TimeoutError:
-        return {"ok": False, "error": f"{bek_verb}: таймаут >{timeout}с"}
+        return {"ok": False, "error": f"{step}: таймаут каскада {timeout:g} с, автоматического повтора нет"}
     return {"ok": bool(r.ok), "msg": (r.data or {}).get("msg") or r.error or "", "data": r.data or {}}
 
 
@@ -1008,7 +1048,7 @@ async def stabilize_net_all_nodes(*, dry_run: bool = True, accept_ra_off: bool =
     async with pool.acquire() as conn:
         servers = await server_store.list_servers(conn)
     eligible, skipped = partition_agent_targets(servers)
-    per_node = max(15, min(int(config.NODE_SSH_TIMEOUT), 40))
+    per_node = _bulk_timeout()
     spec = net_stabilize_spec(dry_run=dry_run, accept_ra_off=accept_ra_off)
 
     async def _one(srv: dict) -> dict:
@@ -1055,7 +1095,7 @@ async def stabilize_net_node(server_id, *, dry_run: bool = True, accept_ra_off: 
     srv = await _exit_srv(server_id)
     if not srv:
         return {"ok": False, "error": f"нода #{server_id} не найдена"}
-    per_node = max(15, min(int(config.NODE_SSH_TIMEOUT), 40))
+    per_node = _bulk_timeout()
     spec = net_stabilize_spec(dry_run=dry_run, accept_ra_off=accept_ra_off)
     try:
         res = await asyncio.wait_for(node_ssh.run(srv, "net-stabilize", _spec_b64(spec)), timeout=per_node)
@@ -1077,7 +1117,7 @@ async def stabilize_net_bek(bek_host: str, bek_ssh_port, *, via_exit_id, dry_run
     ex = await _exit_srv(via_exit_id)
     if not ex:
         return {"ok": False, "error": f"exit #{via_exit_id} не найден"}
-    per_node = max(15, min(int(config.NODE_SSH_TIMEOUT), 40))
+    per_node = _bulk_timeout()
     spec = {"bek_host": str(bek_host or "").strip(), "bek_ssh_port": int(bek_ssh_port or 22),
             **net_stabilize_spec(dry_run=dry_run, accept_ra_off=accept_ra_off)}
     r = await _run_bek_verb_via_exit(ex, "net-stabilize-bek", spec, timeout=per_node)
@@ -1100,7 +1140,7 @@ async def update_agent_bek(bek_host: str, bek_ssh_port, *, via_exit_id,
     ex = await _exit_srv(via_exit_id)
     if not ex:
         return {"ok": False, "error": f"exit #{via_exit_id} не найден"}
-    per_node = max(20, min(int(config.NODE_SSH_TIMEOUT), 60))
+    per_node = _bulk_timeout()
     url = (base_url or config.NODE_BEK_DEPLOY_BASE_URL or config.NODE_DEPLOY_BASE_URL or "").strip()
     spec = {"bek_host": str(bek_host or "").strip(), "bek_ssh_port": int(bek_ssh_port or 22)}
     if url:

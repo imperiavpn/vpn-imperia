@@ -15,6 +15,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import ipaddress
+from weakref import WeakValueDictionary
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -100,14 +103,15 @@ def parse_result(stdout: str) -> dict:
     return d
 
 
-_locks: dict[int, asyncio.Lock] = {}
+_locks = WeakValueDictionary()
 
 
-def _lock_for(server_id: int) -> asyncio.Lock:
-    lk = _locks.get(server_id)
-    if lk is None:
-        lk = _locks[server_id] = asyncio.Lock()
-    return lk
+def _lock_for(key) -> asyncio.Lock:
+    identity = asyncio.get_running_loop(), key
+    lock = _locks.get(identity)
+    if lock is None:
+        lock = _locks[identity] = asyncio.Lock()
+    return lock
 
 
 # Транзиентные (ретраебельные) vs фатальные SSH-ошибки. Имена — чтобы не тянуть
@@ -138,143 +142,189 @@ def _retry_delay(attempt: int, backoff_ms: int) -> float:
     return max(0.0, int(backoff_ms)) / 1000.0 * (attempt + 1)
 
 
-_edge_sessions = {}
+# Match the 30 s UFW recent window with a small margin. Only the master -> EXIT
+# transport can be pooled: the agent opens the second hop itself.
+UFW_WINDOW = 32
+_IDLE_SECONDS = 50
+_EDGE = {"edge-route", "set-edge-site"}
+_SHARED = _EDGE | {
+    "ping", "status", "audit-ssh", "net-stabilize", "update-agent",
+    "install-egress-key", "egress-setup-bek", "net-stabilize-bek", "update-agent-bek",
+}
+_sessions = {}
+_cooldown = {}
+_owners = {}
 
 
-def edge_hosts(host,port):
-    if os.getenv("IMPERIA_OWNER_DIR"):
-        import ipaddress
-        ip=ipaddress.ip_address(host)
-        filename=f"{ip.packed.hex()}-{port}.pub"
-        pin=Path(os.environ["IMPERIA_OWNER_DIR"])/"edge-hosts"/filename
-        if pin.is_file():
-            return str(pin)
-    return os.getenv("IMPERIA_EDGE_KNOWN_HOSTS") or config.NODE_SSH_KNOWN_HOSTS
+def _address(server):
+    host = (server.get("ssh_host") or server.get("host") or "").strip()
+    try:
+        port = int(server.get("ssh_port") or config.NODE_SSH_PORT)
+    except (TypeError, ValueError):
+        port = config.NODE_SSH_PORT
+    return host, port
 
 
 @asynccontextmanager
-async def _connection(ssh,edge,host,**kwargs):
-    if not edge:
-        async with ssh.connect(host,**kwargs) as conn:
+async def sequence(server):
+    """Hold both the existing card lock and the physical endpoint across a cascade."""
+    sid = int(server.get("id") or 0)
+    endpoint = _address(server)
+    task = asyncio.current_task()
+    if _owners.get(task) == (sid, endpoint):
+        yield
+        return
+    async with _lock_for(sid), _lock_for(endpoint):
+        _owners[task] = (sid, endpoint)
+        try:
+            yield
+        finally:
+            del _owners[task]
+
+
+def edge_hosts(host, port):
+    root = os.getenv("IMPERIA_OWNER_DIR")
+    if root:
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            pass  # Hostnames are verified against the configured known_hosts.
+        else:
+            pin = Path(root) / "edge-hosts" / f"{ip.packed.hex()}-{port}.pub"
+            if pin.is_file():
+                return str(pin)
+    return os.getenv("IMPERIA_EDGE_KNOWN_HOSTS") or config.NODE_SSH_KNOWN_HOSTS
+
+
+def _discard(endpoint):
+    entry = _sessions.pop(endpoint, None)
+    if entry:
+        _, conn, timer = entry
+        timer.cancel()
+        conn.close()
+
+
+@asynccontextmanager
+async def _connection(ssh, endpoint, reuse, **kwargs):
+    loop, host, port = endpoint
+    if not reuse:
+        async with ssh.connect(host, port=port, **kwargs) as conn:
             yield conn
         return
-    # The per-server lock serializes channels. Never reuse an unverified connection.
-    loop=asyncio.get_running_loop()
-    path=kwargs["known_hosts"]
-    key=(loop,host,kwargs["port"],path,os.stat(path).st_mtime_ns)
-    cached=_edge_sessions.pop(key,None)
+
+    # Invalidate on pin replacement (including atomic rename), account or key change.
+    path = kwargs["known_hosts"]
+    stat = os.stat(path)
+    identity = (path, stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns,
+                kwargs["username"], hashlib.sha256(config.NODE_SSH_KEY.encode()).digest())
+    cached = _sessions.pop(endpoint, None)
+    conn = None
     if cached:
-        conn,expiry=cached
-        expiry.cancel()
-    if not cached or conn.is_closed():
-        conn=await ssh.connect(host,config=None,**kwargs)
+        previous, candidate, timer = cached
+        timer.cancel()
+        if previous == identity and not candidate.is_closed():
+            conn = candidate
+        else:
+            candidate.close()
+    if conn is None:
+        conn = await ssh.connect(host, port=port, config=None, **kwargs)
     try:
         yield conn
     except BaseException:
         conn.close()
         raise
     else:
-        def expire():
-            _edge_sessions.pop(key,None)
-            conn.close()
-        _edge_sessions[key]=(conn,loop.call_later(50,expire))
+        _sessions[endpoint] = (identity, conn, loop.call_later(_IDLE_SECONDS, _discard, endpoint))
+
+
+def _refused(endpoint):
+    loop = endpoint[0]
+    previous = _cooldown.pop(endpoint, None)
+    if previous:
+        previous.cancel()
+    _cooldown[endpoint] = loop.call_later(UFW_WINDOW, _cooldown.pop, endpoint, None)
+
+
+async def _wait_for_window(endpoint):
+    # A cancelled HTTP request must not let the next button click skip the delay.
+    timer = _cooldown.get(endpoint)
+    if timer:
+        await asyncio.sleep(max(0, timer.when() - endpoint[0].time()))
 
 
 async def run(server: dict, verb: str, *args, timeout: int | None = None) -> NodeResult:
-    """Выполнить глагол на ноде через forced-command обёртку. Сериализовано
-    пер-нодовым локом. НЕ бросает на сетевых/ssh-ошибках — кладёт их в
-    `.error`; `.ok` = (обёртка вернула ok И exit_status==0)."""
+    """Execute one forced command. Once handed to AsyncSSH it must never be replayed."""
     if not config.NODE_SSH_ENABLED:
         return NodeResult(ok=False, error="NODE_SSH_ENABLED=false")
-    # Единственный эндпоинт — ПРЯМОЙ host ноды (ssh_host|host). Node-front (SSH через front_ip)
-    # удалён; бек-SSH строит псевдосервер {host: bek_host, ssh_port: bek_ssh_port} у вызывающего.
-    _ssh_host = (server.get("ssh_host") or server.get("host") or "").strip()
-    if not _ssh_host:
+    host, port = _address(server)
+    if not host:
         return NodeResult(ok=False, error="у сервера нет host/ssh_host")
-    try:
-        _ssh_port = int(server.get("ssh_port") or config.NODE_SSH_PORT)
-    except (TypeError, ValueError):
-        _ssh_port = config.NODE_SSH_PORT
-    endpoints = [(_ssh_host, _ssh_port, "direct")]
-    host = endpoints[0][0]  # основной host — только для лога импорта ключа ниже
     if not config.NODE_SSH_KEY:
         return NodeResult(ok=False, error="NODE_SSH_KEY не задан (credstore)")
     try:
-        edge=verb in ("set-edge-site","edge-route")
-        hosts=edge_hosts(host,_ssh_port) if edge else config.NODE_SSH_KNOWN_HOSTS
-        if edge and not hosts:
-            return NodeResult(ok=False,error="Не подтверждён ключ SSH ноды для домена доступа")
-        command = build_command(verb, ["--stdin"] if verb=="set-edge-site" else list(args))
-    except NodeSSHError as e:
-        return NodeResult(ok=False, error=str(e))
+        command = build_command(verb, ["--stdin"] if verb == "set-edge-site" else list(args))
+    except NodeSSHError as exc:
+        return NodeResult(ok=False, error=str(exc))
 
-    sid = int(server.get("id") or 0)
-    to = timeout or config.NODE_SSH_TIMEOUT
+    shared = verb in _SHARED
     retries = max(1, int(config.NODE_SSH_RETRIES))
-    async with _lock_for(sid):
+    if shared:
+        retries = min(retries, 2)
+    endpoint = (asyncio.get_running_loop(), host, port)
+    pin_error = ("edge_host_key" if verb in _EDGE else
+                 "Ключ SSH ноды не подтверждён или изменился. Проверьте отпечаток в «Домены доступа → Ключ SSH».")
+    async with sequence(server):
         try:
-            import asyncssh  # ленивый импорт: модуль грузится и без пакета
+            import asyncssh
         except ImportError:
             return NodeResult(ok=False, error="asyncssh не установлен")
         try:
             client_key = asyncssh.import_private_key(config.NODE_SSH_KEY)
-        except Exception as e:  # noqa: BLE001 — битый ключ фатален, не ретраим
-            log.warning("node_ssh run(%s, %s): ключ не импортирован: %s", host, verb, e)
-            return NodeResult(ok=False, error=f"ключ: {type(e).__name__}: {e}")
+        except Exception as exc:
+            return NodeResult(ok=False, error=f"ключ: {type(exc).__name__}")
 
-        # Единственный (прямой) эндпоинт: полный таймаут + ретраи.
-        last_err: BaseException | None = None
-        for ep_host, ep_port, ep_label in endpoints:
-            ep_retries = min(retries,2) if edge else retries
-            ep_to = to
-            for attempt in range(ep_retries):
-                try:
-                    async with asyncio.timeout(ep_to):
-                        async with _connection(asyncssh,edge,ep_host,
-                            port=ep_port,
-                            username=config.NODE_SSH_USER,
-                            client_keys=[client_key],
-                            known_hosts=hosts,
-                            connect_timeout=config.NODE_SSH_CONNECT_TIMEOUT,  # недоступный порт фейлит быстро, не висит весь ep_to
-                        ) as conn:
-                            if verb == "set-edge-site":
-                                res = await conn.run(command, input=str(args[0]) + "\n", check=False)
-                            elif verb == "update-agent" and args:
-                                # Keep the distribution token out of SSH command logs.
-                                res = await conn.run("update-agent --stdin", input=str(args[0]) + "\n", check=False)
-                            else:
-                                res = await conn.run(command, check=False)
-                except Exception as e:  # noqa: BLE001 — сетевые/ssh/таймаут → в .error
-                    if edge and (type(e).__name__=="HostKeyNotVerifiable" or isinstance(e,FileNotFoundError)):
-                        return NodeResult(ok=False,error="edge_host_key")
-                    last_err = e
-                    # Фатал (auth/ключ) одинаков на всех эндпоинтах (один forced-command
-                    # ключ, один node sshd) — не ретраим и не идём на другой эндпоинт.
-                    if not _is_transient_ssh_error(e):
-                        log.warning("node_ssh run(%s[%s], %s) fail: %s", ep_host, ep_label, verb, e)
-                        return NodeResult(ok=False, error=f"{type(e).__name__}: {e}")
-                    # Транзиент + есть ещё попытки на ЭТОМ эндпоинте → backoff и ретрай
-                    # (нода на секунды огрызается, напр. рестарт x-ui; глаголы идемпотентны).
-                    if attempt + 1 < ep_retries:
-                        delay = _retry_delay(attempt, config.NODE_SSH_RETRY_BACKOFF_MS)
-                        if edge and isinstance(e, ConnectionRefusedError):
-                            delay=32  # UFW recent window is 30s. Earlier retries extend it.
-                        log.warning("node_ssh run(%s[%s], %s) попытка %s/%s: %s — ретрай через %.1fс",
-                                    ep_host, ep_label, verb, attempt + 1, ep_retries, e, delay)
-                        await asyncio.sleep(delay)
-                        continue
-                    break  # эндпоинт исчерпан → выход (эндпоинт один)
-                else:
-                    # соединение и команда прошли — разбираем ответ обёртки
-                    stdout = res.stdout or ""
-                    data = parse_result(stdout)
-                    exit_status = res.exit_status if res.exit_status is not None else -1
-                    return NodeResult(
-                        ok=bool(data.get("ok")) and exit_status == 0,
-                        exit_status=exit_status,
-                        data=data,
-                        stdout=stdout,
-                    )
-        # все эндпоинты исчерпаны (предохранитель: обычно выход из except/else выше)
-        return NodeResult(ok=False,
-                          error=f"{type(last_err).__name__}: {last_err}" if last_err else "ssh: нет попыток")
+        for attempt in range(retries):
+            if shared:
+                await _wait_for_window(endpoint)
+            sent = False
+            try:
+                hosts = edge_hosts(host, port) if shared else config.NODE_SSH_KNOWN_HOSTS
+                # Registration runs separately without access to the owner's pin store.
+                # Preserve one-shot connections there. Never pool an unchecked transport.
+                enrollment = verb in {"install-egress-key", "egress-setup-bek"} and not os.getenv("IMPERIA_OWNER_DIR")
+                if shared and not hosts and not enrollment:
+                    _discard(endpoint)
+                    return NodeResult(ok=False, error=pin_error)
+                async with asyncio.timeout(timeout or config.NODE_SSH_TIMEOUT):
+                    async with _connection(asyncssh, endpoint, shared and bool(hosts),
+                                           username=config.NODE_SSH_USER, client_keys=[client_key],
+                                           known_hosts=hosts, connect_timeout=config.NODE_SSH_CONNECT_TIMEOUT) as conn:
+                        sent = True
+                        if verb == "set-edge-site" or (verb == "update-agent" and args):
+                            res = await conn.run(verb + " --stdin", input=str(args[0]) + "\n", check=False)
+                        else:
+                            res = await conn.run(command, check=False)
+            except Exception as exc:
+                name = type(exc).__name__
+                if sent:
+                    return NodeResult(ok=False, error=f"{verb}: результат неизвестен ({name}), команда не повторялась")
+                if shared and (name == "HostKeyNotVerifiable" or isinstance(exc, FileNotFoundError)):
+                    _discard(endpoint)
+                    return NodeResult(ok=False, error=pin_error)
+                refused = isinstance(exc, ConnectionRefusedError) or getattr(exc, "errno", None) == 111
+                if shared and refused:
+                    _refused(endpoint)
+                retry = refused if shared else _is_transient_ssh_error(exc)
+                if not retry or attempt + 1 >= retries:
+                    return NodeResult(ok=False, error=f"{name}: {exc}")
+                delay = UFW_WINDOW if shared else _retry_delay(attempt, config.NODE_SSH_RETRY_BACKOFF_MS)
+                log.warning("node_ssh connect %s:%d %s: %s, повтор через %.1f с", host, port, verb, name, delay)
+                if not shared:
+                    await asyncio.sleep(delay)
+                continue
+
+            stdout = res.stdout or ""
+            data = parse_result(stdout)
+            status = res.exit_status if res.exit_status is not None else -1
+            return NodeResult(ok=bool(data.get("ok")) and status == 0,
+                              exit_status=status, data=data, stdout=stdout)

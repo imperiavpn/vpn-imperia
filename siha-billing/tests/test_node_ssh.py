@@ -110,6 +110,12 @@ class _FakeConn:
     def __init__(self, stdout):
         self._stdout = stdout
 
+    def close(self):
+        pass
+
+    def is_closed(self):
+        return False
+
     async def run(self, command, check=False):
         r = type("R", (), {})()
         r.stdout, r.exit_status = self._stdout, 0
@@ -122,6 +128,9 @@ class _FakeConnectCM:
     def __init__(self, host, port, blocked, attempts, stdout):
         self.host, self.port = host, port
         self.blocked, self.attempts, self.stdout = blocked, attempts, stdout
+
+    def __await__(self):
+        return self.__aenter__().__await__()
 
     async def __aenter__(self):
         self.attempts.append((self.host, self.port))
@@ -155,6 +164,10 @@ def _run_with_fake(monkeypatch, server, *, blocked, verb="ping"):
     monkeypatch.setattr(ns.config, "NODE_SSH_KEY", "dummy-key", raising=False)
     monkeypatch.setattr(ns.config, "NODE_SSH_RETRY_BACKOFF_MS", 0, raising=False)  # без sleep
     monkeypatch.setattr(ns.config, "NODE_SSH_PORT", 1922, raising=False)
+    monkeypatch.setattr(ns, "UFW_WINDOW", 0)
+    monkeypatch.delenv("IMPERIA_OWNER_DIR", raising=False)
+    monkeypatch.delenv("IMPERIA_EDGE_KNOWN_HOSTS", raising=False)
+    monkeypatch.setattr(ns.config, "NODE_SSH_KNOWN_HOSTS", __file__)  # stat only, fake transport
     res = asyncio.run(ns.run(server, verb))
     return res, attempts
 
