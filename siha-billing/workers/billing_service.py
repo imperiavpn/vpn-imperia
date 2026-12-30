@@ -44,6 +44,8 @@ async def inspect_payment(pool,row,lookup=None):
                 await checkout.referrals.finish(c,locked,False)
                 return await checkout.transition(c,locked,"expired","timer")
             return locked["status"]
+    if row["provider"]=="stars":
+        return "await_telegram"
     if not lookup and not checkout.providers_enabled():
         raise Invalid("Внешние платежи отключены.")
     if not tx and row["provider"]!="lava":

@@ -785,3 +785,17 @@ summary:focus-visible{border-radius:6px}
  .offer:before,.primary-card:before,.halo-track,.swap-before{display:none}
  button:active,.button:active{transform:none}
 }
+
+.session-controls[hidden]{display:none}
+.in-telegram{
+ --top:calc(max(env(safe-area-inset-top),var(--safe_area-top,0px)) + var(--content_safe_area-top,0px));
+ --bottom:calc(max(env(safe-area-inset-bottom),var(--safe_area-bottom,0px)) + var(--content_safe_area-bottom,0px));
+ --usable:calc(var(--mini-height,100dvh) - var(--top) - var(--bottom))
+}
+.in-telegram body{
+ padding:var(--top) calc(var(--safe_area-right,0px) + var(--content_safe_area-right,0px)) var(--bottom)
+  calc(var(--safe_area-left,0px) + var(--content_safe_area-left,0px));min-height:var(--mini-height,100dvh)
+}
+.in-telegram header{top:var(--top)}
+.in-telegram dialog[open]{top:var(--top);bottom:var(--bottom);max-height:calc(var(--usable) - 24px)}
+.in-telegram .brand{cursor:default}

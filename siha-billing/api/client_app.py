@@ -78,11 +78,13 @@ def create_app(preview=None):
             except Exception as exc:
                 log.error("Client request unavailable: %s",type(exc).__name__)
                 response=JSONResponse({"error":"Не удалось получить ответ. Проверьте состояние в кабинете."},503)
+        # Only the Mini App document may be framed by the Telegram web clients.
+        frame="https://web.telegram.org https://webk.telegram.org https://webz.telegram.org" if request.url.path=="/cabinet" else "'none'"
         response.headers.update({
             "Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff",
             "Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                "img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; "
-                "frame-ancestors 'none'; form-action 'self'"})
+                "img-src 'self' data:; media-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; "
+                f"frame-ancestors {frame}; form-action 'self'"})
         return response
 
     return service

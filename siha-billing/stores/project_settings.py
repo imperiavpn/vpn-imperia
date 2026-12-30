@@ -361,7 +361,15 @@ def validate_payments(data):
     for row,item in zip(rows,raw):
         require(row["code"] in {k for k,_ in payments.PROVIDER_CODES[row["provider"]]},
                 "Выберите код метода у провайдера.")
-        require(item.keys()<={"id","title","code","provider","emoji","icon","enabled","site","bot"},
+        allowed={"id","title","code","provider","emoji","icon","enabled","site","bot"}
+        if row["provider"]=="stars":
+            allowed.add("rub_per_star")
+            value=str(item.get("rub_per_star",""))
+            require(re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,2})?",value) and float(value)>0,
+                    "Укажите ненулевую цену одной звезды в рублях.")
+            require(item.get("site") is False,"Telegram Stars доступны только в боте.")
+            row["rub_per_star"]=value
+        require(item.keys()<=allowed,
                 "Используйте только поля способа оплаты. Секреты хранятся в интеграциях.")
         text_field(row["title"],96)
         text_field(row["emoji"],24)

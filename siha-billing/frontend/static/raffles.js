@@ -100,6 +100,7 @@ window.loadRaffles = (() => {
       content.replaceChildren();
       if (kind==='draws') {
         content.append(settings(s.settings),createDraw(s));
+        if(s.telegram)content.append(telegramSettings(s.telegram));
       } else if (kind==='blacklist') content.append(blacklist());
       else if (draw) content.append(line(btn('← К тиражам',()=>switchList('draws')),
         el('h3',(kind==='tickets'?'Билеты':'Доставка')+' · тираж №'+draw)));
@@ -115,6 +116,22 @@ window.loadRaffles = (() => {
   }
   function panel(name,open=false) {
     const n=el('details');n.open=open;n.append(el('summary',name));return n;
+  }
+  function telegramSettings(s){
+    const box=panel('Уведомления Telegram');
+    const row=line();
+    const active=field(row,'reminders','Напоминать об окончании подписки',
+      'Если выключено, бот не напоминает о сроке действия. Сообщения об оплате и бонусах остаются.',s.reminders,'checkbox');
+    const days=field(row,'days','За сколько дней напоминать',
+      'До восьми значений через запятую. Например, 3, 1, 0. Ноль означает в момент окончания подписки.',s.days.join(', '));
+    const draws=field(row,'draws','Уведомлять о тиражах',
+      'Бот сообщит о старте, завершении и публикации номеров. Если выключить, автоматических объявлений о тиражах не будет.',s.draws,'checkbox');
+    box.append(row,btn('Сохранить уведомления',()=>{
+      const values=days.value.trim()?days.value.split(',').map(d=>d.trim()):[];
+      if(values.some(v=>!/^\d{1,2}$/.test(v)))throw Error('Разделите целые числа запятыми.');
+      return apply('telegram',{days:values.map(Number),draws:draws.checked,reminders:active.checked});
+    }));
+    return box;
   }
   function settings(s) {
     const box=panel('Настройки розыгрышей и партнёров');
@@ -225,6 +242,19 @@ window.loadRaffles = (() => {
     box.append(line(el('h3',drawTitle(d)),el('strong',active?'Идёт':'Завершён',active?'rf-success':'')),
       el('p',(group?'Номера после стопа':'Мгновенные номера')+' · '+date(d.started_at)+' — '+(d.stopped_at?date(d.stopped_at):d.scheduled_end_at?date(d.scheduled_end_at):'вручную')),
       el('p','Участников '+d.participants+' · билетов '+d.tickets+' · аннулировано '+d.voids+(d.step?' · шаг '+d.step+' ₽':'')));
+    if(active||d.bot_file_id){
+      const media=panel(d.bot_file_id&&active?'Шапка бота · розыгрыш':'Шапка бота · фирменная');
+      const row=line();
+      if(active){
+        const id=field(row,'file_id','Файл Telegram (file_id)',
+          'Идентификатор анимации или видео, полученный этим ботом. Оставьте пустым для фирменной шапки. После остановки тиража фирменная шапка вернётся при открытии меню.',d.bot_file_id||'');
+        const kind=field(row,'kind','Тип медиа','Выберите тип исходного сообщения Telegram. GIF отправляется как анимация.',d.bot_media_kind||'animation',
+          [['animation','Анимация / GIF'],['video','Видео']]);
+        row.append(btn('Применить шапку',()=>apply('media',{...ref,file_id:id.value,kind:kind.value})));
+      }
+      if(d.bot_file_id)row.append(btn('Вернуть фирменную шапку',()=>apply('media',{...ref,file_id:''})));
+      media.append(row);box.append(media);
+    }
     const display=line(),toggle=periodField(display,d.show_history_period);
     display.append(btn('Сохранить отображение',()=>apply('history_period',{...ref,show_history_period:toggle.checked},
       'Настройки истории сохранены.')));

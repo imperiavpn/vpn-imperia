@@ -1,4 +1,5 @@
-import {e,box,p,note,img,btn,primary,modal,confirm,input,select,notify,api,copy,main,site,dlg,link,
+import {headers,mini,setToken} from './telegram.js';
+import {google,e,box,p,note,img,btn,primary,modal,confirm,input,select,notify,api,copy,main,site,dlg,link,
         devices,days,money,store,fail,guide,platform,proof,calculator,seal,chips,plural,copyText,motion,fieldset,currencyText,detectedOS,ticketMessage,tween} from './site.js';
 
 let data, index, tick, syncTimer, offset, poll, orderView, blockedView;
@@ -976,21 +977,35 @@ function promo(){
 function account(){
   const a=modal('Мой аккаунт',p(data.owner.email||'Аккаунт Telegram'),note(data.owner.telegram?'Telegram подключён':'Вход по почте'));
   if(!data.owner.email||!data.owner.telegram){
-    a.append(btn('Объединить Telegram и почту',merge));
+    a.append(btn('Объединить Telegram и почту',()=>merge()));
     if(!data.owner.email)a.append(btn('Добавить новую почту',()=>{
       const host=modal('Подтвердить адрес');
       const email=input(host,'Новая почта','Для существующего аккаунта используйте объединение.',{type:'email'});
       host.append(primary('Получить код',async()=>{
         const r=await api('attach',{email:email.value});
-        proof(modal('Подтвердить почту'),r,'email',async code=>{await api('attach-verify',{id:r.id,code});await done('Почта добавлена.');});
+        proof(modal('Подтвердить почту'),r,'email',async code=>{const result=await api('attach-verify',{id:r.id,code});if(result.session)setToken(result.session);await done('Почта добавлена.');});
       }));
     }));
   }
-  a.append(btn('Выйти',async()=>{await api('logout');store.clear();location.replace('/');}));
+  if(data.owner.google)a.append(note('Google подключён'));
+  else if(site.google)a.append(btn('Привязать Google',()=>google(true)));
+  const marker=box('session-controls stack');marker.hidden=true;
+  a.append(marker);
+  api('session-count').then(({others})=>{
+    if(!marker.isConnected||!others)return;
+    marker.hidden=false;
+    marker.append(btn('Выйти на других устройствах',()=>{
+      confirm('Завершить другие сеансы?',mini?'В браузерах потребуется новый вход. Кабинет в Telegram останется открытым.':
+        'Выйдем из всех других браузеров. Этот сеанс и Telegram останутся открытыми.','Завершить сеансы',async()=>{
+          await api('logout-others');dlg.close();notify('Другие сеансы в браузерах завершены.');
+        });
+    }));
+  }).catch(err=>{if(marker.isConnected){marker.hidden=false;marker.append(note(err.message));}});
+  if(!mini)a.append(btn('Выйти',async()=>{await api('logout');store.clear();location.replace('/');}));
 }
-function merge(){
-  const start=modal('Объединить аккаунты',p('Подтвердите почту и Telegram. Действующие подписки сохранят свои сроки. После объединения потребуется новый вход.'));
-  const email=input(start,'Почта аккаунта','Используйте адрес существующей учётной записи.',{type:'email',value:data.owner.email||'',readOnly:!!data.owner.email});
+export function merge(address='',google_request=null){
+  const start=modal('Объединить аккаунты',p((address?'Этот профиль связан с отдельным кабинетом. ':'')+'Подтвердите почту и Telegram. Действующие подписки сохранят свои сроки.'+(mini?'':' После объединения потребуется новый вход.')));
+  const email=input(start,'Почта аккаунта','Используйте адрес существующей учётной записи.',{type:'email',value:address||data.owner.email||'',readOnly:!!(address||data.owner.email)});
   start.append(primary('Получить код',async()=>{
     const first=await api('merge',{step:'begin',email:email.value});
     const call=(step,fields)=>api('merge',{step,id:first.id,...fields});
@@ -1005,8 +1020,11 @@ function merge(){
         for(const x of r.items)a.append(line(x.name+' · '+devices(x.tier),fmt(x.paid_until)));
         if(r.limited)a.append(e('p','warn','У одного из аккаунтов действуют ограничения.'));
         const phone=r.phones.length>1?select(a,'Основной номер','Сохранятся история и ограничения обоих номеров.',r.phones.map(x=>[x,x])):null;
-        a.append(primary('Объединить и выйти',async()=>{
-          await call('confirm',{revision:r.revision,phone:phone?.value});store.clear();location.replace('/login');
+        a.append(primary(mini?'Объединить':'Объединить и выйти',async()=>{
+          const result=await call('confirm',{revision:r.revision,phone:phone?.value,google_request});
+          store.clear();
+          if(mini){setToken(result.session);dlg.close();await cabinet();notify('Аккаунты объединены.');}
+          else location.replace('/login');
         }));
       });
     });
@@ -1169,6 +1187,10 @@ function render(){
     syncTimer=setTimeout(()=>{if(!dlg.open&&!document.hidden)cabinet().catch(fail);},12000);
   }
 }
+document.addEventListener('visibilitychange',()=>{
+  if(data&&!document.hidden&&!dlg.open&&location.pathname==='/cabinet')cabinet().catch(fail);
+});
+
 export async function cabinet(){
   const previous=data;
   data=await api('me');
@@ -1176,7 +1198,7 @@ export async function cabinet(){
   const drawKey=v=>JSON.stringify([v?.items?.find(i=>i.active)?.id,v?.carry,v?.restricted]);
   if(previous&&(site.catalog?.ticket_error||drawKey(previous.draws)!==drawKey(data.draws))){
     try{
-      const latest=await (await fetch('/api/site',{cache:'no-store',signal:AbortSignal.timeout(6000)})).json();
+      const latest=await (await fetch('/api/site',{headers:headers(),cache:'no-store',signal:AbortSignal.timeout(6000)})).json();
       if(!latest.catalog)throw Error('Тарифы недоступны');
       site.catalog=latest.catalog;
     }catch(error){

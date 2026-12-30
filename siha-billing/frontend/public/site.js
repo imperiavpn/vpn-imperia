@@ -1,6 +1,7 @@
-import {cabinet, checkout, showOrder} from './account.js';
+import {cabinet, checkout, showOrder, merge} from './account.js';
 const $=q=>document.querySelector(q), main=$('#main'), dlg=$('#dialog'), body=$('#body');
-const q=new URLSearchParams(location.search), store=sessionStorage;
+import {initialize,headers,mini,openBrowser,setToken,store} from './telegram.js';
+const q=new URLSearchParams(location.search);
 // The bundled text fonts lack U+20BD. Preserve the character for copy and screen readers.
 function currencyText(value){
   if(typeof value!=='string'||!value.includes('₽'))return value;
@@ -114,9 +115,11 @@ dlg.onclick=ev=>{if(ev.target===dlg){
   if(ev.clientX<b.left||ev.clientY<b.top||ev.clientX>b.right||ev.clientY>b.bottom)dlg.close();
 }};
 async function api(op,data={}){
-  const res=await fetch('/api/'+op,{method:'POST',headers:{'Content-Type':'application/json','X-Imperia':'1'},
+  const res=await fetch('/api/'+op,{method:'POST',headers:{...headers(),'Content-Type':'application/json','X-Imperia':'1'},
     body:JSON.stringify(data),cache:'no-store',signal:AbortSignal.timeout(38000)});
-  if(res.status===401){location.replace('/login');throw Error('Войдите заново.');}
+  if(res.status===401){
+    if(mini){store.removeItem('imperia.tg.session');throw Error('Откройте кабинет заново через Telegram.');}
+    location.replace('/login');throw Error('Войдите заново.');}
   const out=await res.json().catch(()=>({}));
   if(!res.ok)throw Object.assign(Error(out.error||'Запрос не выполнен. Проверьте данные в кабинете.'),{status:res.status});
   return out;
@@ -465,6 +468,32 @@ function proof(parent,result,channel,submit){
   code.onkeydown=ev=>{if(ev.key==='Enter')ok.click();};
   parent.append(ok);code.focus();
 }
+async function google(attach=false){
+  const request=await api('google-start',{attach});
+  if(!mini){location.assign(request.url);return;}
+  const a=modal('Привязать Google',p('Войдите в Google во внешнем браузере. Введите здесь код из этого окна.'));
+  const code=input(a,'Код из браузера','Восемь цифр. Код действует пять минут. Не сообщайте его другим людям.',{inputMode:'numeric'});
+  a.append(btn('Открыть Google в браузере',()=>openBrowser(request.url)),primary('Подтвердить',async()=>{
+    const r=await api('google-finish',{id:request.id,code:code.value});
+    if(r.merge)return merge(r.merge,r.google_request);
+    dlg.close();await cabinet();notify('Google подключён.');
+  }));
+}
+async function googleReturn(){
+  const key=location.hash.slice(1),launch=location.pathname==='/google';
+  history.replaceState(null,'','/google');
+  const msg=e('h1','','Подтверждение Google');
+  const block=box('auth panel stack',msg,p('Проверяем запрос…'));
+  main.replaceChildren(block);
+  const r=launch?await api('google-authorize',{key}):await api('google-callback',{state:q.get('state'),code:q.get('code')});
+  if(r.url){location.replace(r.url);return;}
+  if(r.code){
+    block.replaceChildren(msg,p('Введите код в своём кабинете Telegram. Никому его не сообщайте.'),e('h2','',r.code));
+    return;
+  }
+  if(r.merge)store.setItem('google-merge',JSON.stringify(r));
+  location.replace('/cabinet');
+}
 function login(){
   const a=box('auth panel stack',seal(),e('h1','center','Вход в кабинет'),p(copyText('login','Введите почту для входа по коду.')));
   main.append(a);
@@ -482,15 +511,22 @@ function login(){
   const send=primary('Получить код',()=>begin('email'));a.append(send);
   email.onkeydown=ev=>{if(ev.key==='Enter')send.click();};
   if(site.brand.bot_url||site.preview)a.append(btn('Войти через Telegram',()=>begin('telegram')));
+  if(site.google)a.append(btn('Войти через Google',()=>google()));
   a.append(note('Продолжая, вы принимаете условия использования и политику конфиденциальности.'));
 }
 async function start(){
+  if(location.pathname.startsWith('/google'))return googleReturn();
+  await initialize(api);
   if(q.get('ref'))store.setItem('imperial.ref',q.get('ref').slice(0,32));
   const order=q.get('order');
   if(order&&/^[a-f0-9-]{36}$/.test(order))store.setItem('imperial.order',order);
-  site=await (await fetch('/api/site',{cache:'no-store'})).json();
+  site=await (await fetch('/api/site',{cache:'no-store',headers:headers()})).json();
   if(!site.brand)throw Error('Сервис временно недоступен.');
   const b=site.brand;
+  if(mini){
+    document.querySelector('.brand').href='/cabinet';
+    document.querySelectorAll('header .brand').forEach(el=>el.onclick=ev=>ev.preventDefault());
+  }
   const entry=$('#entry');
   if(site.signed){entry.href='/cabinet';entry.textContent='Кабинет';}
   else entry.textContent=site.landing.hero?.cta_secondary||'Войти';
@@ -510,9 +546,14 @@ async function start(){
     const title=path==='/privacy'?'Политика конфиденциальности':'Пользовательское соглашение';
     main.append(e('article','article stack',e('h1','',title),e('p','copy',site.content?.[path.slice(1)]||'Текст пока недоступен.')));
   }else if(path==='/')landing();
+  else if(!site.signed&&mini)throw Error('Сеанс завершён. Откройте кабинет заново из Telegram.');
   else if(!site.signed)login();
   else{
     await cabinet();
+    const pending=store.getItem('google-merge');
+    if(pending){
+      store.removeItem('google-merge');const r=JSON.parse(pending);return merge(r.merge,r.google_request);
+    }
     const id=store.getItem('imperial.order');
     if(id){store.removeItem('imperial.order');await showOrder(id);}
     else if(store.getItem(intentKey)){
@@ -520,6 +561,6 @@ async function start(){
     }
   }
 }
-export {e,box,p,note,img,btn,primary,modal,confirm,input,select,notify,api,copy,main,site,dlg,link,
+export {google,e,box,p,note,img,btn,primary,modal,confirm,input,select,notify,api,copy,main,site,dlg,link,
         devices,days,money,store,fail,guide,platform,proof,calculator,seal,chips,plural,copyText,motion,fieldset,currencyText,detectedOS,ticketMessage,tween};
 start().catch(error=>{if(!site)main.replaceChildren();fail(error);});

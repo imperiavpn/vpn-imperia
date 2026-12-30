@@ -24,6 +24,16 @@ CREATE TABLE IF NOT EXISTS customer_sessions(
  generation bigint NOT NULL, expires_at timestamptz NOT NULL);
 CREATE INDEX IF NOT EXISTS client_session_expiry ON customer_sessions(expires_at);
 CREATE INDEX IF NOT EXISTS client_session_owner ON customer_sessions(user_id);
+ALTER TABLE customer_sessions ADD COLUMN IF NOT EXISTS mini boolean NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS mini_launches(digest text PRIMARY KEY, expires_at timestamptz NOT NULL);
+CREATE INDEX IF NOT EXISTS mini_expiry ON mini_launches(expires_at);
+CREATE TABLE IF NOT EXISTS google_requests(
+ id uuid PRIMARY KEY, binding text NOT NULL, owner_id bigint REFERENCES users(user_id) ON DELETE CASCADE,
+ mini boolean NOT NULL, created_at timestamptz NOT NULL DEFAULT clock_timestamp(), expires_at timestamptz NOT NULL,
+ nonce text NOT NULL, verifier text NOT NULL, challenge text UNIQUE, browser text, code_hash text UNIQUE,
+ subject text, email text, attempts smallint NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS google_request_expiry ON google_requests(expires_at);
+CREATE INDEX IF NOT EXISTS google_request_owner ON google_requests(owner_id);
 CREATE TABLE IF NOT EXISTS telegram_login_requests(
  id uuid PRIMARY KEY, browser_hash text NOT NULL, challenge text UNIQUE,
  email text, telegram_id bigint, proof text, ref text, attach bigint,
@@ -76,4 +86,6 @@ async def migrate(c):
                 integer NOT NULL DEFAULT 60 CHECK(hwid_delete_cooldown_minutes BETWEEN 0 AND 525600)""")
             if minutes != 60:
                 await c.execute("UPDATE billing_settings SET hwid_delete_cooldown_minutes=$1",minutes)
+        from stores import telegram_schema
         await c.execute(DDL)
+        await c.execute(telegram_schema.DDL)

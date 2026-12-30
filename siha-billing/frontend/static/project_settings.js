@@ -265,13 +265,19 @@ window.ProjectSettings = (() => {
       field(g,row,'id','Код способа','Уникальный код до 24 символов. Используются строчные латинские буквы, цифры, дефис и подчёркивание.');
       field(g,row,'title','Название','Надпись на кнопке оплаты. Пустое значение недопустимо.');
       field(g,row,'provider','Платёжная система','Выберите подключённый шлюз. При смене проверьте способ оплаты.','select',
-        {options:{platega:'Platega',lava:'Lava'},change:()=>{row.code=meta.codes[row.provider][0][0];ctx.draw();}});
+        {options:{platega:'Platega',lava:'Lava',stars:'Telegram Stars'},change:()=>{
+          row.code=meta.codes[row.provider][0][0];
+          if(row.provider==='stars'){row.site=false;row.bot=true;row.rub_per_star='';}
+          else delete row.rub_per_star;
+          ctx.draw();
+        }});
+      if(row.provider==='stars')field(g,row,'rub_per_star','Цена звезды в рублях','Сумму заказа делим на цену звезды и округляем вверх до целых Stars. Например, при 2 ₽ за звезду заказ на 99 ₽ стоит 50 Stars. Ноль недопустим.');
       field(g,row,'code','Метод у провайдера','Фактический способ оплаты, который будет передан провайдеру.','select',
         {options:Object.fromEntries(meta.codes[row.provider].map(([k,v])=>[k,v+' · '+k]))});
       field(g,row,'emoji','Эмодзи','Показывается при отсутствии картинки. Пусто — без эмодзи.');
       assetField(ctx,g,row,'icon','Значок способа','pay');
       check(g,row,'enabled','Включён','Выключенный метод не доступен ни в одном канале.');
-      check(g,row,'site','Сайт','Если снято, этот метод нельзя выбрать в веб-кабинете.');
+      if(row.provider!=='stars')check(g,row,'site','Сайт','Если снято, этот метод нельзя выбрать в веб-кабинете.');
       check(g,row,'bot','Telegram-бот','Если снято, этот метод недоступен для заказа из бота.');
     },'Способ оплаты');
     const stars=box(host,'Telegram Stars · XTR');

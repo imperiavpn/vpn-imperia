@@ -85,7 +85,8 @@ async def available_methods(c,channel):
     rows=await c.fetch("""SELECT settings FROM payment_methods
         WHERE (settings->>'enabled')::boolean AND (settings->>$1::text)::boolean
         ORDER BY position""",channel)
-    return [unpack(r["settings"]) for r in rows]
+    methods=[unpack(r["settings"]) for r in rows]
+    return [m for m in methods if m["provider"]!="stars" or channel=="bot"]
 
 
 def quote_identity(result, cfg):
@@ -150,6 +151,8 @@ async def create(pool,uid,p,*,send=None,channel="site",expected=None):
             if (not method and (send is None or p.method or expected is not None)) or (method and method.get("provider") not in payments.PROVIDERS):
                 raise Invalid("Этот способ оплаты недоступен.")
             provider=payments.method_provider(method)
+            if provider=="stars" and (channel!="bot" or send is None):
+                raise Invalid("Оплата звёздами доступна в Telegram.")
         payment=await c.fetchval("""
             INSERT INTO payments(user_id,provider,amount,status,meta) VALUES($1,$2,$3,'creating',$4::jsonb) RETURNING id
         """,uid,provider,external,encode({"order_id":str(oid)}))

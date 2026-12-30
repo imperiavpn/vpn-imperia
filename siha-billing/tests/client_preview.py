@@ -9,6 +9,7 @@ from stores.pricing import Invalid
 
 
 class Preview:
+    mini_key=secrets.token_urlsafe(32)
     base="http://127.0.0.1:18620"
     labels={"add_device":"+ Тестовое устройство","banner":"Режим проверки · без списания денег и подключения к VPN."}
 
@@ -99,3 +100,42 @@ class Preview:
 
 from api.client_app import create_app
 app=create_app(Preview())
+
+# These paths exist only on the isolated, loopback-only ASGI instance.
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from pathlib import Path
+
+
+BOT_MEDIA = Path(__file__).resolve().parents[1] / "bot" / "media"
+ARTWORK = ("avatar.png", "header.mp4", "description.gif")
+
+
+@app.get("/preview/bot")
+def media_demo():
+    html = Path(__file__).with_name("bot_preview.html").read_text(encoding="utf-8")
+    for asset in ARTWORK:
+        size = (BOT_MEDIA / asset).stat().st_size
+        label = f"{size / 1_000_000:.2f} МБ".replace(".", ",") if size >= 1_000_000 else f"{size / 1000:.0f} КБ"
+        html = html.replace("__" + asset + "__", label)
+    return HTMLResponse(html)
+
+
+@app.get("/preview/bot/{asset}")
+async def demo_asset(asset: str):
+    from fastapi import HTTPException
+    if asset in ("preview.css", "preview.js"):
+        return FileResponse(Path(__file__).with_name(asset))
+    if asset not in ARTWORK:
+        raise HTTPException(404)
+    return FileResponse(BOT_MEDIA / asset)
+
+
+@app.get("/preview/mini")
+async def simulate_mini():
+    import hmac,json,time
+    from urllib.parse import urlencode
+    fields=dict(auth_date=str(int(time.time())),query_id=secrets.token_hex(16),
+                user=json.dumps({"id":620062,"first_name":"Demo"}))
+    key=hmac.digest(b"WebAppData",app.state.preview.mini_key.encode(),"sha256")
+    fields["hash"]=hmac.digest(key,"\n".join(f"{k}={fields[k]}" for k in sorted(fields)).encode(),"sha256").hex()
+    return RedirectResponse("/cabinet#"+urlencode({"tgWebAppData":urlencode(fields),"tgWebAppPlatform":"web"}))

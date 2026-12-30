@@ -1,4 +1,5 @@
 """Passwordless entry. The browser nonce and the proof delivered out of band are both required."""
+import asyncio
 import hmac
 import re
 import secrets
@@ -20,12 +21,71 @@ def browser_hash(browser):
     return link.proof("client-browser",browser)
 
 
-async def session(pool, token):
-    if not token:
+def token_from(request):
+    header = request.headers.get("authorization")
+    if header is not None:
+        token = header.removeprefix("Bearer ")
+        return (token if header != token and re.fullmatch(r"[a-zA-Z0-9_-]{43}", token) else ""), True
+    return request.cookies.get("imperia_session", ""), False
+
+
+async def session(pool, token, mini=False):
+    if not token or len(token)>96:
         return None
     return await pool.fetchval("""SELECT s.user_id FROM customer_sessions s JOIN users u USING(user_id)
-        WHERE s.digest=$1 AND s.expires_at>now() AND s.generation=u.auth_generation
-        AND NOT u.is_deleted AND u.merged_into_user_id IS NULL""",link.proof("client",token),timeout=3)
+        WHERE s.digest=$1 AND s.mini=$2 AND s.expires_at>now() AND s.generation=u.auth_generation
+        AND NOT u.is_deleted AND u.merged_into_user_id IS NULL""",link.proof("client",token),mini,timeout=3)
+
+
+async def issue(c,uid,mini=False):
+    token=secrets.token_urlsafe(32)
+    await c.execute("""INSERT INTO customer_sessions(digest,user_id,generation,expires_at,mini)
+        SELECT $2,user_id,auth_generation,now()+CASE WHEN $3 THEN interval '12 hours'
+        ELSE interval '14 days' END,$3 FROM users WHERE user_id=$1""",uid,link.proof("client",token),mini)
+    return token
+
+
+async def launch(pool,raw,bot_token):
+    from stores import telegram_identity as tg
+    tid,key,start=tg.validate(raw,bot_token)
+    async with pool.acquire(timeout=3) as c,c.transaction():
+        await c.execute("SET LOCAL lock_timeout='3s'")
+        await c.execute("""DELETE FROM mini_launches WHERE digest IN
+            (SELECT digest FROM mini_launches WHERE expires_at<now() LIMIT 50 FOR UPDATE SKIP LOCKED)""")
+        if not await c.fetchval("""INSERT INTO mini_launches VALUES($1,now()+interval '6 minutes')
+              ON CONFLICT DO NOTHING RETURNING true""",link.proof("launch",key)):
+            raise Invalid("Этот запуск уже использован. Откройте кабинет заново через Telegram.")
+        uid=await tg.identity(c,tid,start)
+        await c.execute("""DELETE FROM customer_sessions WHERE user_id=$1 AND expires_at<=now()""",uid)
+        return await issue(c,uid,True)
+
+
+async def other_sessions(pool,uid,token):
+    return await pool.fetchval("""SELECT count(*) FROM customer_sessions s JOIN users u USING(user_id)
+        WHERE user_id=$1 AND NOT mini AND digest<>$2 AND expires_at>now()
+        AND generation=auth_generation""",uid,link.proof("client",token),timeout=3)
+
+
+async def revoke_others(pool,uid,token,mini):
+    digest=link.proof("client",token)
+    async with pool.acquire(timeout=3) as c,c.transaction():
+        await c.execute("SET LOCAL lock_timeout='3s'")
+        await db.lock_user(c,uid)
+        if not await c.fetchval("""SELECT 1 FROM customer_sessions s JOIN users u USING(user_id)
+                WHERE user_id=$1 AND s.digest=$2 AND mini=$3 AND generation=auth_generation
+                  AND expires_at>now() FOR UPDATE""",uid,digest,mini):
+            raise Invalid("Сеанс уже завершён.")
+        revoked=await c.fetchval("""WITH old AS (DELETE FROM customer_sessions WHERE user_id=$1
+            AND NOT mini AND digest<>$2 RETURNING 1) SELECT count(*) FROM old""",uid,digest)
+        # Invalidate legacy stateless web tickets as well. Never resurrect stale sessions.
+        generation=await c.fetchval("""UPDATE users SET auth_generation=auth_generation+1,
+            magic_token=NULL,magic_token_expires_at=NULL WHERE user_id=$1 RETURNING auth_generation""",uid)
+        await c.execute("""UPDATE customer_sessions SET generation=$2 WHERE user_id=$1 AND generation=$2-1
+            AND expires_at>now() AND (mini OR digest=$3)""",uid,generation,digest)
+        await c.execute("""DELETE FROM telegram_login_requests r USING users u WHERE u.user_id=$1 AND
+            (r.attach=u.user_id OR r.telegram_id=u.tg_id OR lower(r.email)=lower(u.email))""",uid)
+        await c.execute("DELETE FROM google_requests WHERE owner_id=$1 AND binding<>$2",uid,digest)
+        return {"revoked":revoked}
 
 
 async def logout(pool,token):
@@ -76,7 +136,7 @@ async def telegram_challenge(pool,secret,tg_id):
             return otp
 
 
-async def complete(pool,browser,rid,code,attach=None):
+async def complete(pool,browser,rid,code,attach=None,*,mini=False):
     async with pool.acquire(timeout=3) as c,c.transaction():
         await c.execute("SET LOCAL lock_timeout='3s'; SET LOCAL statement_timeout='5s'")
         row=await c.fetchrow("""SELECT * FROM telegram_login_requests WHERE id=$1 AND browser_hash=$2
@@ -121,14 +181,10 @@ async def complete(pool,browser,rid,code,attach=None):
                     await users.attribute_referral(c,uid,inv)
         await users.remember_identity(c,uid,"email" if email else "tg",email or tg)
         await c.execute("UPDATE telegram_login_requests SET consumed_at=now(),proof=NULL WHERE id=$1",rid)
-        token=secrets.token_urlsafe(32)
-        await c.execute("""INSERT INTO customer_sessions(digest,user_id,generation,expires_at)
-            SELECT $2,user_id,auth_generation,now()+interval '14 days' FROM users WHERE user_id=$1""",
-            uid,link.proof("client",token))
-        return token
+        return await issue(c,uid,mini)
 
 
-async def merge(pool,uid,session_token,step,data,*,preview=None):
+async def merge(pool,uid,session_token,step,data,*,preview=None,mini=False):
     if step=="begin":
         if not config.BOT_USERNAME or not preview and not mail.is_configured():
             raise Invalid("Для объединения нужны почта и бот.")
@@ -165,7 +221,17 @@ async def merge(pool,uid,session_token,step,data,*,preview=None):
         if step!="confirm" or not re.fullmatch("[0-9a-f]{64}",data.get("revision","")):
             raise Invalid("Проверьте шаг объединения.")
         ids=await link.confirm(c,row,data["revision"],data.get("phone") or None)
+        if data.get("google_request"):
+            from uuid import UUID
+            verified=await c.fetchrow("""DELETE FROM google_requests WHERE id=$1 AND owner_id=$2 AND binding=$3
+                AND email=$4 AND expires_at>clock_timestamp() AND nonce='' RETURNING subject,email""",
+                UUID(data["google_request"]),uid,link.proof("client",session_token),row["address"])
+            if not verified or not await c.fetchval("""UPDATE users SET google_id=$2,google_email=coalesce(google_email,$3)
+                WHERE user_id=$1 AND (google_id IS NULL OR google_id=$2) RETURNING true""",
+                ids[0],verified["subject"],verified["email"]):
+                raise Invalid("Подтвердите Google заново.")
+        await c.execute("DELETE FROM google_requests WHERE owner_id=ANY($1::bigint[])",ids)
         await c.execute("DELETE FROM customer_sessions WHERE user_id=ANY($1::bigint[])",ids)
         await c.execute("""DELETE FROM telegram_login_requests WHERE email=$1 OR telegram_id=$2
                           OR attach=ANY($3::bigint[])""",row["address"],row["telegram_id"],ids)
-        return {"done":True}
+        return {"done":True,**({"session":await issue(c,ids[0],True)} if mini else {})}

@@ -17,6 +17,8 @@ log=logging.getLogger(__name__)
 
 
 @router.get("/")
+@router.get("/google")
+@router.get("/google/callback")
 @router.get("/login")
 @router.get("/cabinet")
 @router.get("/payment/success")
@@ -27,8 +29,8 @@ async def page(request:Request):
     src=await asyncio.to_thread((public/"shell.html").read_text,"utf-8")
     v=project.values()
     out=HTMLResponse(src.replace("__BRAND__",html.escape(v["brand_name"])).replace("__DESCRIPTION__",html.escape(v["description"])))
-    if not request.cookies.get(BROWSER):
-        cookie(out,BROWSER,secrets.token_urlsafe(32),request.app.state.preview,3600)
+    if not request.cookies.get(BROWSER) or request.url.path in ("/login","/cabinet","/google"):
+        cookie(out,BROWSER,request.cookies.get(BROWSER) or secrets.token_urlsafe(32),request.app.state.preview,14*86400)
     return out
 
 
@@ -36,7 +38,7 @@ async def page(request:Request):
 async def asset(name:str):
     if name in {"admin_help.css","admin_help.js","time.js"}:
         return FileResponse(assets/"static"/name)
-    if name in {"LiberationSerif-Regular.ttf","LiberationSans-Regular.ttf","LiberationSans-Bold.ttf","imperial.css","site.css","site.js","account.js","seal.svg","seal-crown.svg","crown.svg"}:
+    if name in {"LiberationSerif-Regular.ttf","LiberationSans-Regular.ttf","LiberationSans-Bold.ttf","imperial.css","site.css","site.js","account.js","telegram.js","seal.svg","seal-crown.svg","crown.svg"}:
         return FileResponse(public/name)
     if name in ("favicon","logo"):
         data=project.values()[name]
@@ -112,8 +114,10 @@ async def site(request:Request):
              landing=project.render(project.current("landing")),preview=bool(state.preview))
     if state.preview:
         out["preview_labels"]=state.preview.labels
+    from stores import google_oidc
+    out["google"]=not state.preview and google_oidc.enabled()
     try:
-        uid=await customer_auth.session(pool,request.cookies.get(SESSION,""))
+        uid=await customer_auth.session(pool,*customer_auth.token_from(request))
     except Exception as exc:
         log.error("Public session unavailable: %s",type(exc).__name__)
         uid=None

@@ -26,6 +26,7 @@ prometheus-fastapi-instrumentator==7.0.2
 # Sprint 1.B: Fernet-шифрование servers.password / api_token в Postgres.
 # Используется crypto.py — модуль работает в pass-through если ключ не задан.
 cryptography==43.0.3
+PyJWT==2.15.1
 # REG-049: антифрод регистрации по email — встроенный список временных
 # email-провайдеров (mailinator, tempmail, …). Используется domain_blacklist.py
 # вторым уровнем после пользовательской таблицы blacklisted_domains.

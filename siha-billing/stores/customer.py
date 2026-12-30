@@ -186,7 +186,7 @@ async def draws(c,uid):
 
 
 async def cabinet(pool,uid):
-    owner=await pool.fetchrow("""SELECT email,(tg_id IS NOT NULL) telegram,trial_granted,
+    owner=await pool.fetchrow("""SELECT email,(tg_id IS NOT NULL) telegram,(google_id IS NOT NULL) google,trial_granted,
           is_frozen OR is_chargeback_banned OR subscription_stopped restricted
           FROM users WHERE user_id=$1 AND NOT is_deleted AND merged_into_user_id IS NULL""",uid,timeout=3)
     if not owner:

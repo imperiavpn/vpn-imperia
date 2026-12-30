@@ -1,6 +1,7 @@
 """Owner-only draw administration. All mutations and their audit records commit together."""
 import asyncio
 import logging
+import re
 from typing import Literal
 from decimal import Decimal
 import asyncpg
@@ -66,7 +67,8 @@ async def draws(c,offset,limit):
                sent_total,sent,failures
         FROM page p LEFT JOIN counts c ON c.draw_id=p.id LEFT JOIN messages m ON m.draw_id=p.id ORDER BY p.id DESC
     """,limit,offset)
-    return dict(settings=dict(config),items=[dict(r) for r in rows],total=await c.fetchval("SELECT count(*) FROM raffle_draws"))
+    telegram=await c.fetchrow("SELECT days,draws,reminders FROM telegram_preferences WHERE id=1")
+    return dict(telegram=dict(telegram),settings=dict(config),items=[dict(r) for r in rows],total=await c.fetchval("SELECT count(*) FROM raffle_draws"))
 
 
 @router.get("")
@@ -109,6 +111,27 @@ async def change(request:Request,action:str,data:dict):
             result={}
             if action=="settings":
                 await settings(c,actor,data)
+            elif action=="telegram":
+                days=data["days"]
+                if (type(days)!=list or len(days)>8 or any(type(d)!=int or not 0<=d<=90 for d in days)
+                        or type(data["draws"])!=bool or type(data["reminders"])!=bool
+                        or (data["reminders"] and not days)):
+                    raise Invalid("Укажите до 8 интервалов от 0 до 90 дней.")
+                days=sorted(set(days),reverse=True)
+                await c.execute("UPDATE telegram_preferences SET days=$1,draws=$2,reminders=$3 WHERE id=1",
+                                days,data["draws"],data["reminders"])
+                await audit(c,actor,"telegram.preferences","telegram",dict(days=days,draws=data["draws"],reminders=data["reminders"]))
+            elif action=="media":
+                file=str(data.get("file_id","")).strip()
+                kind=data.get("kind","animation")
+                if kind not in ("animation","video") or file and not re.fullmatch(r"[a-zA-Z0-9_-]{10,512}",file):
+                    raise Invalid("Проверьте file_id видео или анимации этого бота.")
+                did=await c.fetchval("""UPDATE raffle_draws SET bot_file_id=$2,bot_media_kind=$3 WHERE id=$1
+                    AND ($2::text IS NULL OR (stopped_at IS NULL AND (scheduled_end_at IS NULL OR scheduled_end_at>now())))
+                    RETURNING id""",int(data["draw_id"]),file or None,kind)
+                if not did:
+                    raise Invalid("Выберите действующий тираж.")
+                await audit(c,actor,"telegram.draw_media",str(did),dict(custom=bool(file),kind=kind))
             elif action in ("blacklist","remove","ban","both","suspend","restore","resolve"):
                 await raffle_fraud.review(c,actor,action,data)
             else:

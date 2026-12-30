@@ -136,7 +136,7 @@ _SIDE_THEIRS = "theirs_or_route"
 # Человекочитаемое имя провайдера для логов/журнала/подсказок. ЧИСТАЯ (тест=бой).
 # Нужна, потому что текст сбоя раньше ВСЕГДА говорил «Platega» — и сбой LAVA в
 # «Журнале ошибок» админки читался как сбой Platega (боевая путаница дек-2026).
-_PROVIDER_LABELS = {"platega": "Platega", "lava": "LAVA"}
+_PROVIDER_LABELS = {"platega": "Platega", "lava": "LAVA", "stars": "Telegram Stars"}
 
 
 def method_provider(method: dict | None) -> str:
@@ -347,7 +347,7 @@ def _headers() -> dict[str, str]:
 # (2=СБП, 11=карта, 13=крипта — docs/integrations/platega-api.md), LAVA
 # называет словом (sbp/card/sber_pay/mir_pay/mir_card/lava_pay_in —
 # docs/integrations/lava-api.md).
-PROVIDERS = ("platega", "lava")
+PROVIDERS = ("platega", "lava", "stars")
 
 _BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _METHODS_JSON = os.path.join(_BASE_DIR, "core", "payment_methods.json")
@@ -540,6 +540,7 @@ def enabled_methods(channel="site") -> list[dict[str, Any]]:
 # Держим рядом с реестром (а не в JS), чтобы при добавлении провайдера
 # правился ОДИН файл. Источник — docs/integrations/{platega,lava}-api.md.
 PROVIDER_CODES: dict[str, list[tuple[str, str]]] = {
+    "stars": [("xtr","Telegram Stars")],
     "platega": [("2", "СБП"), ("11", "Банковская карта"), ("13", "Криптовалюта"),
                 ("14", "SberPay"), ("12", "Карта (межд.)"), ("3", "ЕРИП (Беларусь)")],
     "lava":    [("sbp", "СБП"), ("card", "Банковская карта"), ("sber_pay", "SberPay"),
@@ -840,11 +841,12 @@ async def create_payment(*, user_id: int, amount: float,
 
 def _prepare_invoice(*, user_id: int, amount: float, description: str | None,
                                payload: str | None, user_name: str | None,
-                               expire_minutes: int | None = None, method: dict[str, Any] | None = None) -> tuple:
+                               expire_minutes: int | None = None, method: dict[str, Any] | None = None,
+                               bot_return: bool = False) -> tuple:
     # Провайдер берётся ИЗ СПОСОБА (реестр core/payment_methods.json). Способ не
     # задан → Platega без метода (прежний /v2, форма выбора на их стороне).
     provider = method_provider(method)
-    if provider not in PROVIDERS:
+    if provider not in PROVIDERS or provider=="stars":
         raise PaymentError(
             f"Провайдер «{provider}» ещё не подключён.",
             kind="provider_off", side=_SIDE_OURS,
@@ -858,6 +860,8 @@ def _prepare_invoice(*, user_id: int, amount: float, description: str | None,
             raise PaymentError("Укажите URL кабинета.",kind="not_configured",side=_SIDE_OURS)
         success = f"{base}/payment/success?order={payload}"
         failure = f"{base}/payment/failed?order={payload}"
+        if bot_return and project_settings.values()["bot_url"]:
+            success = failure = project_settings.values()["bot_url"]+"?start=pay_"+payload
     prov_label = provider_label(provider)
     order_id = ""
     headers: dict[str, str] | None = None
@@ -917,7 +921,8 @@ def _prepare_invoice(*, user_id: int, amount: float, description: str | None,
 
 async def _create_payment_call(*, user_id: int, amount: float, description: str | None,
                                payload: str | None, user_name: str | None,
-                               expire_minutes: int | None = None, method: dict[str, Any] | None = None) -> dict[str, Any]:
+                               expire_minutes: int | None = None, method: dict[str, Any] | None = None,
+                               bot_return: bool = False) -> dict[str, Any]:
     # Провайдер берётся ИЗ СПОСОБА (реестр core/payment_methods.json). Способ не
     # задан → Platega без метода (прежний /v2, форма выбора на их стороне).
     provider=method_provider(method)
@@ -925,7 +930,7 @@ async def _create_payment_call(*, user_id: int, amount: float, description: str 
     try:
         url,body,headers,raw,proxy,order_id=await asyncio.to_thread(
             _prepare_invoice,user_id=user_id,amount=amount,description=description,
-            payload=payload,user_name=user_name,method=method,expire_minutes=expire_minutes)
+            payload=payload,user_name=user_name,method=method,expire_minutes=expire_minutes,bot_return=bot_return)
     except PaymentError as exc:
         await _journal_failure("create_payment","",exc,provider=provider)
         raise
