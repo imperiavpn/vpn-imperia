@@ -1,0 +1,9 @@
+<svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg" fill="none">
+  <defs>
+    <linearGradient id="metal" x1="0" x2="1" y1="0" y2="1">
+      <stop stop-color="#C89A57"/><stop offset=".45" stop-color="#F6D99E"/><stop offset="1" stop-color="#DFB671"/>
+    </linearGradient>
+  </defs>
+  <path transform="translate(100 100)" d="M-43.5-26-21.7 0 0-34.8 21.7 0 43.5-26 30.4 21.7H-30.4ZM-26 34.8H26"
+        stroke="url(#metal)" stroke-width="6.3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

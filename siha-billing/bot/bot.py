@@ -1602,6 +1602,19 @@ async def cmd_start(message: types.Message, bot: Bot, state: FSMContext):
     args = message.text.split()
     arg = args[1] if len(args) > 1 else ""
 
+    if arg.startswith("web_"):
+        if message.chat.type != "private":
+            return
+        from stores.customer_auth import telegram_challenge
+        async with asyncio.timeout(12):
+            pool = await db.get_pool()
+            code = await telegram_challenge(pool, arg[4:], message.from_user.id)
+            await message.answer(
+                "Вход в кабинет. Введите код <code>"+code+"</code> в исходном браузере. "
+                "Не пересылайте его. Если запрос не ваш, проигнорируйте сообщение."
+                if code else "Запрос недействителен. Начните вход заново.",
+                parse_mode="HTML", protect_content=True)
+        return
     # Привязка TG к email-аккаунту через one-time token
     if arg.startswith("link_"):
         linked = await _try_link_email_account(message, arg[len("link_"):])

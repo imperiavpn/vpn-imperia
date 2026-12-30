@@ -145,6 +145,36 @@ class Commercial(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncpg.RaiseError):
             await self.p.execute("UPDATE raffle_draw_entries SET draw_id=$1 WHERE order_id=$2",new['draw_id'],old['id'])
 
+    async def test_four_purchases_are_not_four_gap_orders(self):
+        await self.p.execute("UPDATE billing_settings SET accumulate_tickets=false WHERE id=1")
+        await self.p.execute("UPDATE plans SET base_tickets=1 WHERE id=$1",self.plan)
+        for _ in range(3):
+            await self.pay(await self.make())
+        first=await self.act("start")
+        await self.pay(await self.make())
+        await self.act("stop",**first)
+        second=await self.act("start")
+        self.assertEqual(await self.p.fetchval("""
+            SELECT count(*) FROM orders WHERE user_id=$1 AND status='confirmed' AND terms->>'tickets'='1'
+        """,self.uid),4)
+        self.assertEqual(await self.p.fetchval("""
+            SELECT count(*) FROM raffle_draw_entries e JOIN raffle_tickets t USING(order_id)
+            WHERE e.user_id=$1 AND e.source='payment' AND t.draw_id=$2
+        """,self.uid,first["draw_id"]),1)
+        self.assertEqual((await self.act("preview",**second))["orders"],0)
+        await self.act("stop",**second)
+        for _ in range(4):
+            await self.pay(await self.make())
+        third=await self.act("start")
+        check=await self.act("preview",**third)
+        self.assertEqual((check["users"],check["orders"],check["tickets"]),(1,4,4))
+        await self.act("catchup",digest=check["digest"],**third)
+        self.assertEqual(await self.p.fetchval("""
+            SELECT count(*) FROM raffle_draw_entries e JOIN raffle_tickets t USING(order_id)
+            WHERE e.user_id=$1 AND e.source='catchup' AND t.draw_id=$2
+        """,self.uid,third["draw_id"]),4)
+        self.assertEqual((await self.act("preview",**third))["tickets"],0)
+
     async def test_deadline_and_manual_stop(self):
         d=await self.act("start",scheduled_end_at=(datetime.now(UTC)+timedelta(days=1)).isoformat())
         await self.act("schedule",**d,scheduled_end_at=None)
@@ -261,14 +291,19 @@ class Commercial(unittest.IsolatedAsyncioTestCase):
     async def test_lava_and_platega_adapters_http_signatures(self):
         import httpx
         from core import config,http_client
+        from stores import project_settings
         from api import web
         web.app.state.db=self.p
+        snapshot={"project":{"revision":1,"data":dict(project_settings.DEFAULT,cabinet_url="https://cabinet.invalid")}}
+        self.enterContext(patch.object(project_settings,"_snapshot",snapshot))
         for provider in ("lava","platega"):
             key=uuid4()
             sent=[]
             async def accept(request):
                 body=json.loads(request.content)
                 ref=body.get("payload") or body.get("orderId")
+                self.assertEqual(body.get("return") or body.get("successUrl"),"https://cabinet.invalid/payment/success?order="+ref)
+                self.assertEqual(body.get("failedUrl") or body.get("failUrl"),"https://cabinet.invalid/payment/failed?order="+ref)
                 self.assertEqual(await self.p.fetchval("SELECT status FROM orders WHERE id=$1",UUID(ref)),"creating")
                 sent.append(ref)
                 return httpx.Response(200,json=dict(id=str(key),url="https://qa.invalid/bill"))

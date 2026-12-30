@@ -4467,6 +4467,7 @@ async def api_device_connections(request: Request, token: str = "", device_id: s
                 return {"status": "error", "msg": "Устройство не найдено."}
             conns = await hwid_connections.list_connections(conn, dict(dev))
             blocks = await hwid_connections.list_blocks(conn, device_id)
+            cooldown = await conn.fetchval("SELECT hwid_delete_cooldown_minutes FROM billing_settings WHERE id=1")
             from stores import slots
             records=await conn.fetch("""SELECT z.id,z.generation,z.hwid_hash FROM subscriptions s
                 JOIN subscription_slots z ON z.subscription_id=s.id WHERE s.device_id=$1
@@ -4497,7 +4498,7 @@ async def api_device_connections(request: Request, token: str = "", device_id: s
         conns["blocks"] = block_items
         conns["status"] = "ok"
         conns["hwid_enforced"] = bool(records) or bool(config.SUB_HWID_ENABLED and config.SUB_HWID_ENFORCE)
-        conns["cooldown_h"] = int(config.SUB_HWID_DELETE_COOLDOWN_H)
+        conns["cooldown_h"] = cooldown/60
         return conns
     except Exception as e:
         log.exception("device connections failed")
@@ -4534,7 +4535,7 @@ async def _device_conn_action(data: "DeviceConnAction", request: Request, *,
             else:
                 await hwid_connections.delete_connection(
                     conn, data.device_id, hwid,
-                    cooldown_hours=config.SUB_HWID_DELETE_COOLDOWN_H)
+                    cooldown_hours=(await conn.fetchval("SELECT hwid_delete_cooldown_minutes FROM billing_settings WHERE id=1"))/60)
         return {"status": "ok"}
     except Exception as e:
         log.exception("device conn action failed")

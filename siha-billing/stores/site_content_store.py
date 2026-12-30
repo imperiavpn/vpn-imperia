@@ -27,6 +27,8 @@ from __future__ import annotations
 
 import logging
 import time as _time
+import re
+from decimal import Decimal
 from collections.abc import Iterable
 
 log = logging.getLogger(__name__)
@@ -152,6 +154,62 @@ DEFAULTS: dict[str, dict[str, str]] = {
                "payment-system fee applies). Contact {support_email}."),
     },
 }
+
+
+# Public copy is explicitly allowlisted. Never expose the entire content table.
+CLIENT_COPY = {
+    "invite": dict(title="Приглашения · бонус и процент", ru="{bonus} ₽ за первую покупку друга на сумму свыше {threshold} ₽ и {percent}% с каждой оплаты.",
+                   placeholders="{bonus} {threshold} {percent}"),
+    "bonus": dict(title="Приглашения · только бонус", ru="{bonus} ₽ за первую покупку друга на сумму свыше {threshold} ₽.",
+                   placeholders="{bonus} {threshold}"),
+    "percent": dict(title="Приглашения · только процент", ru="{percent}% с каждой оплаты друга.",
+                   placeholders="{percent}"),
+    "login": dict(title="Вход · описание", ru="Введите почту, чтобы получить код для входа. При первом входе мы создадим аккаунт.",
+                   placeholders=""),
+    "period": dict(title="Тарифы · подсказка о сроке", ru="Цена указана за весь срок. Мы сохраним ваш выбор до входа в кабинет.",
+                   placeholders=""),
+    "devices": dict(title="Тарифы · подсказка об устройствах", ru="Выберите, сколько устройств можно подключить к одной подписке.",
+                   placeholders=""),
+    "guide": dict(title="Приложения · инструкция по умолчанию", ru="Скопируйте ссылку в кабинете. В приложении добавьте подписку из буфера обмена и включите VPN.",
+                   placeholders=""),
+    "welcome": dict(title="Кабинет · до первой покупки", ru="Выберите срок и количество устройств. После оплаты здесь появится ваша подписка.",
+                   placeholders=""),
+    "empty": dict(title="Устройства · до первого подключения", ru="Подключите VPN, и здесь появится ваше первое устройство.",
+                   placeholders=""),
+    "lower": dict(title="Лимит устройств · подсказка к уменьшению", ru="До конца оплаченного срока текущий лимит сохранится. Выберите устройства, которые хотите оставить. Новый лимит вступит в силу автоматически при следующем продлении.",
+                   placeholders=""),
+    "private_link": dict(title="Подключение · безопасность ссылки", ru="Ссылка и QR-код дают доступ к вашей подписке. Не передавайте их другим людям.",
+                   placeholders=""),
+    "lifeline": dict(title="Подписка · ограниченный доступ", ru="Доступны только сервисы для продления подписки.",
+                   placeholders=""),
+    "promo": dict(title="Промокод · подсказка", ru="Промокод может открыть новую подписку или продлить действующую, если она подходит под условия акции.",
+                   placeholders=""),
+}
+DEFAULTS.update({"client."+key: spec for key,spec in CLIENT_COPY.items()})
+
+
+def validate_copy(key, value):
+    tokens=set(CLIENT_COPY[key]["placeholders"].split())
+    if not value.strip():
+        return
+    found=set(re.findall(r"\{[a-z_]+\}",value))
+    if found!=tokens or re.search(r"[{}]",re.sub(r"\{[a-z_]+\}","",value)):
+        raise ValueError("Используйте только указанные подстановки. Сохраните каждую из них.")
+    if len(value)>600 or re.search(r"[<>]",value):
+        raise ValueError("Введите обычный текст до 600 символов без HTML.")
+
+
+def invitation(templates, bonus, threshold, percent):
+    def number(n):
+        return format(Decimal(str(n)).normalize(),"f").replace(".",",")
+    if not (bonus or percent):
+        return "Вознаграждения за приглашения пока недоступны."
+    key="invite" if bonus and percent else "bonus" if bonus else "percent"
+    text=(templates.get("client."+key) or "").strip() or CLIENT_COPY[key]["ru"]
+    # Only replace literal tokens, never evaluate attributes or format expressions.
+    for field,n in (("bonus",bonus),("threshold",threshold),("percent",percent)):
+        text=text.replace("{"+field+"}",number(n))
+    return text
 
 
 SUPPORTED_LANGS = ("ru", "en")
@@ -332,6 +390,8 @@ async def update_content(conn, key: str, lang: str, value: str,
     from stores.project_settings import text_field
     text_field(value, 65536)
     d = DEFAULTS[key]
+    if key.startswith("client."):
+        validate_copy(key.removeprefix("client."),value)
     await conn.execute(
         """INSERT INTO site_content (key, lang, value, title, placeholders,
                                      updated_at, updated_by)

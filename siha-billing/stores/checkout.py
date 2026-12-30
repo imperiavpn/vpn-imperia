@@ -49,13 +49,15 @@ async def price(c,uid,p):
         if p.operation=="upgrade":
             if not tier:
                 raise Invalid("Выберите новый лимит.")
-            due,quote=await subs._upgrade_quote(c,sub,tier)
-            return plan,tier,revision,unpack(sub["terms"]),due,dict(quote,end=sub["ends_at"].isoformat())
-        chosen=sub["next_tier"] or await c.fetchval(
+            terms=unpack(sub["terms"])
+            if str(tier) not in terms["prices"]:
+                active=await subs.offer(c,plan)
+                terms=subs.upgrade_terms(terms,tier,active["prices"],active["quotas"])
+            due,quote=await subs._upgrade_quote(c,dict(sub,terms=terms),tier)
+            return plan,tier,revision,terms,due,dict(quote,end=sub["ends_at"].isoformat())
+        previous=await c.fetchval(
             "SELECT tier FROM subscription_periods WHERE subscription_id=$1 ORDER BY starts_at DESC LIMIT 1",sid)
-        if tier and tier!=chosen:
-            raise Invalid("Проверьте лимит следующего периода.")
-        tier=chosen
+        tier=subs.renewal_tier(sub,previous,tier)
     elif sid or (p.operation=="trial" and (plan or tier)):
         raise Invalid("Проверьте параметры заказа.")
     elif p.operation=="grant" and not await c.fetchval(
@@ -86,7 +88,14 @@ async def available_methods(c,channel):
     return [unpack(r["settings"]) for r in rows]
 
 
-async def create(pool,uid,p,*,send=None,channel="site"):
+def quote_identity(result, cfg):
+    import hashlib
+    plan,tier,revision,terms,due,info = result
+    fields=(plan,tier,revision,terms,str(due),{k:v for k,v in info.items() if k!="at"},cfg["order_ttl_minutes"],cfg["ticket_step"])
+    return hashlib.sha256(encode(fields).encode()).hexdigest()
+
+
+async def create(pool,uid,p,*,send=None,channel="site",expected=None):
     if send is None and not providers_enabled():
         raise Invalid("Внешние платежи на этом стенде отключены.")
     method=None
@@ -112,7 +121,10 @@ async def create(pool,uid,p,*,send=None,channel="site"):
         if not u:
             raise Invalid("Аккаунт недоступен.")
         cfg=await c.fetchrow("SELECT * FROM billing_settings WHERE id=1 FOR SHARE")
-        plan,tier,rev,terms,due,quote=await price(c,uid,p)
+        result=await price(c,uid,p)
+        if expected is not None and quote_identity(result,cfg)!=expected:
+            raise Invalid("Цена или условия изменились. Подтвердите новый расчёт.")
+        plan,tier,rev,terms,due,quote=result
         if due>Decimal("9999999999.99"):
             raise Invalid("Сумма превышает допустимую для счёта.")
         if p.referral>due:
@@ -122,18 +134,20 @@ async def create(pool,uid,p,*,send=None,channel="site"):
             raise Invalid("Оплата реферальными средствами сейчас запрещена.")
         policy=dict(inviter=u["invited_by"],partner=bool(u["is_partner"]),partner_percent=cfg["partner_percent"],
                     enabled=cfg["referral_enabled"],bonus=cfg["first_bonus"],threshold=cfg["first_threshold"],
-                    percent=cfg["referral_percent"],quote=quote,ttl=cfg["order_ttl_minutes"])
+                    percent=cfg["referral_percent"],quote=quote,ttl=cfg["order_ttl_minutes"],ticket_step=cfg["ticket_step"])
         oid=uuid4()
         external=due-p.referral
         if not external:
             provider="referral"
         else:
-            if send is None:
+            if expected is not None and not p.method:
+                raise Invalid("Выберите способ оплаты.")
+            if send is None or expected is not None:
                 choices=await available_methods(c,channel)
             else:
                 choices=payments.enabled_methods(channel) if p.method else []
             method=payments.method_by_id(choices,p.method) if p.method else next(iter(choices),None)
-            if (not method and (send is None or p.method)) or (method and method.get("provider") not in payments.PROVIDERS):
+            if (not method and (send is None or p.method or expected is not None)) or (method and method.get("provider") not in payments.PROVIDERS):
                 raise Invalid("Этот способ оплаты недоступен.")
             provider=payments.method_provider(method)
         payment=await c.fetchval("""

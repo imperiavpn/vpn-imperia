@@ -30,6 +30,18 @@
 #view-raffles input[type=checkbox]{width:17px;height:17px;vertical-align:middle;accent-color:#79e6c6;margin-right:8px}
 #view-raffles .rf-empty{text-align:center;border:1px dashed #3a526a;padding:25px;border-radius:12px}
 #view-raffles :focus-visible{outline:2px solid #79e6c6;outline-offset:3px}
+#view-raffles .rf-catchup{
+ position:fixed;inset:0;margin:auto;padding:clamp(16px,4vw,24px);width:min(450px,calc(100% - 24px));
+ max-height:calc(100dvh - 24px);overflow:auto;overscroll-behavior:contain;color:inherit;
+ background:#152336;border:1px solid #405470;border-radius:16px;box-shadow:0 20px 70px #0007
+}
+#view-raffles .rf-catchup::backdrop{background:#050a12b8}
+#view-raffles .rf-catchup dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:16px 0}
+#view-raffles .rf-catchup dl div{text-align:center;background:#101c2c;padding:9px 2px;border-radius:10px}
+#view-raffles .rf-catchup dt{color:#afc4db;font-size:12px}
+#view-raffles .rf-catchup dd{font-weight:650;font-size:19px;margin:0}
+#view-raffles .rf-catchup .rf-notice{color:#ffd899}
+#view-raffles .rf-catchup .rf-line{justify-content:flex-end;margin-top:18px}
 @media(max-width:600px){
  #view-raffles article,#view-raffles details{padding:12px}
  #view-raffles button:not(.admin-help-button){max-width:100%;padding:10px}

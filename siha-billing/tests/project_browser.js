@@ -76,6 +76,10 @@ async function testProject(page,source,ask){
   await verify(how);
   const landing=await editor('landing');
   await landing.locator('[data-key=title_line1]').fill('Подключить {brand_name}');
+  const firstTitle=await landing.locator('details summary').first().textContent();
+  await landing.locator('details').first().evaluate(x=>x.open=true);
+  await landing.locator('details').first().getByRole('button',{name:'↓ Ниже'}).click();
+  assert.equal(await landing.locator('details summary').nth(1).textContent(),firstTitle);
   await verify(landing);
   assert((await landing.locator('.pe-preview').innerText()).includes(old));
   const pay=await editor('payments');
@@ -88,6 +92,14 @@ async function testProject(page,source,ask){
   assert.equal((await pay.locator('.pe-preview').innerText()).split('QA СБП').length,2);
   await tab('files');await page.locator('#project-files button').first().waitFor();
   assert.equal(await page.locator('#project-files button').count(),4);
+  await page.evaluate(()=>{window.loadPlans=()=>{};switchTab('plans');document.querySelector('#tf-settings').open=true;});
+  const cooldown=page.locator('#tf-hwid-delete');
+  await cooldown.waitFor();
+  const cue=cooldown.locator('..').locator('.admin-help-button');
+  await cooldown.focus();await page.waitForTimeout(300);assert(!await tip.isVisible());
+  if(dims.width>500)await cue.click();else await cue.tap();
+  await tip.waitFor();assert((await tip.innerText()).includes('Постоянные'));
+  await cooldown.focus();assert(!await tip.isVisible());
   const frozen=['servers','pools','domains','cdnfronts','edgedomains','nodetokens','conntemplates','inbounds','xrayretry'];
   for(const id of frozen){
     const before=reads.length;

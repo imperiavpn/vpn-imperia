@@ -93,6 +93,30 @@ async def _locked(conn, uid, sid):
     return row
 
 
+def upgrade_terms(paid, tier, prices, quotas=None):
+    """Keep the original ladder. Extend it only by the newly selected tier."""
+    key = str(tier)
+    if key in paid["prices"]:
+        return paid
+    if key not in prices:
+        raise Invalid("Такого лимита устройств нет в тарифе.")
+    updated = dict(paid, prices={**paid["prices"], key: prices[key]})
+    if quotas and key in quotas:
+        updated["quotas"] = {**paid["quotas"], key: quotas[key]}
+    return updated
+
+
+def renewal_tier(sub, previous, requested):
+    scheduled = sub["next_tier"] or previous
+    if requested is None or requested == scheduled:
+        return scheduled
+    if sub["next_tier"]:
+        raise Invalid("Сначала отмените отложенное снижение лимита.")
+    if requested <= sub["tier"] or requested < previous:
+        raise Invalid("Для снижения лимита выберите устройства, которые хотите оставить.")
+    return requested
+
+
 async def _upgrade_quote(conn, sub, tier):
     policy = await conn.fetchrow("""
         SELECT upgrade_proration_unit, upgrade_proration_rounding, clock_timestamp() AS at
@@ -251,7 +275,7 @@ async def execute(conn, *, uid, operation, actor, request_id, plan_id=None, sid=
                     SELECT tier FROM subscription_periods WHERE subscription_id=$1
                     ORDER BY starts_at DESC LIMIT 1
                 """,sid)
-                tier = (sub["tier"] if operation=="gift" else sub["next_tier"] or previous)
+                tier = sub["tier"] if operation=="gift" else renewal_tier(sub, previous, tier)
                 if operation=="renew" and sub["next_keep"]:
                     terms["keep"] = list(sub["next_keep"])
             elif tier is None:
@@ -291,6 +315,7 @@ async def execute(conn, *, uid, operation, actor, request_id, plan_id=None, sid=
                 if snapshot is not None and policy and settlement is not None:
                     if policy["end"] != sub["ends_at"].isoformat() or not sub["tier"] < tier or now>=sub["ends_at"]:
                         raise Invalid("Зафиксированный апгрейд больше не применим.")
+                    terms = upgrade_terms(terms, tier, snapshot["prices"], snapshot.get("quotas"))
                     amount = Decimal(settlement)
                 else:
                     amount, policy = await _upgrade_quote(conn, sub, tier)
@@ -298,8 +323,8 @@ async def execute(conn, *, uid, operation, actor, request_id, plan_id=None, sid=
                     raise Invalid("Сумма доплаты изменилась.")
                 cap = pricing.quota(terms,tier)
                 await conn.execute("""
-                    UPDATE subscription_periods SET tier=$2,price=$3,quota_gb=$4 WHERE id=$1
-                """,sub["active_period_id"],tier,pricing.tier_price(terms,tier),cap)
+                    UPDATE subscription_periods SET tier=$2,price=$3,quota_gb=$4,terms=$5::jsonb WHERE id=$1
+                """,sub["active_period_id"],tier,pricing.tier_price(terms,tier),cap,encode(terms))
                 from stores.hwid_connections import resize_term_slots
                 await resize_term_slots(conn,sid,did,tier)
                 await conn.execute("""

@@ -1,5 +1,6 @@
 """Panel-independent JSON subscription. All I/O is local Postgres and Redis."""
 import asyncio
+import base64
 import copy
 import hashlib
 import json
@@ -116,6 +117,42 @@ def render(state, rows, kind, ua):
     return json.dumps(profiles,ensure_ascii=False,separators=(",",":"))
 
 
+async def revoked(pool,slot,version):
+    return not await pool.fetchval("""SELECT EXISTS(SELECT FROM subscription_slots z
+        JOIN subscriptions s ON s.id=z.subscription_id WHERE z.id=$1 AND s.slot_mode
+        AND s.link_version=$2)""",slot,version,timeout=3)
+
+
+def _encoded(value):
+    return "base64:"+base64.b64encode(value.encode("utf-8")).decode("ascii")
+
+
+def limited_profile(kind,settings):
+    """Report a restriction without routing a single connection to a working node."""
+    title=project.title("profile_title_stopped").strip()
+    short=title
+    message="Проверьте устройство и свободные места"
+    if kind in {"happ","incy"} and len(title)>25:
+        suffix=title.rpartition(" · ")[2].strip()
+        short=suffix if suffix and len(suffix)<=25 else "Доступ ограничен"
+    profile=xray_json.build_notice_profile(message,kind)
+    # A probe sent through this *local* block gets an explicit denial. The subscription itself is HTTP 200.
+    profile["outbounds"][0]["settings"]={"response":{"type":"http"}}
+    if settings["sub_decoy"]:
+        profile["outbounds"].append(xray_json._build_decoy("notice",settings["sub_decoy"]))
+    headers={**_HEADERS,"profile-update-interval":str(settings["slot_profile_hours"]),
+             "content-disposition":'attachment; filename="subscription.json"',
+             "announce":_encoded(" · ".join(filter(None,[title,message]))[:200])}
+    if short:
+        headers["profile-title"]=_encoded(short)
+    if kind=="happ":
+        headers.update({"subscription-ping-onopen-enabled":"0","proxy-ping-timeout":"5"})
+    if kind=="incy" and title!=short:
+        headers["profile-description"]=_encoded(title)
+    body=json.dumps([profile],ensure_ascii=False,separators=(",",":")).encode("utf-8")
+    return Response(body,media_type="application/json",headers=headers)
+
+
 async def serve(pool, token, fp, ua, variant):
     match=_TOKEN.fullmatch(token)
     if not match:
@@ -126,14 +163,8 @@ async def serve(pool, token, fp, ua, variant):
         from stores import lifeline
         return await lifeline.serve(pool,*identity,xray_json.client_kind_from_ua(ua),ua)
     if code==0:
-        uri=await pool.fetchval("SELECT sub_decoy FROM billing_settings WHERE id=1")
-        profile=xray_json.build_notice_profile("Проверьте устройство и свободные места",
-                         xray_json.client_kind_from_ua(ua))
-        if uri:
-            # Cosmetic only. Even a supplied outbound is never selected by the routing rule.
-            profile["outbounds"].append(xray_json._build_decoy("notice",uri))
-        body=json.dumps([profile],ensure_ascii=False)
-        return Response(body,media_type="application/json",headers={**_HEADERS, **project.headers("profile_title_stopped")})
+        cfg=await pool.fetchrow("SELECT sub_decoy,slot_profile_hours FROM billing_settings WHERE id=1",timeout=3)
+        return limited_profile(xray_json.client_kind_from_ua(ua),cfg)
     if code!=200:
         return Response(status_code=code,headers=_HEADERS)
     slot,version=identity
@@ -147,6 +178,8 @@ async def serve(pool, token, fp, ua, variant):
         await asyncio.sleep(delay)
         state=await current()
     if not state or not state["nodes"]:
+        if await revoked(pool,slot,version):
+            return Response(status_code=404,headers=_HEADERS)
         return Response(status_code=503,headers={**_HEADERS,"Retry-After":"3"})
     signature=hashlib.sha256(subscriptions.encode([dict(state),variant,project.revision()]).encode()).hexdigest()
     key=f"sub:resp:slot:{slot}:{state['generation']}:{signature}"
@@ -160,14 +193,13 @@ async def serve(pool, token, fp, ua, variant):
               WHERE t.server_id=ANY($3::int[]) ORDER BY t.server_id,t.inbound_id
             """,slot,state["generation"],[n[0] for n in json.loads(state["nodes"])])
             if not rows:
-                return Response(status_code=503,headers=_HEADERS)
+                return Response(status_code=404 if await revoked(pool,slot,version) else 503,headers=_HEADERS)
             body=await asyncio.to_thread(render,state,rows,kind,ua)
             await sub_cache.slot_put(key,body,state["deadline"].timestamp())
     if state!=await current() or state["deadline"].timestamp()<=time.time():
-        return Response(status_code=503,headers=_HEADERS)
+        return Response(status_code=404 if await revoked(pool,slot,version) else 503,headers=_HEADERS)
     extra={}
     if xray_json.client_supports_routing_header(ua):
-        import base64
         from core import config
         from stores import geo_files
         releases=json.loads(state["releases"])
@@ -180,6 +212,8 @@ async def serve(pool, token, fp, ua, variant):
                 extra["routing"]="happ://routing/onadd/"+raw
             else:
                 log.error("Routing header exceeds size limit")
+    if extra and await revoked(pool,slot,version):
+        return Response(status_code=404,headers=_HEADERS)
     return Response(body,media_type="application/json",headers={**_HEADERS,**extra,**project.headers(),
         "profile-update-interval":str(state["slot_profile_hours"]),
         "subscription-userinfo":"expire="+str(int(state["ends_at"].timestamp()))})

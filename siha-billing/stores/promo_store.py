@@ -561,7 +561,7 @@ async def validate_partner_code(conn, user_id: int, code_input: str) -> dict:
 
 async def activate_partner_code(conn, user_id: int, code_input: str, *,
                                 name: str = "Промо", os: str = "android",
-                                extend_device_id: str | None = None) -> dict:
+                                extend_device_id: str | None = None, term_plan=None) -> dict:
     """Активировать партнёрский код АТОМАРНО: consume + реферал + выдача бонус-подписки
     (в одной транзакции — при ошибке выдачи откатывается всё, код не «сгорает»).
     extend_device_id → продлить это устройство на N дней; иначе → новое устройство.
@@ -571,7 +571,12 @@ async def activate_partner_code(conn, user_id: int, code_input: str, *,
     normalized = normalize(code_input)
     cooldown = await conn.fetchval("SELECT promo_cooldown_seconds FROM billing_settings WHERE id=1")
     # Тариф / дни / приёмник — из КАРТОЧКИ ТАРИФА (роль 'promo'), не из config.
-    bonus_plan = await users_store.get_bonus_plan(conn, "promo")
+    if term_plan:
+        bonus_plan=await conn.fetchrow("""SELECT p.id,coalesce(x.grant_days,nullif(p.bonus_days,0),p.duration_days) AS bonus_days,
+             x.grant_devices FROM promo_codes x JOIN plans p ON p.id=coalesce(x.grant_plan_id,$2)
+             WHERE x.code=$1 AND p.id=$2 AND p.billing_period='term' AND p.is_active FOR SHARE""",normalized,term_plan)
+    else:
+        bonus_plan = await users_store.get_bonus_plan(conn, "promo")
     if not bonus_plan or int(bonus_plan["bonus_days"]) <= 0:
         raise PromoError("disabled", "Промокоды временно недоступны "
                                      "(бонусный тариф не настроен).")
@@ -631,6 +636,18 @@ async def activate_partner_code(conn, user_id: int, code_input: str, *,
         referral_set = bool(await conn.fetchval(
             "UPDATE users SET invited_by = $2 WHERE user_id = $1 AND invited_by IS NULL "
             "RETURNING user_id", int(user_id), owner_id))
+        if term_plan:
+            from stores import subscriptions
+            from uuid import uuid4
+            sid=None
+            if extend_device_id:
+                sid=await conn.fetchval("SELECT id FROM subscriptions WHERE user_id=$1 AND device_id=$2 AND plan_id=$3",
+                                        user_id,extend_device_id,plan_id)
+                if not sid:
+                    raise PromoError("invalid","Выберите подписку на этот тариф.")
+            result=await subscriptions.execute(conn,uid=user_id,operation="gift",sid=sid,plan_id=plan_id,
+                tier=bonus_plan["grant_devices"],gift_days=days,actor=f"user:{user_id}",request_id=uuid4())
+            return dict(status="ok",days=days,subscription=result["id"],extended=bool(sid))
         # Выдача бонус-подписки (внутри той же tx → атомарно с consume/рефералом).
         if extend_device_id:
             await device_service.extend_device_free_days(conn, extend_device_id, days)

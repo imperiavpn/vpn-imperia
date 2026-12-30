@@ -50,6 +50,8 @@ class StoreTest(unittest.IsolatedAsyncioTestCase):
             await tx.rollback()
 
         self.addAsyncCleanup(rollback)
+        from stores import customer_schema
+        await customer_schema.migrate(conn)
         self.conn = conn
 
     async def test_roundtrip(self):

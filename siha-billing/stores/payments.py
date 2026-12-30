@@ -848,8 +848,16 @@ def _prepare_invoice(*, user_id: int, amount: float, description: str | None,
         raise PaymentError(
             f"Провайдер «{provider}» ещё не подключён.",
             kind="provider_off", side=_SIDE_OURS,
-            hint="в payment_methods.json указан провайдер без реализации",
-            detail=f"provider={provider}")
+            hint="Проверьте способы оплаты", detail=f"provider={provider}")
+    import re
+    success, failure = config.PLATEGA_RETURN_URL, config.PLATEGA_FAILED_URL
+    if payload and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",payload):
+        from stores import project_settings
+        base = project_settings.values()["cabinet_url"]
+        if not base:
+            raise PaymentError("Укажите URL кабинета.",kind="not_configured",side=_SIDE_OURS)
+        success = f"{base}/payment/success?order={payload}"
+        failure = f"{base}/payment/failed?order={payload}"
     prov_label = provider_label(provider)
     order_id = ""
     headers: dict[str, str] | None = None
@@ -864,8 +872,8 @@ def _prepare_invoice(*, user_id: int, amount: float, description: str | None,
         body = lava_invoice_payload(
             user_id=user_id, amount=amount, shop_id=config.LAVA_SHOP_ID or "",
             order_id=order_id, service=str((method or {}).get("code") or "") or None,
-            hook_url=lava_hook_url(), success_url=config.PLATEGA_RETURN_URL,
-            fail_url=config.PLATEGA_FAILED_URL, comment=description,
+            hook_url=lava_hook_url(), success_url=success,
+            fail_url=failure, comment=description,
             expire_min=expire_minutes or config.LAVA_INVOICE_EXPIRE_MIN)
         raw = lava_body_text(body)
         headers = {"Accept": "application/json", "Content-Type": "application/json",
@@ -884,8 +892,8 @@ def _prepare_invoice(*, user_id: int, amount: float, description: str | None,
                 "currency": "RUB",
             },
             "description": description or f"Подписка {config.APP_LINK_PROVIDER_NAME}",
-            "return": config.PLATEGA_RETURN_URL,
-            "failedUrl": config.PLATEGA_FAILED_URL,
+            "return": success,
+            "failedUrl": failure,
             "payload": payload or f"user:{user_id}",
             "metadata": {
                 "userId": str(user_id),

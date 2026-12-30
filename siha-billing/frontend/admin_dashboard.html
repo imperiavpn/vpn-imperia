@@ -348,6 +348,10 @@
                 <input id="tf-billing-promo-cooldown-seconds" name="promo_cooldown_seconds" type="number" min="0" max="2147483647" aria-describedby="tf-pause-value" required>
                 <output id="tf-pause-value" for="tf-billing-promo-cooldown-seconds" aria-live="polite"></output>
               </div>
+              <div data-admin-help="На сколько минут после удаления запретить тому же устройству занять слот этой подписки. Клиент может снять свой запрет досрочно. 0 — разрешить сразу. Постоянные блокировки сохраняются.">
+                <label for="tf-hwid-delete">Блокировка после удаления устройства, мин</label>
+                <input id="tf-hwid-delete" name="hwid_delete_cooldown_minutes" type="number" min="0" max="525600" required>
+              </div>
               <div data-admin-help="Остаток текущего периода считают в часах, днях или секундах. При почасовом расчёте с округлением вниз за 2 ч 40 мин клиент доплатит за 2 часа. Если осталось меньше часа, нужно продлить подписку на новый лимит.">
                 <label for="tf-billing-upgrade-proration-unit">Шаг расчёта доплаты за апгрейд</label>
                 <select id="tf-billing-upgrade-proration-unit" name="upgrade_proration_unit" required>
@@ -1324,7 +1328,7 @@
 
   <div id="view-content" class="hidden">
     <h2 class="text-lg font-bold mb-2"><i class="fa-solid fa-language mr-1"></i> Контент сайта</h2>
-    <p class="text-xs text-gray-500 mb-4">Тексты лендинга, ЛК, модалок. При сохранении инвалидируется кэш во всех web-процессах через Redis pub/sub (<code>site_content.invalidate</code>). Дефолтное значение отдаётся если запись пуста.</p>
+    <p class="text-xs text-gray-500 mb-4">Тексты нового сайта и кабинета отмечены префиксом <code>client.</code>. Условия приглашений берутся из биллинга. Пустое поле возвращает стандартный текст. Заголовки и карточки лендинга меняются в разделе «Лендинг».</p>
 
     <div class="bg-gray-800 rounded-2xl border border-gray-700 p-4 mb-6">
       <div class="flex flex-wrap items-center justify-between mb-3 gap-2">
@@ -1872,11 +1876,11 @@
 <script src="/admin/static/owner.js?v=61" defer></script>
 <link rel="stylesheet" href="/admin/static/node_presets.css?v=6">
 <script src="/admin/static/node_presets.js?v=10" defer></script>
-<link rel="stylesheet" href="/admin/static/raffles.css?v=billing42">
-<script src="/admin/static/raffles.js?v=billing42" defer></script>
+<link rel="stylesheet" href="/admin/static/raffles.css?v=catchup62">
+<script src="/admin/static/raffles.js?v=catchup62" defer></script>
 <script src="/admin/static/slots.js?v=51" defer></script>
 <script src="/admin/static/subscription_policy.js?v=52c" defer></script>
 <link rel="stylesheet" href="/admin/static/project_settings.css?v=61">
-<script src="/admin/static/project_settings.js?v=61b" defer></script>
-<script src="/admin/static/admin_dashboard.js?v=project61" defer></script>
+<script src="/admin/static/project_settings.js?v=62" defer></script>
+<script src="/admin/static/admin_dashboard.js?v=client62-2" defer></script>
 </body></html>

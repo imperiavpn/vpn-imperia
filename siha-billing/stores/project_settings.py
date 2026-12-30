@@ -325,7 +325,8 @@ def validate_landing(data,plans):
         names,items=SECTIONS_UI[key]
         fields=names.replace("head","title subtitle eyebrow").split()
         require(isinstance(section,dict) and type(section.get("visible",True)) is bool
-                and section.keys()<=set(fields+["visible","items"]),"Проверьте поля блока "+key)
+                and type(section.get("position",0)) is int and 0<=section.get("position",0)<len(SECTIONS_UI)
+                and section.keys()<=set(fields+["visible","items","position"]),"Проверьте поля блока "+key)
         rows=section.get("items",[])
         require(isinstance(rows,list) and len(rows)<=60 and (not rows or items),
                 "Для приложений используйте единственный реестр в разделе «Бот».")
@@ -396,7 +397,7 @@ def normalize(section,data,documents,plans):
 def encode(data):
     return json.dumps(data,ensure_ascii=False,allow_nan=False)
 
-CATALOG="""SELECT id,name,duration_days,price_tiers FROM plans p
+CATALOG="""SELECT id,name,description,duration_days,price_tiers,base_tickets FROM plans p
  WHERE is_active AND NOT is_private AND billing_period='term' AND price_tiers IS NOT NULL
  AND EXISTS(SELECT FROM plan_pools WHERE plan_id=p.id) ORDER BY sort_order,id"""
 

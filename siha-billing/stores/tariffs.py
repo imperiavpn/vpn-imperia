@@ -92,6 +92,7 @@ class Settings(Input):
     upgrade_proration_unit: Literal["hour", "day", "second"]
     upgrade_proration_rounding: Literal["client", "half_up", "service"]
     order_ttl_minutes: Positive
+    hwid_delete_cooldown_minutes: int = Field(default=60, strict=True, ge=0, le=525600)
     promo_cooldown_seconds: int = Field(strict=True, ge=0, le=2_147_483_647)
 
     @field_validator("first_bonus", "first_threshold", "referral_percent", "ticket_step", mode="before")
@@ -110,13 +111,14 @@ async def save_settings(conn, value):
         UPDATE billing_settings SET referral_enabled=$2,first_bonus=$3,first_threshold=$4,
           referral_percent=$5,allow_referral_spend=$6,block_spend_during_draw=$7,ticket_step=$8,
           order_ttl_minutes=$9,promo_cooldown_seconds=$10,
-          upgrade_proration_unit=$11,upgrade_proration_rounding=$12,
+          upgrade_proration_unit=$11,upgrade_proration_rounding=$12,hwid_delete_cooldown_minutes=coalesce($13,hwid_delete_cooldown_minutes),
           version=version+1,updated_at=now()
         WHERE id=1 AND version=$1 RETURNING version
     """, value.version, value.referral_enabled, value.first_bonus, value.first_threshold,
         value.referral_percent, value.allow_referral_spend, value.block_spend_during_draw,
         value.ticket_step, value.order_ttl_minutes, value.promo_cooldown_seconds,
-        value.upgrade_proration_unit, value.upgrade_proration_rounding)
+        value.upgrade_proration_unit, value.upgrade_proration_rounding,
+        value.hwid_delete_cooldown_minutes if "hwid_delete_cooldown_minutes" in value.model_fields_set else None)
     if version is None:
         raise Conflict("Настройки изменились. Обновите страницу.")
     return {"settings": await settings(conn)}

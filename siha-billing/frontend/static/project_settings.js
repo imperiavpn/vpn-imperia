@@ -287,6 +287,9 @@ window.ProjectSettings = (() => {
     cta_primary:'Основная кнопка',cta_secondary:'Дополнительная кнопка',marquee:'Бегущая строка',text:'Текст',
     value:'Значение',label:'Подпись',name:'Название',flag:'Флаг',status:'Статус',q:'Вопрос',a:'Ответ',badge:'Отметка',
     description:'Описание',features:'Преимущества'};
+  function sectionOrder(d){
+    return Object.entries(labels).sort(([a],[b])=>(d[a]?.position??99)-(d[b]?.position??99));
+  }
   function landing(ctx){
     const {host,data,meta}=ctx;
     if(meta.catalog_error)host.append(node('p',meta.catalog_error,'pe-error'));
@@ -307,10 +310,23 @@ window.ProjectSettings = (() => {
         field(g,o,key,titles[key],help,lines||['subtitle','text','a','description'].includes(key)?'area':'text',{lines});
       }
     };
-    for(const [key,title] of Object.entries(labels)){
+    const order=sectionOrder(data);
+    host.append(note('Стрелки меняют порядок секций. Число колонок, размеры карточек и переносы сайт подберёт сам.'));
+    for(const [i,[key,title]] of order.entries()){
       const d=data[key]??={visible:false};
+      d.position=i;
       const card=box(host,title,true);
       card.open=ctx.details?.has(title)??key==='hero';
+      const moves=node('div','','pe-actions');
+      for(const [offset,label] of [[-1,'↑ Выше'],[1,'↓ Ниже']]){
+        if(order[i+offset])moves.append(btn(label,()=>{
+          const other=data[order[i+offset][0]];
+          other.position=i;d.position=i+offset;ctx.draw();
+          const moved=host.querySelectorAll('details')[d.position];
+          moved?.querySelector('summary')?.focus();
+        }));
+      }
+      card.append(moves);
       d.visible??=true;
       check(card,d,'visible','Показывать блок','При выключении блок скрывается с сайта. Его содержимое сохраняется.');
       controls(card,d,landingFields[key]||['eyebrow','title','subtitle']);
@@ -345,7 +361,7 @@ window.ProjectSettings = (() => {
     if(ctx.key==='howto')for(const [key,cards] of Object.entries(d.sets)){
       card(key,cards.map((c,i)=>(i+1)+'. '+(c.text_key||c.text)+' '+c.buttons.map(b=>b.text).join(' · ')).join('\n'));
     }
-    if(ctx.key==='landing')for(const [key,title] of Object.entries(labels)){
+    if(ctx.key==='landing')for(const [key,title] of sectionOrder(d)){
       const part=d[key];if(!part?.visible)continue;
       const body=[part.eyebrow,part.title_line2,part.subtitle,part.text,part.cta_primary,part.cta_secondary,...(part.marquee||[])];
       if(key==='apps')body.push(...ctx.meta.app_titles);

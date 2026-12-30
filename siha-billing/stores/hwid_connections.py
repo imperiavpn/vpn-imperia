@@ -426,7 +426,9 @@ async def _upsert_block(conn, device_id: str, hwid: str, *,
                    device_os     = COALESCE(EXCLUDED.device_os,    device_hwid_blocks.device_os),
                    device_model  = COALESCE(EXCLUDED.device_model, device_hwid_blocks.device_model),
                    app_version   = COALESCE(EXCLUDED.app_version,  device_hwid_blocks.app_version),
-                   os_version    = COALESCE(EXCLUDED.os_version,   device_hwid_blocks.os_version)""",
+                   os_version    = COALESCE(EXCLUDED.os_version,   device_hwid_blocks.os_version)
+             WHERE device_hwid_blocks.reason IN ('manual','cooldown')
+               AND (NOT device_hwid_blocks.permanent OR EXCLUDED.permanent)""",
         device_id, hwid, blocked_until, permanent, reason,
         meta.get("app_name"), meta.get("device_os"), meta.get("device_model"),
         meta.get("app_version"), meta.get("os_version"),
@@ -464,7 +466,7 @@ async def unblock_connection(conn, device_id: str, hwid: str) -> bool:
     """«Разблокировать» / «Разрешить сейчас»: снять блок (permanent или кулдаун).
     Возвращает True, если запись была."""
     res = await conn.execute(
-        "DELETE FROM device_hwid_blocks WHERE device_id = $1 AND hwid = $2",
+        "DELETE FROM device_hwid_blocks WHERE device_id = $1 AND hwid = $2 AND reason IN ('manual','cooldown')",
         device_id, hwid,
     )
     return res != "DELETE 0"

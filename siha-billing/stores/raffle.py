@@ -2,7 +2,7 @@
 from datetime import datetime, UTC
 from decimal import Decimal
 import hashlib
-from stores.subscriptions import audit, encode
+from stores.subscriptions import audit, encode, unpack
 from stores.pricing import Invalid
 
 
@@ -67,13 +67,24 @@ async def lifecycle(c, actor, action, data):
         cfg=await c.fetchrow("SELECT * FROM billing_settings WHERE id=1 FOR SHARE")
         if not cfg["raffle_enabled"] or draw:
             raise Invalid("Включите розыгрыши и завершите предыдущий тираж.")
-        name=str(data.get("name","")).strip()
-        if not 1<=len(name)<=120 or data.get("mode") not in ("instant","grouped"):
-            raise Invalid("Укажите название и режим тиража.")
+        name=data.get("name")
+        if name is None:
+            name=""
+        if not isinstance(name,str) or len(name.strip())>120 or data.get("mode") not in ("instant","grouped"):
+            raise Invalid("Выберите режим тиража и проверьте название (до 120 символов).")
+        period=data.get("show_history_period",False)
+        if type(period) is not bool:
+            raise Invalid("Укажите видимость периода в истории.")
         did=await c.fetchval("""
-            INSERT INTO raffle_draws(name,mode,started_at,scheduled_end_at,sort_by,numbers_visible,step)
-            VALUES($1,$2,clock_timestamp(),$3,$4,$2='instant',$5) RETURNING id
-        """,name,data["mode"],end,sort or "user_id",cfg["ticket_step"] if cfg["accumulate_tickets"] else None)
+            INSERT INTO raffle_draws(name,mode,started_at,scheduled_end_at,sort_by,numbers_visible,step,show_history_period)
+            VALUES($1,$2,clock_timestamp(),$3,$4,$2='instant',$5,$6) RETURNING id
+        """,name.strip(),data["mode"],end,sort or "user_id",cfg["ticket_step"] if cfg["accumulate_tickets"] else None,period)
+    elif action=="history_period":
+        period=data.get("show_history_period")
+        if type(period) is not bool or not await c.fetchval("""
+            UPDATE raffle_draws SET show_history_period=$2 WHERE id=$1 RETURNING id
+        """,did,period):
+            raise Invalid("Проверьте тираж и видимость периода.")
     elif action in ("stop","schedule","preview","catchup"):
         if not draw or draw["id"]!=did:
             if action=="stop" and await c.fetchval("SELECT stopped_at FROM raffle_draws WHERE id=$1",did):
@@ -110,60 +121,110 @@ async def lifecycle(c, actor, action, data):
             return {"queued":int(result.split()[-1])}
     else:
         raise Invalid("Неизвестная операция тиража.")
-    await audit(c,actor,"raffle."+action,str(did),{"end":end,"sort":sort,"visible":data.get("visible")})
+    details={"end":end,"sort":sort,"visible":data.get("visible")}
+    if action in ("start","history_period"):
+        details["show_history_period"]=period
+    await audit(c,actor,"raffle."+action,str(did),details)
     return {"draw_id":did}
 
 
-# The same indexed window and running balance feed preview and issuance. No per-order queries.
+def ticket_award(base, prices, total, external, *, tier_step, draw_step, balance):
+    """Return guaranteed tickets, earned steps and the unspent balance in rubles."""
+    if external <= 0:
+        return 0, 0, balance
+    if draw_step is not None:
+        # Accumulation uses only external payments. Never add a tier bonus twice.
+        available = balance + external
+        earned = max(0, int(available // draw_step))
+        return base, earned, available - earned * draw_step
+    first = Decimal(str(prices[min(prices, key=int)]))
+    bonus = int(max(Decimal(0), total - first) // tier_step) if tier_step else 0
+    return base + bonus, 0, balance
+
+
+async def ticket_context(c, uid):
+    """Read-only preview. Scheduled expiry must not wait for the worker."""
+    return await c.fetchrow("""
+        SELECT s.ticket_step AS tier_step,d.step AS draw_step,
+          coalesce(b.amount,0) balance,
+          (coalesce(p.blocked,false) OR coalesce(u.is_chargeback_banned,false) OR
+           coalesce(u.is_deleted,false) OR EXISTS(SELECT FROM raffle_phone_blacklist x
+             WHERE x.active AND x.phone=p.phone)) restricted
+        FROM raffle_draws d CROSS JOIN billing_settings s
+        LEFT JOIN users u ON u.user_id=$1::bigint
+        LEFT JOIN raffle_profiles p ON p.user_id=u.user_id
+        LEFT JOIN raffle_balances b ON b.user_id=u.user_id
+        WHERE s.id=1 AND s.raffle_enabled AND d.stopped_at IS NULL
+          AND (d.scheduled_end_at IS NULL OR d.scheduled_end_at>now())
+    """,uid,timeout=3)
+
+
+def preview_tickets(context, base, prices, total, referral=Decimal(0)):
+    if context is None:
+        return None
+    if context["restricted"]:
+        return 0
+    fixed, extra, _ = ticket_award(base, prices, total, total-referral,
+        tier_step=context["tier_step"], draw_step=context["draw_step"], balance=context["balance"])
+    return fixed + extra
+
+
+def catalog_tickets(plans, context):
+    if context is None:
+        return {}
+    return {p["id"]:{tier:preview_tickets(context, p["base_tickets"], p["price_tiers"], Decimal(str(price)))
+                     for tier,price in p["price_tiers"].items()} for p in plans}
+
+
+# One indexed window for payment and catch-up. Only the balance at the start
+# of the batch comes from the DB. Subsequent orders use the preceding result.
 CANDIDATES = """
-WITH eligible AS MATERIALIZED (
  SELECT o.id,o.user_id,o.paid_at,p.phone,coalesce(b.amount,0) balance,
-        CASE WHEN $4::numeric IS NULL THEN 0 ELSE o.external END credit,
-        (o.terms->>'tickets')::bigint base
+        o.total,o.external,o.terms->'prices' prices,(o.terms->>'tickets')::bigint base,
+        (o.policy->>'ticket_step')::numeric tier_step
  FROM orders o JOIN users u ON u.user_id=o.user_id
  LEFT JOIN raffle_profiles p ON p.user_id=o.user_id
  LEFT JOIN raffle_balances b ON b.user_id=o.user_id
  WHERE o.status='confirmed' AND o.external>0 AND o.operation IN ('grant','renew')
  AND ((o.id=$1 AND o.paid_at >= $3) OR
-      ($1::uuid IS NULL AND o.paid_at > $2::timestamptz
-                         AND o.paid_at < $3))
+      ($1::uuid IS NULL AND o.paid_at > $2::timestamptz AND o.paid_at < $3))
  AND NOT u.is_deleted AND NOT u.is_chargeback_banned AND NOT coalesce(p.blocked,false)
  AND NOT EXISTS(SELECT 1 FROM raffle_phone_blacklist x WHERE x.active AND x.phone=p.phone)
  AND NOT EXISTS(SELECT 1 FROM raffle_draw_entries e WHERE e.order_id=o.id)
- AND ((o.terms->>'tickets')::bigint>0 OR $4 IS NOT NULL)
-), running AS (
- SELECT *,balance+sum(credit) OVER (PARTITION BY user_id ORDER BY paid_at,id) total FROM eligible
-), steps AS (
- SELECT *,greatest(0,floor(total/$4))::bigint earned FROM running
-)
-SELECT id,user_id,phone,base,credit,earned-lag(earned,1,0::bigint) OVER
- (PARTITION BY user_id ORDER BY paid_at,id) extra,total-earned*coalesce($4,0) balance_after
-FROM steps ORDER BY paid_at,id
+ ORDER BY o.paid_at,o.id
 """
 
 
 async def allocate(c,draw,actor,order=None,*,preview=False,expected=None):
     did,step=draw["id"],draw["step"]
-    if not await c.fetchval("SELECT raffle_enabled FROM billing_settings WHERE id=1 FOR SHARE"):
+    cfg=await c.fetchrow("SELECT raffle_enabled,ticket_step FROM billing_settings WHERE id=1 FOR SHARE")
+    if not cfg["raffle_enabled"]:
         if order:
             return
         raise Invalid("Розыгрыши выключены.")
     previous=None if order else await c.fetchval(
         "SELECT stopped_at FROM raffle_draws WHERE id<$1 ORDER BY id DESC LIMIT 1",did)
-    rows=await c.fetch(CANDIDATES,order,previous,draw["started_at"],step)
-    if order and not rows:
-        return
+    rows=await c.fetch(CANDIDATES,order,previous,draw["started_at"])
     batch=[]
     cursor=draw["next_no"]
     balances={}
     for row in rows:
-        item=dict(row,first=cursor)
-        batch.append(item)
-        balances[row["user_id"]]=row["balance_after"]
-        cursor+=row["base"]+row["extra"]
+        uid=row["user_id"]
+        base,extra,after=ticket_award(row["base"],unpack(row["prices"]),row["total"],row["external"],
+            tier_step=row["tier_step"] if row["tier_step"] is not None else cfg["ticket_step"],
+            draw_step=step,balance=balances.get(uid,row["balance"]))
+        if step is None and not base:
+            continue
+        batch.append(dict(id=row["id"],user_id=uid,phone=row["phone"],paid_at=row["paid_at"],
+                          first=cursor,base=base,extra=extra,credit=row["external"] if step else 0,
+                          balance_after=after))
+        balances[uid]=after
+        cursor+=base+extra
+    if order and not batch:
+        return
     raw=encode(batch)
     digest=hashlib.sha256((str(did)+raw).encode()).hexdigest()
-    stats=dict(tickets=cursor-draw["next_no"],orders=len(rows),users=len(balances),digest=digest)
+    stats=dict(tickets=cursor-draw["next_no"],orders=len(batch),users=len(balances),digest=digest)
     if preview:
         return stats
     if not order and (not expected or expected!=digest):

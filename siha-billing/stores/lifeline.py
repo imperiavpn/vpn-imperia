@@ -112,6 +112,7 @@ async def deliver(pool,panel,sid):
 
 
 async def serve(pool,slot,version,kind,ua):
+    from stores.slot_json import revoked
     async def current():
         return await pool.fetchrow(f"""
           SELECT l.email,l.sealed,l.expires,e.outbound,b.slot_profile_hours,
@@ -131,6 +132,8 @@ async def serve(pool,slot,version,kind,ua):
         await asyncio.sleep(delay)
         row=await current()
     if not row:
+        if await revoked(pool,slot,version):
+            return Response(status_code=404,headers=HEADERS)
         return Response(status_code=503,headers={**HEADERS,"Retry-After":"3"})
     expiry=row["expires"]
     signature=hashlib.sha256(subscriptions.encode([row["email"],row["outbound"],row["generation"],
@@ -148,7 +151,7 @@ async def serve(pool,slot,version,kind,ua):
         body=json.dumps([profile],ensure_ascii=False)
         await sub_cache.slot_put(key,body,expiry.timestamp() if expiry else time.time()+300)
     if await current()!=row or (expiry and expiry.timestamp()<=time.time()):
-        return Response(status_code=403,headers=HEADERS)
+        return Response(status_code=404 if await revoked(pool,slot,version) else 403,headers=HEADERS)
     return Response(body,media_type="application/json",headers={**HEADERS,**project.headers("profile_title_lifeline"),
         "profile-update-interval":str(row["slot_profile_hours"]),
         "subscription-userinfo":"expire="+str(int(expiry.timestamp()) if expiry else 0)})

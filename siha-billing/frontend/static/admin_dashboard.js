@@ -521,7 +521,7 @@ async function loadSiteContent(){
   const lang = document.getElementById('sc-lang').value || 'ru';
   const j = await (await fetch('/admin/api/site_content?lang=' + encodeURIComponent(lang))).json();
   const box = document.getElementById('sc-list');
-  const items = j.items || [];
+  const items = [...(j.items || [])].sort((a,b)=>Number(b.key.startsWith('client.'))-Number(a.key.startsWith('client.')));
   if(!items.length){ box.innerHTML='<div class="text-gray-500 text-center py-6">Ключей нет</div>'; return; }
   box.innerHTML = items.map(it=>{
     const badge = it.customized
@@ -536,7 +536,7 @@ async function loadSiteContent(){
     return `<div class="bg-gray-900 rounded-xl border border-gray-700 p-3">
       <div class="flex items-center justify-between mb-1 gap-2">
         <div class="min-w-0">
-          <div class="font-semibold text-sm text-white">${esc(it.title)}</div>
+          <label class="font-semibold text-sm text-white" for="sc-v-${esc(it.key)}">${esc(it.title)}</label>
           <div class="text-[11px] text-gray-500"><code>${esc(it.key)}</code></div>
           ${ph}
         </div>
@@ -549,6 +549,16 @@ async function loadSiteContent(){
       </div>
     </div>`;
   }).join('');
+  for(const item of items){
+    if(!item.key.startsWith('client.'))continue;
+    const field=document.getElementById('sc-v-'+item.key);
+    const caption=field.labels[0];
+    const hint=item.placeholders
+      ? 'Подставляем значения из настроек биллинга. {bonus} — бонус в рублях, {threshold} — платёж должен быть больше этой суммы, {percent} — процент с оплат. Сохраните подстановки этого шаблона.'
+      : 'Текст показывается на сайте или в кабинете. Введите до 600 символов без HTML.';
+    AdminHelp.mount(caption.parentElement,hint+' Пустое поле возвращает стандартный текст.');
+    field.maxLength=600;
+  }
 }
 
 async function scSave(key){

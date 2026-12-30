@@ -1,0 +1,62 @@
+/* Imperial Premium · shared design tokens and controls */
+:root {
+  color-scheme: dark;
+  --graphite: #101215;
+  --surface: #1b1e22;
+  --stroke: #33363a;
+  --gold: #eac889;
+  --copper: #a28250;
+  --ink: #16130f;
+  --paper: #f7f5f0;
+  --muted: #afb3b9;
+  --success: #89d4b5;
+  --error: #f0ab93;
+  --display: Georgia, "Times New Roman", serif;
+  --body: "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --radius: 16px;
+  --gutter: clamp(18px, 5.55vw, 72px);
+  --measure: 1160px;
+  --tap: 52px;
+  --space: 8px;
+  --ease: 180ms ease;
+}
+*, *::before, *::after { box-sizing: border-box }
+[hidden] { display: none !important }
+html { background: var(--graphite); color: var(--paper); font: 100%/1.55 var(--body) }
+main { overflow-wrap: anywhere }
+body,h1,h2,h3,p,dl,dd,ul,ol,fieldset { margin: 0 }
+button, input, select { font: inherit; color: inherit }
+a { color: inherit; text-decoration: none }
+button { padding: 0; border: 0; background: none; cursor: pointer }
+button, a, label, summary { touch-action: manipulation; -webkit-tap-highlight-color: transparent }
+:focus-visible { outline: 3px solid var(--gold); outline-offset: 4px }
+::selection { background: var(--gold); color: var(--ink) }
+img,svg { display: block; flex-shrink: 0 }
+h1,h2 { text-wrap: balance; line-height: 1.15; font-weight: 600; letter-spacing: -.025em }
+h3 { font-weight: 600; font-size: 1.125rem; line-height: 1.32 }
+p { color: var(--muted); text-wrap: pretty }
+.wrap { width: min(var(--measure), 100% - var(--gutter) * 2); margin-inline: auto }
+.panel, dialog { background: var(--surface); border-radius: var(--radius) }
+.button,.text-link {
+  display: inline-flex; gap: 12px; align-items: center; justify-content: center;
+  font-weight: 600; font-size: .95rem; line-height: 1.3; min-height: 44px;
+  transition: color var(--ease), background var(--ease), border-color var(--ease), transform var(--ease);
+}
+.button {
+  padding: 12px 20px; min-height: var(--tap); width: 100%; text-align: center;
+  border-radius: var(--radius); border: 1px solid transparent;
+}
+.primary { background: var(--gold); color: var(--ink); font-weight: 700 }
+.secondary { background: var(--surface); border-color: var(--stroke) }
+.text-link, .overline { color: var(--gold) }
+.overline { font-size: .75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .1em }
+.button:active { transform: scale(.98) }
+@media (hover:hover) {
+  .primary:hover { background: #f7dca8 }
+  .secondary:hover { background: #25282d; border-color: #676153 }
+  .text-link:hover { color: var(--paper) }
+}
+@media (prefers-reduced-motion:no-preference) { html { scroll-behavior: smooth } }
+@media (prefers-reduced-motion:reduce) {
+  *,*::before,*::after { animation: none !important; transition: none !important }
+}

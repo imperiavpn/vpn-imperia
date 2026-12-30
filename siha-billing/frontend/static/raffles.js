@@ -124,7 +124,7 @@ window.loadRaffles = (() => {
     const acc=field(opts,'accumulate_tickets','Накопительные билеты',
       'Шаг берётся из настроек биллинга на момент открытия. Выключение сохраняет остаток. В следующем тираже останутся только базовые билеты.',s.accumulate_tickets,'checkbox');
     const rate=field(more,'partner_percent','Комиссия партнёра, %',
-      'За внешнюю оплату приглашённого. В коммерческой схеме нет обычного бонуса и процента. При 0 начисления отключены.',s.partner_percent,'number');
+      'Если у пригласившего включён статус «Партнёр», он получает этот процент от суммы, которую приглашённый оплатил деньгами. Например, при 10% с оплаты 500 ₽ комиссия составляет 50 ₽ до зачёта задолженности. Оплата бонусами не учитывается. Обычный реферальный бонус и процент не добавляются. При 0% партнёр ничего не получает.',s.partner_percent,'number');
     Object.assign(rate,{min:0,max:100,step:'0.01',required:true});
     const action=field(more,'blacklist_action','Попытка указать номер из ЧС',
       'Попытка всегда попадает в историю и уведомления. Во всех режимах участие прекращается до ручного снятия ограничения. Отметка для блокировки не блокирует аккаунт автоматически.',
@@ -162,22 +162,73 @@ window.loadRaffles = (() => {
   }
   function createDraw(s) {
     const box=panel('Новый тираж'),row=line(),opt=line();
-    const name=field(row,'name','Название тиража','Участники видят это название. Укажите от 1 до 120 символов.');
+    const name=field(row,'name','Название тиража (необязательно)','До 120 символов. Без названия участники увидят номер и дату начала, например «Тираж №1 от 30.12.2026».');
     name.maxLength=120;
     const mode=field(row,'mode','Когда присвоить номера',
       'Сразу — номера видны при оплате. После стопа — видимо только количество до ручной публикации. После старта режим изменить нельзя.',
       'instant',[['instant','Сразу при оплате'],['grouped','После остановки']]);
-    const read=schedule(opt,mode);
-    box.append(row,opt,btn('Открыть тираж',()=>apply('start',{name:name.value,mode:mode.value,...read()},'Тираж открыт. Довыдача доступна в карточке.'),'rf-main'));
+    const read=schedule(opt,mode),period=periodField(opt,false);
+    box.append(row,opt,btn('Открыть тираж',()=>apply('start',{name:name.value.trim(),mode:mode.value,show_history_period:period.checked,...read()},'Тираж открыт. Довыдача доступна в карточке.'),'rf-main'));
     if (!s.settings.raffle_enabled) box.append(el('p','Сначала включите розыгрыши в настройках.'));
     return box;
+  }
+  function periodField(row,checked){
+    return field(row,'show_history_period','Показывать период в истории',
+      'В истории участников появятся даты начала и завершения. Если выключить, останется только название. У тиража без имени дата начала всегда входит в название.',
+      checked,'checkbox');
+  }
+  function drawTitle(d){
+    const name=(d.name||'').trim();
+    if(!name)return 'Тираж №'+d.id+' от '+ImperiaTime.format(d.started_at,'date');
+    return d.stopped_at?'ТИРАЖ '+name:name;
+  }
+  function confirmCatchup(draw,previous,stats) {
+    const dlg=el('dialog',undefined,'rf-catchup');
+    const heading=el('h3','Довыдать билеты за паузу?');
+    heading.id='rf-catchup-title';
+    dlg.setAttribute('aria-labelledby',heading.id);
+    dlg.setAttribute('aria-describedby','rf-catchup-description');
+    const summary=el('p',previous?
+      'Учитываются оплаты после остановки предыдущего тиража и до начала текущего.':
+      'Учитываются только оплаты между двумя тиражами.');
+    summary.id='rf-catchup-description';
+    dlg.append(heading,el('p','Текущий тираж №'+draw.id+(draw.name?' · '+draw.name:'')),summary);
+    if(previous)dlg.append(el('strong',date(previous.stopped_at)+' — '+date(draw.started_at)));
+    const totals=el('dl');
+    for(const [name,value] of [['Заказов',stats.orders],['Билетов',stats.tickets],['Клиентов',stats.users]]){
+      const cell=el('div');
+      cell.append(el('dt',name),el('dd',value));
+      totals.append(cell);
+    }
+    const warning=stats.orders?
+      'После подтверждения заказы закрепятся за этим тиражом. Перенести их в другой тираж нельзя.':
+      previous?'Подходящих заказов нет. Изменений не будет.':
+      'До первого тиража паузы нет. Более ранние покупки в довыдачу не входят.';
+    dlg.append(totals,el('p',warning,'rf-notice'));
+    const cancel=btn(stats.orders?'Отмена':'Закрыть',()=>dlg.close());
+    cancel.autofocus=true;
+    const actions=line(cancel);
+    if(stats.orders)actions.append(btn('Подтвердить довыдачу',()=>dlg.close('issue'),'rf-main'));
+    dlg.append(actions);
+    root.append(dlg);
+    return new Promise(resolve=>{
+      dlg.addEventListener('close',()=>{
+        dlg.remove();
+        resolve(dlg.returnValue==='issue');
+      },{once:true});
+      dlg.showModal();
+    });
   }
   function drawCard(d,s) {
     const box=el('article');
     const active=!d.stopped_at,group=d.mode==='grouped',ref={draw_id:d.id};
-    box.append(line(el('h3','№'+d.id+' · '+d.name),el('strong',active?'Идёт':'Завершён',active?'rf-success':'')),
+    box.append(line(el('h3',drawTitle(d)),el('strong',active?'Идёт':'Завершён',active?'rf-success':'')),
       el('p',(group?'Номера после стопа':'Мгновенные номера')+' · '+date(d.started_at)+' — '+(d.stopped_at?date(d.stopped_at):d.scheduled_end_at?date(d.scheduled_end_at):'вручную')),
       el('p','Участников '+d.participants+' · билетов '+d.tickets+' · аннулировано '+d.voids+(d.step?' · шаг '+d.step+' ₽':'')));
+    const display=line(),toggle=periodField(display,d.show_history_period);
+    display.append(btn('Сохранить отображение',()=>apply('history_period',{...ref,show_history_period:toggle.checked},
+      'Настройки истории сохранены.')));
+    box.append(display);
     const tools=line(btn('Билеты',()=>switchList('tickets',d.id)));
     if (active) {
       const edit=panel('Окончание и порядок нумерации'),row=line(),read=schedule(row,{value:d.mode},d);
@@ -186,10 +237,12 @@ window.loadRaffles = (() => {
       tools.append(btn('Довыдать за паузу',async()=>{
         const {result:p}=await request('/preview',ref);
         const summary='Билетов '+p.tickets+' · заказов '+p.orders+' · клиентов '+p.users;
-        if (!p.orders) return say('Подходящих заказов нет.');
-        if (confirm('Добавить покупки из паузы между тиражами?\n'+summary))
-          await apply('catchup',{...ref,digest:p.digest},summary);
-      }),btn('Остановить тираж вручную',()=>{
+        if(!box.isConnected||!root.getClientRects().length)return;
+        const previous=s.items.find(item=>item.id<d.id&&item.stopped_at);
+        if(await confirmCatchup(d,previous,p))
+          await apply('catchup',{...ref,digest:p.digest},'Довыдача завершена. '+summary);
+        else requestAnimationFrame(()=>tools.querySelector('.rf-issue')?.focus({preventScroll:true}));
+      },'rf-issue'),btn('Остановить тираж вручную',()=>{
         const sort=edit.querySelector('select');
         if(confirm('Остановить тираж №'+d.id+'? '+(group?'Нумерация '+sort.selectedOptions[0].text.toLowerCase()+'. Без публикации и рассылки.':'')))
           return apply('stop',{...ref,sort_by:sort.value},'Тираж завершён.');

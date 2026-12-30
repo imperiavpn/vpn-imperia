@@ -190,13 +190,13 @@ async def _send_via_unisender(to_email: str, subject: str, body: str) -> None:
         raise MailError(f"UniSender отклонил письмо (HTTP {r.status_code}): {err}")
 
 
-async def send_verification_code(to_email: str, code: str) -> None:
+async def send_verification_code(to_email: str, code: str, *, minutes=15) -> None:
     subject = f"Код подтверждения {project_settings.brand()}"
     body = (
         f"Здравствуйте!\n\n"
         f"Ваш код подтверждения: {code}\n\n"
-        f"Введите его на странице регистрации в течение 15 минут.\n"
-        f"Если вы не регистрировались — просто проигнорируйте это письмо.\n\n"
+        f"Введите его в исходном браузере в течение {minutes} мин.\n"
+        f"Если вы не запрашивали код, проигнорируйте это письмо.\n\n"
         f"— Команда {project_settings.brand()}"
     )
     _check_configured()
@@ -208,7 +208,7 @@ async def send_verification_code(to_email: str, code: str) -> None:
     else:  # smtp
         msg = _build_message(to_email, subject, body)
         await _send(msg)
-    log.info("Verification code sent to %s via %s", to_email, backend)
+    log.info("Verification code sent via %s",backend)
 
 
 async def send_node_token_pw_confirm(to_email: str, link: str, kind: str) -> None:
