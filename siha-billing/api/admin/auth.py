@@ -141,13 +141,17 @@ async def login(request: Request, data: dict):
         ticket = owner.begin_setup(ip, password, request.state.owner_agent)
         if ticket:
             return success(SETUP, ticket, owner.SETUP, next="setup")
-    elif await security_utils.admin_password_check_async(password, row["hash"]):
+    # A short-lived SSH ticket replaces only the password. Keep the same limiter,
+    # optional email verification and IP/User-Agent session binding.
+    elif ((password.startswith(owner.ENTRY_PREFIX) and
+           await asyncio.to_thread(owner.consume_entry, ip, password))
+          or await security_utils.admin_password_check_async(password, row["hash"])):
         await ratelimit.reward("admin_login", ip)
         if row["email"]:
             return await send_code(ip + "|" + request.state.owner_agent, row["email"], PENDING_COOKIE_NAME)
         return session(ip, request.state.owner_agent)
     await ratelimit.penalty("admin_login", ip, severity="auth_fail")
-    return error("Неверный или уже использованный пароль.", 403)
+    return error("Проверьте пароль или запросите новый одноразовый код.", 403)
 
 
 @router.post("/setup")

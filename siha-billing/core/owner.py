@@ -10,6 +10,8 @@ from pathlib import Path
 
 SESSION = 12 * 3600
 SETUP = 600
+ENTRY_TTL = 300
+ENTRY_PREFIX = "IM-"
 
 
 def digest(value):
@@ -167,6 +169,36 @@ def launch(address):
         return {"link": issue(c, "link", ip, 90), "password": password}
 
 
+def issue_entry(address):
+    """SSH helper only. Replace the owner's networks and invalidate previous entry codes."""
+    addr = ipaddress.IPv4Address(address)
+    if not addr.is_global or addr.is_multicast or addr.is_reserved:
+        raise ValueError("Нужен публичный IPv4.")
+    ip = str(addr)
+    with db(True) as c:
+        if not current(c)["hash"]:
+            raise PermissionError("Сначала настройте постоянный пароль владельца.")
+        c.execute("DELETE FROM networks")
+        c.execute("INSERT INTO networks(cidr) VALUES(?)", (ip + "/32",))
+        c.execute("DELETE FROM tickets WHERE ip<>? OR purpose='ssh_entry'", (ip,))
+        value = issue(c, "ssh_entry", ip, ENTRY_TTL)
+        expires = c.execute("SELECT expires FROM tickets WHERE key=?", (digest(value),)).fetchone()[0]
+        return {"ip": ip, "code": ENTRY_PREFIX + value, "expires": expires}
+
+
+def consume_entry(ip, code):
+    """Check address, purpose, expiry and single use under one SQLite write lock."""
+    if not code.startswith(ENTRY_PREFIX):
+        return False
+    with db(True) as c:
+        if not current(c)["hash"] or not permitted(c, ip):
+            return False
+        return c.execute(
+            "DELETE FROM tickets WHERE key=? AND purpose='ssh_entry' AND ip=? AND expires>?",
+            (digest(code[len(ENTRY_PREFIX):]), ip, time.time()),
+        ).rowcount == 1
+
+
 def begin_setup(ip, password, agent):
     with db(True) as c:
         row = current(c)
@@ -192,6 +224,11 @@ if __name__ == "__main__":
     import json
     import sys
     try:
-        print(json.dumps(launch(sys.argv[1])))
+        if len(sys.argv) == 3 and sys.argv[1] == "--entry":
+            print(json.dumps(issue_entry(sys.argv[2])))
+        elif len(sys.argv) == 2:
+            print(json.dumps(launch(sys.argv[1])))
+        else:
+            sys.exit("Укажите адрес SSH.")
     except (ValueError, PermissionError) as error:
         sys.exit(str(error))

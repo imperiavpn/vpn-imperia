@@ -14,8 +14,8 @@ button:disabled{opacity:.55}#err{color:#ffb6ab;margin:15px 0 0}#err:empty,[hidde
 </style></head>
 <body><main>
 <header><img src="__PROJECT_LOGO__" width="30" height="30" alt=""> __PROJECT_NAME__</header>
-<h1>Вход в админку</h1><p id="desc">Введите пароль администратора.</p>
-<form><label><span id="label">Пароль</span><input id="pass" type="password" autocomplete="current-password" required autofocus></label>
+<h1>Вход в админку</h1><p id="desc">Вставьте код из окна Imperia Admin в течение 5 минут или введите постоянный пароль.</p>
+<form><label><span id="label">Пароль или одноразовый код</span><input id="pass" type="password" autocomplete="current-password" required autofocus></label>
 <label id="repeat" hidden>Повторите пароль<input id="confirmation" type="password" autocomplete="new-password"></label>
 <button>Войти</button></form><p id="err" role="alert"></p>
 </main>
@@ -42,6 +42,10 @@ if(step==='bridge'){
 }else if(step==='verify-code'){
   $('label').textContent='Код из письма';$('desc').textContent='Введите шесть цифр в течение пяти минут.';
   pass.type='text';pass.inputMode='numeric';pass.autocomplete='one-time-code';pass.maxLength=6;
+}else{
+  pass.addEventListener('input',()=>{
+    pass.autocomplete=pass.value.startsWith('IM-')?'one-time-code':'current-password';
+  });
 }
 form.onsubmit=async e=>{
   e.preventDefault();button.disabled=true;$('err').textContent='';

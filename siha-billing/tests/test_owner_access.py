@@ -177,3 +177,108 @@ class OwnerTest(unittest.IsolatedAsyncioTestCase):
                     await revoked({"user-agent": "Test browser B"}, 401)
                     await login(password)
                     self.assertEqual((await client.get(api)).json()["networks"], [first + "/32", allowed])
+
+    async def test_ssh_entry_single_use_and_expiry(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, IMPERIA_OWNER_DIR=work):
+            from api.admin_app import app
+            from core import owner, ratelimit, security_utils
+            owner.initialize()
+            ip, other = "45.39.84.155", "109.172.47.69"
+            with self.assertRaises(PermissionError):
+                owner.issue_entry(ip)
+            password = secrets.token_hex(18)
+            with owner.db(True) as db:
+                db.execute("UPDATE owner SET hash=?", (security_utils.admin_password_to_hash(password),))
+                db.execute("INSERT INTO networks VALUES(?)", (other + "/32",))
+                db.execute("INSERT INTO networks VALUES('192.0.2.0/24')")
+                owner.issue(db, "session", other, 900, agent="test")
+            first = owner.issue_entry(ip)
+            with owner.db() as db:
+                self.assertEqual(owner.networks(db), [ip + "/32"])
+                records = db.execute("SELECT key,purpose FROM tickets").fetchall()
+                self.assertEqual(len(records), 1)
+                self.assertEqual(records[0]["key"], owner.digest(first["code"][len(owner.ENTRY_PREFIX):]))
+                self.assertEqual(records[0]["purpose"], "ssh_entry")
+            self.assertFalse(owner.consume_entry(other, first["code"]))
+            second = owner.issue_entry(ip)
+            self.assertFalse(owner.consume_entry(ip, first["code"]))
+            with patch.object(owner.time, "time", return_value=second["expires"]):
+                self.assertFalse(owner.consume_entry(ip, second["code"]))
+            race = owner.issue_entry(ip)
+            attempts = await asyncio.gather(*(asyncio.to_thread(owner.consume_entry, ip, race["code"])
+                                              for _ in range(5)))
+            self.assertEqual(sum(attempts), 1)
+            base = "https://test.klac.website"
+            transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+            headers = {"origin": base, "x-real-ip": ip, "user-agent": "Owner test"}
+            check = AsyncMock(return_value=SimpleNamespace(allowed=True))
+            with (patch.object(ratelimit, "check", check), patch.object(ratelimit, "reward", AsyncMock()),
+                  patch.object(ratelimit, "penalty", AsyncMock()) as penalty):
+                async with httpx.AsyncClient(base_url=base, transport=transport, headers=headers) as client:
+                    async def submit(value, **extra):
+                        return await client.post("/admin/login", json={"password": value}, headers=extra)
+
+                    entry = owner.issue_entry(ip)
+                    code = entry["code"]
+                    self.assertLessEqual(entry["expires"] - owner.time.time(), 300)
+                    self.assertGreater(entry["expires"] - owner.time.time(), 295)
+                    self.assertEqual((await submit(code, origin="https://invalid.example")).status_code, 403)
+                    check.return_value = SimpleNamespace(allowed=False, retry_after=60)
+                    self.assertEqual((await submit(code)).status_code, 429)
+                    check.return_value = SimpleNamespace(allowed=True)
+                    self.assertEqual((await submit(code)).status_code, 200)
+                    self.assertIn("siha_admin", client.cookies)
+                    self.assertEqual((await client.get("/admin")).status_code, 200)
+                    await client.get("/admin/logout")
+                    self.assertEqual((await submit(code)).status_code, 403)
+                    penalty.assert_awaited_once()
+                    self.assertNotIn("siha_admin", client.cookies)
+                    expired = owner.issue_entry(ip)
+                    with owner.db(True) as db:
+                        db.execute("UPDATE tickets SET expires=expires-301 WHERE purpose='ssh_entry'")
+                    self.assertEqual((await submit(expired["code"])).status_code, 403)
+                    self.assertEqual((await submit(password)).status_code, 200)
+                    await client.get("/admin/logout")
+                    with owner.db(True) as db:
+                        db.execute("UPDATE owner SET email='owner@example.invalid'")
+                    with patch("api.admin.auth.send_code", AsyncMock(return_value={"next":"verify"})) as challenge:
+                        self.assertEqual((await submit(owner.issue_entry(ip)["code"])).json()["next"], "verify")
+                        challenge.assert_awaited_once()
+                        self.assertNotIn("siha_admin", client.cookies)
+
+
+class AdminEntryScriptTest(unittest.TestCase):
+    def test_address(self):
+        from scripts import imperia_admin_entry as entry
+        with patch.dict(os.environ, SSH_CLIENT="45.39.84.155 1234 2922"):
+            self.assertEqual(entry.address(), "45.39.84.155")
+            self.assertEqual(entry.address("109.172.47.69"), "109.172.47.69")
+            for bad in ("0.0.0.0/0", "127.0.0.1", "10.0.0.1", "224.1.2.3", "::1", "1.1.1.1; deny all;"):
+                with self.assertRaises(ValueError):
+                    entry.address(bad)
+
+    @unittest.skipUnless(os.name == "posix", "nginx helper targets Linux")
+    def test_nginx_failure_restores_old_acl(self):
+        from pathlib import Path
+        from scripts import imperia_admin_entry as entry
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            acl, old, conf = root/"acl", root/"old", root/"snippet"
+            conf.write_text(f"include {acl};\n")
+            original = b"allow 192.0.2.0/24;\ndeny all;\n"
+            acl.write_bytes(original)
+            acl.chmod(0o600)
+            with (patch.object(entry, "ACL", acl), patch.object(entry, "PREVIOUS", old),
+                  patch.object(entry, "SNIPPET", conf),
+                  patch.object(entry, "reload_nginx", side_effect=[RuntimeError(), None]) as reload,
+                  patch.object(entry, "issue") as issue):
+                with self.assertRaises(RuntimeError):
+                    entry.update("45.39.84.155")
+                self.assertEqual(acl.read_bytes(), original)
+                self.assertEqual(old.read_bytes(), original)
+                self.assertEqual(reload.call_count, 2)
+                issue.assert_not_called()
