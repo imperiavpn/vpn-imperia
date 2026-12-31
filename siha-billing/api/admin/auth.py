@@ -217,7 +217,7 @@ async def overview(request: Request):
     from api.admin import proxies
     nodes = await proxies.registry.overview(request.app.state.db) if hasattr(request.app.state,"db") else []
     with owner.db() as c:
-        return success(cf_warning=proxies.routes.CF_WARNING,proxies=nodes,extra_routes=proxies.settings(c),ip=request.state.owner_ip, networks=owner.networks(c),
+        return success(google_redirect=project.values()["cabinet_url"].rstrip("/")+"/google/callback",cf_warning=proxies.routes.CF_WARNING,proxies=nodes,extra_routes=proxies.settings(c),ip=request.state.owner_ip, networks=owner.networks(c),
                        email=owner.current(c)["email"], catalog={**services.CATALOG, "custom": services.CUSTOM},
                        linked_names={k:project.values()[k] for k in ("bot_username","support_bot_username")},
                        services=services.public(c))

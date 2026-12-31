@@ -79,7 +79,7 @@ class OwnerTest(unittest.IsolatedAsyncioTestCase):
                     if kind in ("git","cloudflare","install-log","install-proxy"):  # dedicated adapter tests
                         continue
                     values = {k:secrets.token_hex(18) for k in fields}
-                    demo = {"SMTP_FROM":"demo@example.invalid","SMTP_PORT":"587","SMTP_HOST":"smtp.example.invalid",
+                    demo = {"GOOGLE_CLIENT_ID":"123-test.apps.googleusercontent.com","SMTP_FROM":"demo@example.invalid","SMTP_PORT":"587","SMTP_HOST":"smtp.example.invalid",
                             "BOT_USERNAME":"test_my_vpnbot","SUPPORT_BOT_USERNAME":"test_my_supportbot",
                             "SUPPORT_FORUM_CHAT_ID":"-10012345"}
                     for field in fields:
@@ -102,6 +102,39 @@ class OwnerTest(unittest.IsolatedAsyncioTestCase):
                 await post(url,action="service",kind=profile["kind"],op="enable")
                 self.assertTrue(services.custom_profile(profile["kind"])["token"]==key)
                 await post(url,action="service",kind=profile["kind"],op="delete")
+
+    async def test_google_write_only_and_runtime_rotation(self):
+        from core import owner, services, runtime_services as runtime
+        from stores import google_oidc
+        from core import config
+        with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, IMPERIA_OWNER_DIR=work):
+            owner.initialize()
+            cid = "123-test.apps.googleusercontent.com"
+            key = secrets.token_urlsafe(27)
+            def change(op, **fields):
+                with owner.db(True) as c:
+                    services.update(c, "google", op, fields)
+            change("save", GOOGLE_CLIENT_ID=cid, GOOGLE_CLIENT_SECRET=key)
+            self.assertNotIn("google",runtime.load_profiles({}))
+            change("enable")
+            with owner.db() as c:
+                item = services.public(c)[0]
+                self.assertEqual(item["values"],{})
+                self.assertTrue(all(item["secrets"].values()))
+                raw = c.execute("SELECT data FROM integrations WHERE kind='google'").fetchone()[0]
+                self.assertNotIn(key.encode(),raw)
+                self.assertNotIn(cid.encode(),raw)
+            first = runtime.load_profiles({})
+            with patch.object(google_oidc,"current",return_value=(cid,key)), patch.object(config,"CABINET_BASE_URL","https://test.klac.website"):
+                self.assertTrue(google_oidc.enabled())
+                self.assertEqual(google_oidc.redirect(),"https://test.klac.website/google/callback")
+            new = secrets.token_urlsafe(27)
+            change("save", GOOGLE_CLIENT_SECRET=new)
+            second = runtime.load_profiles(first)
+            self.assertEqual(second["google"]["values"]["GOOGLE_CLIENT_ID"],cid)
+            self.assertEqual(second["google"]["values"]["GOOGLE_CLIENT_SECRET"],new)
+            change("disable")
+            self.assertNotIn("google",runtime.load_profiles(second))
 
     async def test_session_binding_and_first_ip_only(self):
         import sqlite3

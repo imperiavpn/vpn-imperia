@@ -14,8 +14,8 @@ from uuid import uuid4
 import httpx
 import jwt
 
-from core import config, email_normalize
-from stores import account_merge as link, customer_auth as auth, users_store as users
+from core import config, email_normalize, http_client, runtime_services
+from stores import account_merge as link, customer_auth as auth, users_store as users, legal
 from stores.pricing import Invalid
 
 log=logging.getLogger(__name__)
@@ -39,11 +39,18 @@ def credentials():
     return read("GOOGLE_CLIENT_ID") or config.GOOGLE_CLIENT_ID, read("GOOGLE_CLIENT_SECRET")
 
 
-CLIENT, SECRET = credentials()
+CLIENT, SECRET = ("", "") if runtime_services.managed() else credentials()
+
+
+def current():
+    if runtime_services.managed():
+        return config.GOOGLE_CLIENT_ID, config.GOOGLE_CLIENT_SECRET
+    return CLIENT, SECRET
 
 
 def enabled():
-    return bool(CLIENT and SECRET and config.CABINET_BASE_URL and config.CABINET_BASE_URL.startswith("https://"))
+    client, secret = current()
+    return bool(client and secret and config.CABINET_BASE_URL and config.CABINET_BASE_URL.startswith("https://"))
 
 
 def redirect():
@@ -73,7 +80,7 @@ async def authorize(pool,key,browser):
         link.proof("launch-google",key),auth.browser_hash(browser),link.proof("state",state),timeout=3)
     if not row:
         raise Invalid("Запустите вход через Google заново.")
-    return {"url":AUTH+"?"+urlencode(dict(client_id=CLIENT,redirect_uri=redirect(),response_type="code",
+    return {"url":AUTH+"?"+urlencode(dict(client_id=current()[0],redirect_uri=redirect(),response_type="code",
         scope="openid email",state=state,nonce=row["nonce"],code_challenge=challenge(row["verifier"]),
         code_challenge_method="S256",prompt="select_account"))}
 
@@ -92,18 +99,19 @@ async def key_for(client,kid):
 
 async def exchange(row,code):
     try:
-        async with asyncio.timeout(12),httpx.AsyncClient(timeout=7,trust_env=False) as client:
-            response=await client.post(TOKEN,data=dict(client_id=CLIENT,client_secret=SECRET,
+        client_id, secret = current()
+        async with asyncio.timeout(12),http_client.RoutedClient("google",timeout=7) as client:
+            response=await client.post(TOKEN,data=dict(client_id=client_id,client_secret=secret,
                 redirect_uri=redirect(),code=code,code_verifier=row["verifier"],grant_type="authorization_code"))
             response.raise_for_status()
             token=response.json()["id_token"]
             key=await key_for(client,jwt.get_unverified_header(token)["kid"])
-            claims=await asyncio.to_thread(jwt.decode,token,key,algorithms=["RS256"],audience=CLIENT,
+            claims=await asyncio.to_thread(jwt.decode,token,key,algorithms=["RS256"],audience=client_id,
                 issuer=["accounts.google.com","https://accounts.google.com"],
                 options={"require":["exp","iat","aud","iss","sub","nonce","email","email_verified"]})
             sub=claims["sub"]
             if (not hmac.compare_digest(claims["nonce"],row["nonce"]) or claims["email_verified"] is not True
-                or claims.get("azp",CLIENT)!=CLIENT or not 1<=len(sub)<=255 or not sub.isascii()
+                or claims.get("azp",client_id)!=client_id or not 1<=len(sub)<=255 or not sub.isascii()
                 or int(claims["iat"])<time.time()-360):
                 raise ValueError
             return sub,auth.address(claims["email"])
@@ -119,16 +127,20 @@ async def callback(pool,state,code,browser,binding):
     if not row:
         raise Invalid("Этот запрос Google недействителен или уже использован.")
     sub,email=await exchange(row,code)
-    otp=link.code()
+    otp=link.code() if row["mini"] else secrets.token_urlsafe(32)
     if not await pool.fetchval("""UPDATE google_requests SET subject=$2,email=$3,code_hash=$4,verifier=''
         WHERE id=$1 AND expires_at>now() RETURNING true""",row["id"],sub,email,link.proof(row["id"],otp),timeout=3):
         raise Invalid("Срок входа истёк.")
     if row["mini"]:
         return dict(code=otp)
-    return await finish(pool,row["id"],binding,otp)
+    try:
+        return await finish(pool,row["id"],binding,otp)
+    except legal.ConsentRequired:
+        # Keep the verified, one-use proof bound to this browser. Never repeat OAuth.
+        raise legal.ConsentRequired({"id":str(row["id"]),"code":otp}) from None
 
 
-async def finish(pool,rid,binding,code):
+async def finish(pool,rid,binding,code,*,accepted=False):
     async with pool.acquire(timeout=3) as c,c.transaction():
         await c.execute("SET LOCAL lock_timeout='3s'; SET LOCAL statement_timeout='5s'")
         row=await c.fetchrow("""SELECT * FROM google_requests WHERE id=$1 AND binding=$2
@@ -172,8 +184,10 @@ async def finish(pool,rid,binding,code):
                 raise Invalid("Войдите по почте и привяжите Google в разделе «Мой аккаунт».")
             uid=match["user_id"]
         else:
+            if accepted is not True:
+                raise legal.ConsentRequired()
             uid=await users.allocate_user_id(c)
-            await c.execute("""INSERT INTO users(user_id,user_short,email,canonical_email,email_verified_at,google_id,google_email)
-                VALUES($1,$2,$3::text,$4,now(),$5,$3::text)""",uid,users.derive_user_short(uid),email,canonical,sub)
+            await c.execute("""INSERT INTO users(user_id,user_short,email,canonical_email,email_verified_at,google_id,google_email,
+                    terms_accepted_at,terms_source) VALUES($1,$2,$3::text,$4,now(),$5,$3::text,now(),'web')""",uid,users.derive_user_short(uid),email,canonical,sub)
             await users.remember_identity(c,uid,"email",email)
         return {"session":await auth.issue(c,uid)}

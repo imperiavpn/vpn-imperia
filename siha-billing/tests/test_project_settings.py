@@ -81,7 +81,10 @@ def test_catalog_is_canonical():
     method=dict(id="sbp",title="СБП",provider="platega",code="2")
     row=ps.validate_payments({"methods":[method]})["methods"][0]
     assert row["bot"] and row["site"]
-    for changed in [dict(row,site=False,bot=False),dict(row,code="unexpected"),dict(row,provider="stars")]:
+    assert row["mini"]
+    off=dict(row,site=False,bot=False,mini=False)
+    assert ps.validate_payments({"methods":[off]})["methods"]==[off]
+    for changed in [dict(row,mini=1),dict(row,code="unexpected"),dict(row,provider="stars")]:
         with pytest.raises(ps.Invalid):
             ps.validate_payments({"methods":[changed]})
     with pytest.raises(ps.Invalid):
@@ -189,7 +192,14 @@ async def test_content_atomicity_and_channels(monkeypatch):
         m=initial["payments"]
         payload={"methods":[dict(id="sbp",code="2",title="СБП",provider="platega",site=False,bot=True)]}
         r=await change("payments",payload,m["revision"])
+        # Old publications inherit the bot flag until a separate Mini App choice is saved.
         assert [x["id"] for x in await checkout.available_methods(pool,"bot")]==["sbp"]
+        assert [x["id"] for x in await checkout.available_methods(pool,"mini")]==["sbp"]
+        assert not await checkout.available_methods(pool,"site")
+        payload["methods"].append(dict(id="xtr",title="Stars",code="xtr",provider="stars",site=False,bot=True,
+                                       rate_mode="auto"))
+        r=await change("payments",payload,r["revision"])
+        assert [x["id"] for x in await checkout.available_methods(pool,"bot")]==["sbp","xtr"]
         assert not await checkout.available_methods(pool,"site")
         await change("payments",m["data"],r["revision"])
         log=await pool.fetchval("SELECT details FROM audit_log WHERE who='qa-project' ORDER BY id DESC LIMIT 1")

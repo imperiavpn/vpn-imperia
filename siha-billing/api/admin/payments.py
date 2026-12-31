@@ -29,6 +29,17 @@ from api.admin._common import (
 router = APIRouter(prefix="/admin", tags=["admin"])
 
 
+def payment_label(provider,code=None):
+    """Use the recorded provider and method, never infer a channel from the order operation."""
+    key=(provider or "").strip().lower()
+    label={"platega":"Platega","lava":"LAVA","stars":"Telegram Stars","xtr":"Telegram Stars",
+           "test":"Тестовая оплата","freekassa":"FreeKassa","balance":"Баланс","wallet":"Баланс",
+           "referral":"Реферальные средства","promo":"Промокод","promocode":"Промокод",
+           "manual":"Ручная выдача","admin":"Ручная выдача"}.get(key,provider or "")
+    detail=dict(payments.PROVIDER_CODES.get(key,())).get(str(code))
+    return f"{label} · {detail}" if detail and detail!=label and code!="auto" else label
+
+
 @router.get("/api/payments")
 async def api_payments_list(request: Request, status: str = "all", limit: int = 100,
                             q: str = ""):
@@ -56,7 +67,7 @@ async def api_payments_list(request: Request, status: str = "all", limit: int = 
         rows = await conn.fetch(
             f"""SELECT p.id, p.user_id, p.provider, p.provider_payment_id,
                        p.amount::float8 AS amount, p.currency, p.status,
-                       p.payment_url,o.id AS order_id,o.operation,o.reserved,o.error_code,o.expires_at,
+                       p.payment_url,o.policy->>'method_code' AS method_code,o.id AS order_id,o.operation,o.reserved,o.error_code,o.expires_at,
                        p.created_at AS created,
                        p.completed_at AS completed,
                        u.username
@@ -98,7 +109,7 @@ async def api_payments_list(request: Request, status: str = "all", limit: int = 
             enriched.append(d)
     return {
         "status": "ok",
-        "items": [dict(r) for r in rows],
+        "items": [dict(r,payment_label=payment_label(r["provider"],r["method_code"])) for r in rows],
         "refund_requests": enriched,
         "refund_commission_percent": config.REFUND_COMMISSION_PERCENT,
     }

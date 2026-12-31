@@ -27,3 +27,9 @@
 .sp-page .sp-success{color:#7bdfc0}
 .sp-page :is(#sp-nodes,#sp-geo-health,#slot-health,#slot-nodes){font-size:13px;margin:12px 0}
 @media(max-width:540px){.sp-page :is(input,textarea,select){font-size:16px}.sp-page .sp-actions>*{width:100%}.sp-page #sub-settings-list .flex{flex-wrap:wrap}}
+
+.sp-page .sp-link-layout{grid-column:1/-1;border-top:1px solid #35445a;padding-top:16px;min-width:0}
+.sp-page .sp-link-app{border:1px solid #34445a;border-radius:12px;padding:14px;background:#111b2c;min-width:0}
+.sp-page .sp-link-app>div{margin-top:12px}
+.sp-page .sp-link-app select{width:100%;min-width:0}
+.sp-page #sp-links button[hidden]{display:none}

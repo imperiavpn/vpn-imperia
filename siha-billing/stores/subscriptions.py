@@ -69,9 +69,18 @@ async def overview(conn, uid):
              JOIN devices d ON d.id=s.device_id
         WHERE s.user_id=$1 ORDER BY s.id DESC
     """, uid)
+    # Older standalone tariff installations do not yet have the HWID schema.
+    usage={}
+    if rows and await conn.fetchval("SELECT to_regclass('subscription_meter') IS NOT NULL"):
+        usage={r["sid"]:r for r in await conn.fetch("""
+            SELECT sid,uploaded+downloaded AS used,cap,exhausted FROM subscription_meter
+            WHERE sid=ANY($1::bigint[])""",[r["id"] for r in rows],timeout=3)}
     items = []
     for r in rows:
         item = dict(r)
+        if (meter:=usage.get(item["id"])) is not None:
+            item.update(terms_monthly=True,term_used_bytes=meter["used"],
+                        quota_gb=meter["cap"]/1024**3,term_blocked=item["term_blocked"] or meter["exhausted"])
         terms = unpack(item.pop("terms"))
         item.update(slots=unpack(item["slots"]) or [],name=terms["name"], tiers=sorted(map(int,terms["prices"])),
                     pools=terms["pools"],sync_errors=unpack(item["sync_errors"]))

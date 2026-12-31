@@ -88,6 +88,7 @@ def revision():
 def values(data=None):
     v = dict(DEFAULT if data is None and not current("project") else
              (current("project") if data is None else data))
+    v.pop("auth_policy",None)
     for k in ("bot","support_bot"):
         v[k+"_url"] = "https://t.me/"+v[k+"_username"] if v[k+"_username"] else ""
     v["description"]=PUBLIC.sub(lambda m:v[m[1]],v["description"])
@@ -128,8 +129,10 @@ def title(key):
     v=values()
     return expand(v[key],v)
 
-def headers(key="profile_title"):
+def headers(key="profile_title",*,kind=None):
     value=title(key)
+    if kind in ("happ","incy"):
+        value=value[:25]
     return {"profile-title":"base64:"+base64.b64encode(value.encode()).decode()} if value else {}
 
 def asset(key):
@@ -206,6 +209,11 @@ def check_upload(data, mime):
 
 
 def validate_project(raw):
+    from stores import auth_policy
+    extra={}
+    if isinstance(raw,dict) and "auth_policy" in raw:
+        raw=dict(raw)
+        extra["auth_policy"]=auth_policy.validate(raw.pop("auth_policy"))
     require(isinstance(raw,dict) and set(raw)==set(DEFAULT),"Проверьте состав настроек проекта.")
     v={}
     for k,s in raw.items():
@@ -234,7 +242,7 @@ def validate_project(raw):
     require(not re.search(r"(?i)siha\s?vpn",v["brand_name"]),"Укажите название нового проекта.")
     require(v["brand_name"] and len(v["brand_name"])<=64,"Название проекта обязательно, максимум 64 символа.")
     require(all(len(expand(v[k],v).encode())<=512 for k in TITLES),"Заголовок после подстановки слишком длинный.")
-    return v
+    return {**v,**extra}
 
 SECTIONS_UI = {
  "hero":("eyebrow title_line1 title_line2 subtitle cta_primary cta_secondary marquee",""),
@@ -352,6 +360,17 @@ def validate_landing(data,plans):
                     require(not re.search("[{}]",PUBLIC.sub("",t)),"Неизвестная подстановка в блоке "+key)
     return data
 
+def test_payment_ids(value):
+    """Keep bigint identifiers as decimal strings through the browser round trip."""
+    if isinstance(value,str):
+        value=[v.strip() for v in re.split(r"[,\r\n]",value) if v.strip()]
+    require(isinstance(value,list) and len(value)<=200,"Можно указать до 200 ID в каждом списке.")
+    require(all(isinstance(v,str) and re.fullmatch(r"[1-9][0-9]{0,18}",v)
+                and int(v)<2**63 for v in value),
+            "Для тестовой оплаты укажите положительные числовые ID через запятую или с новой строки.")
+    return list(dict.fromkeys(value))
+
+
 def validate_payments(data):
     from stores import payments
     raw=data.get("methods")
@@ -361,14 +380,17 @@ def validate_payments(data):
     for row,item in zip(rows,raw):
         require(row["code"] in {k for k,_ in payments.PROVIDER_CODES[row["provider"]]},
                 "Выберите код метода у провайдера.")
-        allowed={"id","title","code","provider","emoji","icon","enabled","site","bot"}
+        allowed={"id","title","code","provider","emoji","icon","enabled","site","bot","mini"}
+        if row["provider"]=="test":
+            for k in ("account_ids","telegram_ids"):
+                allowed.add(k)
+                row[k]=test_payment_ids(item.get(k,[]))
+            require(all(type(item.get(k)) is bool for k in ("enabled","site","bot","mini")),
+                    "Явно выберите каналы тестовой оплаты.")
         if row["provider"]=="stars":
-            allowed.add("rub_per_star")
-            value=str(item.get("rub_per_star",""))
-            require(re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,2})?",value) and float(value)>0,
-                    "Укажите ненулевую цену одной звезды в рублях.")
-            require(item.get("site") is False,"Telegram Stars доступны только в боте.")
-            row["rub_per_star"]=value
+            from stores import star_rates
+            allowed.update(star_rates.DEFAULT)
+            row.update(star_rates.settings(item))
         require(item.keys()<=allowed,
                 "Используйте только поля способа оплаты. Секреты хранятся в интеграциях.")
         text_field(row["title"],96)
@@ -378,7 +400,13 @@ def validate_payments(data):
         for k in ("enabled","site","bot"):
             require(type(item.get(k,True)) is bool,"Проверьте флаги способа оплаты.")
             row[k]=item.get(k,True)
-        require(not row["enabled"] or row["site"] or row["bot"],"Включите канал показа или отключите способ.")
+        # Old revisions had one Telegram flag. Persist an independent flag on the next save.
+        row["mini"]=item.get("mini",row["bot"])
+        require(type(row["mini"]) is bool,"Проверьте флаг Mini App.")
+    require(sum(r["provider"]=="test" for r in rows)<=1,
+            "Используйте один способ тестовой оплаты с двумя списками ID.")
+    require(sum(r["provider"]=="stars" and r["enabled"] for r in rows)<=1,
+            "Оставьте один активный способ оплаты Telegram Stars.")
     return {"methods":rows}
 
 def normalize(section,data,documents,plans):
@@ -547,8 +575,12 @@ async def migrate(c):
         await c.execute(DDL)
         if await c.fetchval("SELECT EXISTS(SELECT FROM project_settings)"):
             await read(c)
+            from stores import auth_policy
+            await auth_policy.seed(c)
             return
         docs,sources=await asyncio.to_thread(initial)
+        from stores import auth_policy
+        docs["project"]["auth_policy"]=auth_policy.DEFAULT.copy()
         for row in await c.fetch("SELECT key,value FROM sub_settings WHERE key=ANY($1::text[])",list(LINKED)):
             field=LINKED[row["key"]]
             docs["project"][field]=row["value"]
@@ -566,6 +598,8 @@ async def save(pool,section,body,actor):
     plans=await catalog(pool) if section=="landing" else {}
     clean=await asyncio.to_thread(normalize,section,body.get("data"),docs,plans)
     previous=docs[section]
+    if section=="project" and "auth_policy" in previous:
+        clean.setdefault("auth_policy",previous["auth_policy"])
     changed=sorted(k for k in set(previous)|set(clean) if previous.get(k)!=clean.get(k))
     moved=section=="project" and "appaz_publish_base_url" in changed
     if moved:

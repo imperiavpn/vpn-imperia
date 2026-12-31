@@ -11,7 +11,7 @@ import time
 from starlette.responses import Response
 from core import crypto
 from panel import xray_json
-from stores import slots, sub_cache, subscriptions, project_settings as project
+from stores import monthly_traffic, slots, sub_cache, subscriptions, project_settings as project
 
 log=logging.getLogger(__name__)
 _locks=[asyncio.Lock() for _ in range(128)]
@@ -20,7 +20,10 @@ _TOKEN=re.compile(r"s([1-9][0-9]{0,17})\.[0-9a-f]{64}")
 
 # Resolve eligibility and the cache identity in one statement, including membership and routing.
 STATE="""
- SELECT s.id,s.device_id,s.user_id,s.revision,s.link_version,p.id period,p.ends_at,
+ SELECT s.id,s.device_id,s.user_id,s.revision,s.link_version,p.id period,p.ends_at,s.paid_until,
+   m.uploaded,m.downloaded,m.cap,b.profile_web_enabled,b.profile_web_url,
+   b.profile_support_enabled,b.profile_support_url,b.profile_announce_enabled,b.profile_announce,
+    b.profile_telegram_enabled,b.profile_telegram_url,b.profile_links,
    z.generation,b.slot_revision,b.slot_profile_hours,b.policy_revision,b.sub_decoy,b.geo_mode,
    (SELECT jsonb_object_agg(k,jsonb_build_array(
        (SELECT url FROM geo_sources WHERE name=k AND enabled ORDER BY priority,id LIMIT 1),
@@ -41,6 +44,7 @@ STATE="""
       FROM subscription_period_pools pp JOIN server_pools sp ON sp.id=pp.pool_id
       WHERE pp.period_id=p.id AND coalesce(sp.pool_kind,'server')='server') pools
  FROM subscription_slots z JOIN subscriptions s ON z.subscription_id=s.id
+ JOIN subscription_meter m ON m.sid=s.id
  JOIN devices d ON s.device_id=d.id JOIN users u ON u.user_id=d.user_id
  JOIN subscription_periods p ON p.id=s.active_period_id JOIN billing_settings b ON b.id=1
  WHERE z.id=$1 AND s.link_version=$2 AND z.revoked_at IS NULL
@@ -127,7 +131,7 @@ def _encoded(value):
     return "base64:"+base64.b64encode(value.encode("utf-8")).decode("ascii")
 
 
-def limited_profile(kind,settings):
+def limited_profile(kind,settings,ua=""):
     """Report a restriction without routing a single connection to a working node."""
     title=project.title("profile_title_stopped").strip()
     short=title
@@ -141,8 +145,8 @@ def limited_profile(kind,settings):
     if settings["sub_decoy"]:
         profile["outbounds"].append(xray_json._build_decoy("notice",settings["sub_decoy"]))
     headers={**_HEADERS,"profile-update-interval":str(settings["slot_profile_hours"]),
-             "content-disposition":'attachment; filename="subscription.json"',
-             "announce":_encoded(" · ".join(filter(None,[title,message]))[:200])}
+             "content-disposition":'attachment; filename="subscription.json"'}
+    headers.update(monthly_traffic.publication(settings,kind,ua))
     if short:
         headers["profile-title"]=_encoded(short)
     if kind=="happ":
@@ -163,8 +167,10 @@ async def serve(pool, token, fp, ua, variant):
         from stores import lifeline
         return await lifeline.serve(pool,*identity,xray_json.client_kind_from_ua(ua),ua)
     if code==0:
-        cfg=await pool.fetchrow("SELECT sub_decoy,slot_profile_hours FROM billing_settings WHERE id=1",timeout=3)
-        return limited_profile(xray_json.client_kind_from_ua(ua),cfg)
+        cfg=await pool.fetchrow("""SELECT sub_decoy,slot_profile_hours,profile_announce_enabled,profile_announce,
+            profile_web_enabled,profile_web_url,profile_telegram_enabled,profile_telegram_url,
+            profile_support_enabled,profile_support_url,profile_links FROM billing_settings WHERE id=1""",timeout=3)
+        return limited_profile(xray_json.client_kind_from_ua(ua),cfg,ua)
     if code!=200:
         return Response(status_code=code,headers=_HEADERS)
     slot,version=identity
@@ -181,7 +187,9 @@ async def serve(pool, token, fp, ua, variant):
         if await revoked(pool,slot,version):
             return Response(status_code=404,headers=_HEADERS)
         return Response(status_code=503,headers={**_HEADERS,"Retry-After":"3"})
-    signature=hashlib.sha256(subscriptions.encode([dict(state),variant,project.revision()]).encode()).hexdigest()
+    def cache_state(row):
+        return {k:v for k,v in row.items() if k not in ("uploaded","downloaded")} if row else None
+    signature=hashlib.sha256(subscriptions.encode([cache_state(state),variant,project.revision()]).encode()).hexdigest()
     key=f"sub:resp:slot:{slot}:{state['generation']}:{signature}"
     kind=xray_json.client_kind_from_ua(ua)
     async with _locks[slot%len(_locks)]:
@@ -196,7 +204,8 @@ async def serve(pool, token, fp, ua, variant):
                 return Response(status_code=404 if await revoked(pool,slot,version) else 503,headers=_HEADERS)
             body=await asyncio.to_thread(render,state,rows,kind,ua)
             await sub_cache.slot_put(key,body,state["deadline"].timestamp())
-    if state!=await current() or state["deadline"].timestamp()<=time.time():
+    latest=await current()
+    if cache_state(state)!=cache_state(latest) or state["deadline"].timestamp()<=time.time():
         return Response(status_code=404 if await revoked(pool,slot,version) else 503,headers=_HEADERS)
     extra={}
     if xray_json.client_supports_routing_header(ua):
@@ -209,11 +218,11 @@ async def serve(pool, token, fp, ua, variant):
                 "https://"+config.MAIN_DOMAIN if config.MAIN_DOMAIN else "")
             raw=base64.b64encode(json.dumps(profile).encode()).decode()
             if len(raw)<7600:
-                extra["routing"]="happ://routing/onadd/"+raw
+                extra["routing"]=kind+"://routing/onadd/"+raw
             else:
                 log.error("Routing header exceeds size limit")
     if extra and await revoked(pool,slot,version):
         return Response(status_code=404,headers=_HEADERS)
-    return Response(body,media_type="application/json",headers={**_HEADERS,**extra,**project.headers(),
+    return Response(body,media_type="application/json",headers={**_HEADERS,**extra,**project.headers(kind=kind),
         "profile-update-interval":str(state["slot_profile_hours"]),
-        "subscription-userinfo":"expire="+str(int(state["ends_at"].timestamp()))})
+        **monthly_traffic.headers(latest,latest["paid_until"],kind=kind,ua=ua)})

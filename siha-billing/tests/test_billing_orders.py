@@ -302,13 +302,19 @@ class Commercial(unittest.IsolatedAsyncioTestCase):
             async def accept(request):
                 body=json.loads(request.content)
                 ref=body.get("payload") or body.get("orderId")
-                self.assertEqual(body.get("return") or body.get("successUrl"),"https://cabinet.invalid/payment/success?order="+ref)
-                self.assertEqual(body.get("failedUrl") or body.get("failUrl"),"https://cabinet.invalid/payment/failed?order="+ref)
+                if provider=="lava":
+                    self.assertEqual(body["successUrl"],"https://cabinet.invalid/cabinet")
+                    self.assertEqual(body["failUrl"],"https://cabinet.invalid/cabinet")
+                    self.assertEqual(body["hookUrl"],"https://cabinet.invalid/api/payment/webhook/lava")
+                    self.assertEqual(request.headers["Signature"],b.payments.lava_sign(request.content.decode(),"test-gateway"))
+                else:
+                    self.assertEqual(body["return"],"https://cabinet.invalid/payment/success?order="+ref)
+                    self.assertEqual(body["failedUrl"],"https://cabinet.invalid/payment/failed?order="+ref)
                 self.assertEqual(await self.p.fetchval("SELECT status FROM orders WHERE id=$1",UUID(ref)),"creating")
                 sent.append(ref)
                 return httpx.Response(200,json=dict(id=str(key),url="https://qa.invalid/bill"))
             async with httpx.AsyncClient(transport=httpx.MockTransport(accept)) as client:
-                options=dict(PLATEGA_BASE_URL="https://qa.invalid",PLATEGA_API_KEY="test-gateway",
+                options=dict(PAYMENT_WEBHOOK_BASE_URL="https://cabinet.invalid",PLATEGA_BASE_URL="https://qa.invalid",PLATEGA_API_KEY="test-gateway",
                     PLATEGA_MERCHANT_ID="qa",LAVA_SECRET_KEY="test-gateway",LAVA_SHOP_ID="qa",
                     LAVA_WEBHOOK_SECRET="test-sign",LAVA_BASE_URL="https://qa.invalid")
                 with patch.multiple(config,**options),patch.object(b,"providers_enabled",return_value=True),\

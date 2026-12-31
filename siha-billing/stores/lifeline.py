@@ -10,7 +10,7 @@ from starlette.responses import Response
 from core import crypto
 from panel import xray_api, xray_json
 from panel.slot_adapter import Change, PanelError
-from stores import pool_store, slots, sub_cache, subscriptions, project_settings as project
+from stores import monthly_traffic, pool_store, slots, sub_cache, subscriptions, project_settings as project
 
 log=logging.getLogger(__name__)
 HEADERS={"Cache-Control":"no-store"}
@@ -116,9 +116,12 @@ async def serve(pool,slot,version,kind,ua):
     async def current():
         return await pool.fetchrow(f"""
           SELECT l.email,l.sealed,l.expires,e.outbound,b.slot_profile_hours,
-                 b.lifeline_domains,b.policy_revision,z.generation
+                 b.lifeline_domains,b.policy_revision,z.generation,m.uploaded,m.downloaded,m.cap,b.profile_web_enabled,b.profile_web_url,
+   b.profile_support_enabled,b.profile_support_url,b.profile_announce_enabled,b.profile_announce,
+    b.profile_telegram_enabled,b.profile_telegram_url,b.profile_links
           FROM lifeline_clients l JOIN slot_rights r ON r.id=l.slot_id
           JOIN subscription_slots z ON z.id=l.slot_id JOIN subscriptions s ON s.id=z.subscription_id
+          JOIN subscription_meter m ON m.sid=s.id
           JOIN lifeline_endpoints e ON e.server_id=l.server_id JOIN servers x ON x.id=e.server_id
           JOIN billing_settings b ON b.id=1
           WHERE l.slot_id=$1 AND s.link_version=$2 AND l.generation=z.generation
@@ -150,8 +153,9 @@ async def serve(pool,slot,version,kind,ua):
         rule["domain"]=list(dict.fromkeys(domains(row["lifeline_domains"])+rule["domain"]))
         body=json.dumps([profile],ensure_ascii=False)
         await sub_cache.slot_put(key,body,expiry.timestamp() if expiry else time.time()+300)
-    if await current()!=row or (expiry and expiry.timestamp()<=time.time()):
+    latest=await current()
+    if not latest or any(latest[k]!=row[k] for k in row.keys() if k not in ("uploaded","downloaded")) or (expiry and expiry.timestamp()<=time.time()):
         return Response(status_code=404 if await revoked(pool,slot,version) else 403,headers=HEADERS)
-    return Response(body,media_type="application/json",headers={**HEADERS,**project.headers("profile_title_lifeline"),
+    return Response(body,media_type="application/json",headers={**HEADERS,**project.headers("profile_title_lifeline",kind=kind),
         "profile-update-interval":str(row["slot_profile_hours"]),
-        "subscription-userinfo":"expire="+str(int(expiry.timestamp()) if expiry else 0)})
+        **monthly_traffic.headers(latest,expiry,kind=kind,ua=ua)})

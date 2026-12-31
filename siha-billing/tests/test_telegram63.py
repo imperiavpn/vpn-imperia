@@ -39,8 +39,8 @@ async def pool(account_pool):
     return account_pool
 
 
-def launch(tid,secret,age=0):
-    data={"user":json.dumps({"id":tid}),"auth_date":int(time.time())-age,"query_id":uuid4().hex}
+def launch(tid,secret,age=0,**profile):
+    data={"user":json.dumps({"id":tid,**profile}),"auth_date":int(time.time())-age,"query_id":uuid4().hex}
     text="\n".join(f"{k}={data[k]}" for k in sorted(data))
     key=hmac.digest(b"WebAppData",secret.encode(),"sha256")
     return urlencode(dict(data,hash=hmac.digest(key,text.encode(),"sha256").hex()))
@@ -71,6 +71,8 @@ async def test_mini_session_other_browsers_revoked_without_logout(pool):
     preview=Preview()
     app=create_app(preview)
     app.state.db=pool
+    app.state.catalog=(None,None)
+    app.state.catalog_lock=asyncio.Lock()
     async with client(app) as mini, client(app) as one, client(app) as two:
         async def post(who,op,**kw):
             return await who.post("/api/"+op,json=kw)
@@ -80,6 +82,12 @@ async def test_mini_session_other_browsers_revoked_without_logout(pool):
         assert (await post(mini,"mini",init=init)).status_code==409
         assert not await auth.session(pool,token)
         mini.headers["Authorization"]="Bearer "+token
+        assert not await auth.session(pool,token,True)
+        assert not (await mini.get("/api/site")).json()["signed"]
+        for op in ("me","purchase","quote","trial"):
+            assert (await post(mini,op)).status_code==401
+        await pool.execute("UPDATE users SET terms_accepted_at=now(),terms_source='bot' WHERE tg_id=$1",telegram)
+        assert (await mini.get("/api/site")).json()["signed"]
         uid=await auth.session(pool,token,True)
         assert uid and uid==await imperial.register(pool,telegram,"")
         assert (await post(mini,"logout")).status_code==403
@@ -87,10 +95,12 @@ async def test_mini_session_other_browsers_revoked_without_logout(pool):
         email=uuid4().hex+"@example.test"
         request=(await post(mini,"attach",email=email)).json()
         reply=(await post(mini,"attach-verify",id=request["id"],code=request["mock"])).json()
-        mini.headers["Authorization"]="Bearer "+reply["session"]
+        assert reply=={"ok":True}
         assert not mini.cookies.get("imperia_session")
-        assert not await auth.session(pool,token,True)
+        assert await auth.session(pool,token,True)==uid
         for browser in (one,two):
+            from tests.test_client62 import elapse_mail_limits
+            await elapse_mail_limits(pool)
             await browser.get("/login")
             r=(await post(browser,"signin",channel="email",email=email)).json()
             assert (await post(browser,"verify",id=r["id"],code=r["mock"])).status_code==200
@@ -118,7 +128,7 @@ async def test_mini_session_other_browsers_revoked_without_logout(pool):
 async def test_shared_access_and_single_media_message(pool,monkeypatch):
     uid,plan,sid,did=await setup(pool)
     telegram=tid()
-    await pool.execute("UPDATE users SET tg_id=$1 WHERE user_id=$2",telegram,uid)
+    await pool.execute("UPDATE users SET tg_id=$1,terms_accepted_at=now(),terms_source='bot' WHERE user_id=$2",telegram,uid)
     assert [uid,uid]==await asyncio.gather(*(imperial.register(pool,telegram,"") for _ in range(2)))
     mini=await auth.launch(pool,launch(telegram,"test"),"test")
     async with pool.acquire() as c:
@@ -135,7 +145,9 @@ async def test_shared_access_and_single_media_message(pool,monkeypatch):
     await pool.execute("UPDATE raffle_draws SET stopped_at=now() WHERE stopped_at IS NULL")
     home=await imperial.start_screen(pool,bot,None,uid,telegram,"")
     assert "0 из 3" in home.caption
-    assert home.rows[0][0].web_app.url=="https://cabinet.invalid/cabinet"
+    assert f"Telegram ID: {telegram}" in home.caption and "Осталось" in home.caption
+    labels=[b.text for row in home.rows for b in row]
+    assert "Открыть кабинет" not in labels and "Купить / Продлить" in labels
     await imperial.render(pool,bot,telegram,home)
     await imperial.render(pool,bot,telegram,await imperial.menu(pool,bot,None,uid,telegram,"offers"))
     bot.send_animation.assert_awaited_once()
@@ -144,7 +156,9 @@ async def test_shared_access_and_single_media_message(pool,monkeypatch):
     guard.redis_retry=time.monotonic()+3600
     await guard.sync()
     qr=await imperial.connect(pool,guard,uid,sid)
-    assert qr.photo.startswith(b"\x89PNG") and "/sub/" in qr.caption
+    assert qr.photo.startswith(b"\x89PNG") and "<code>" in qr.caption and "/sub/" in qr.caption
+    assert qr.parse_mode=="HTML" and "</code>" in qr.caption
+    assert all("/app/" in b.url and b.text.startswith("Добавить в ") for row in qr.rows for b in row if b.url)
     await imperial.render(pool,bot,telegram,qr)
     assert bot.edit_message_media.await_args.kwargs["media"].type=="photo"
     draw=await pool.fetchval("""INSERT INTO raffle_draws(name,mode,started_at,sort_by,numbers_visible,bot_file_id)
@@ -203,25 +217,37 @@ async def test_google_pkce_and_explicit_merge(pool,monkeypatch):
         state=qs["state"][0]
         with pytest.raises(Invalid):
             await google.callback(pool,state,"code","different",binding)
-        r=await google.callback(pool,state,"code","browser",binding)
+        from stores.legal import ConsentRequired
+        try:
+            r=await google.callback(pool,state,"code","browser",binding)
+        except ConsentRequired as exc:
+            assert not owner and not await pool.fetchval("SELECT 1 FROM users WHERE google_id=$1",sub)
+            proof=exc.pending
+            with pytest.raises(ConsentRequired):
+                await google.finish(pool,UUID(proof["id"]),binding,proof["code"])
+            r=await google.finish(pool,UUID(proof["id"]),binding,proof["code"],accepted=True)
+            assert (await google.finish(pool,UUID(proof["id"]),binding,proof["code"],accepted=True))["invalid"]
         with pytest.raises(Invalid):
             await google.callback(pool,state,"code","browser",binding)
         return await google.finish(pool,UUID(req["id"]),binding,r["code"]) if owner else r
     old=(await sign())["session"]
     kept=await auth.session(pool,old)
+    assert await pool.fetchval("SELECT terms_source FROM users WHERE user_id=$1",kept)=="web"
     assert await auth.session(pool,(await sign())["session"])==kept
     tg_id=tid()
     owner=await imperial.register(pool,tg_id,"")
+    await pool.execute("UPDATE users SET terms_accepted_at=now(),terms_source='bot' WHERE user_id=$1",owner)
     token=await auth.launch(pool,launch(tg_id,"test"),"test")
     result=await sign(owner,token)
     assert result["merge"]==email
     mock=Preview()
-    start=await auth.merge(pool,owner,token,"begin",dict(email=email),preview=mock)
+    start=await auth.merge(pool,owner,token,"begin",dict(email=email),preview=mock,mini=True)
+    assert start["channel"]=="email" and "url" not in start
     rid=UUID(start["id"])
-    nxt=await auth.merge(pool,owner,token,"email",dict(id=rid,code=start["mock"]))
-    async with pool.acquire() as c:
-        otp=await account_merge.bot_challenge(c,nxt["url"].partition("link_")[2],tg_id)
-    review=await auth.merge(pool,owner,token,"telegram",dict(id=rid,code=otp))
+    with pytest.raises(Invalid):
+        await auth.merge(pool,owner,token,"preview",dict(id=rid),mini=True)
+    assert await auth.merge(pool,owner,token,"email",dict(id=rid,code="bad"),mini=True) is None
+    review=await auth.merge(pool,owner,token,"email",dict(id=rid,code=start["mock"]),mini=True)
     done=await auth.merge(pool,owner,token,"confirm",dict(id=rid,revision=review["revision"],
                           google_request=result["google_request"]),mini=True)
     assert await auth.session(pool,done["session"],True)==kept
@@ -229,6 +255,7 @@ async def test_google_pkce_and_explicit_merge(pool,monkeypatch):
     assert await pool.fetchval("SELECT google_id FROM users WHERE tg_id=$1",tg_id)==sub
     tg_id=tid()
     other=await imperial.register(pool,tg_id,"")
+    await pool.execute("UPDATE users SET terms_accepted_at=now(),terms_source='bot' WHERE user_id=$1",other)
     tok=await auth.launch(pool,launch(tg_id,"test"),"test")
     monkeypatch.setattr(google,"exchange",AsyncMock(return_value=("new-"+sub,"second-"+email)))
     assert (await sign(other,tok))["attached"]
@@ -249,8 +276,7 @@ async def test_bot_quote_checkout_stars_and_one_delivery(pool,monkeypatch):
     bot.create_invoice_link.return_value="https://t.me/$test"
     method=dict(id="stars",title="Telegram Stars",provider="stars",code="xtr",enabled=True,site=False,bot=True,rub_per_star="2")
     ps.validate_payments({"methods":[method]})
-    with pytest.raises(ps.Invalid):
-        ps.validate_payments({"methods":[dict(method,site=True)]})
+    assert ps.validate_payments({"methods":[dict(method,site=True)]})["methods"][0]["site"]
     monkeypatch.setattr(checkout,"providers_enabled",lambda:True)
     monkeypatch.setattr(checkout,"available_methods",AsyncMock(return_value=[method]))
     screen=await imperial.menu(pool,bot,None,uid,telegram,f"grant:{plan}:3")
@@ -317,19 +343,30 @@ async def test_real_private_start_and_draw_events(pool,monkeypatch):
         support_url="https://support.invalid",brand_name="Imperia"))
     telegram=tid()
     fake=MagicMock()
-    fake.send_animation=AsyncMock(return_value=NS(message_id=15,animation=NS(file_id="branded")))
+    fake.send_message=AsyncMock(return_value=NS(message_id=14))
+    fake.delete_message=AsyncMock()
+    fake.send_animation=AsyncMock(side_effect=[NS(message_id=m,animation=NS(file_id="branded")) for m in (15,18,21)])
     fake.edit_message_caption=AsyncMock()
+    await imperial.register(pool,telegram,"")
+    await pool.execute("UPDATE users SET terms_accepted_at=now(),terms_source='bot' WHERE tg_id=$1",telegram)
     dp=imperial.dispatcher(pool,fake,None)
     bot=Bot("123456:"+uuid4().hex)
     try:
-        for i in [1,2]:
+        for i in [1,2,3]:
             event=Update.model_validate({"update_id":i,"message":{"message_id":i,"date":int(time.time()),
                 "chat":{"type":"private","id":telegram},"from":{"id":telegram,"is_bot":False,"first_name":"Demo"},
-                "text":"/start"}})
+                "text":"/start" if i<3 else "Главное меню"}})
             await dp.feed_update(bot,event)
         assert await pool.fetchval("SELECT count(*) FROM users WHERE tg_id=$1",telegram)==1
-        fake.send_animation.assert_awaited_once()
-        fake.edit_message_caption.assert_awaited_once()
+        assert fake.send_animation.await_count==3
+        fake.edit_message_caption.assert_not_awaited()
+        fake.send_message.assert_awaited_once()
+        keyboard=fake.send_message.await_args.kwargs["reply_markup"]
+        assert keyboard.resize_keyboard and keyboard.is_persistent and not keyboard.one_time_keyboard
+        assert keyboard.keyboard[0][0].text=="Главное меню"
+        assert [x.kwargs["message_id"] for x in fake.delete_message.await_args_list]==[15,18]
+        assert fake.send_message.await_args.kwargs["text"]=="Добро пожаловать в Imperia, Demo"
+        assert await pool.fetchval("SELECT menu_message_id=14 AND message_id=21 FROM telegram_chats WHERE tg_id=$1",telegram)
     finally:
         await bot.session.close()
     await pool.execute("UPDATE telegram_preferences SET draws=true WHERE id=1")
@@ -371,7 +408,7 @@ async def test_bot_artwork_is_downloadable_only_in_preview():
         assert page.status_code == 200 and "Edit Description Picture" in page.text
         assert (await public.get("/preview/bot")).status_code == 404
         for name, mime in (("avatar.png", "image/png"), ("header.mp4", "video/mp4"),
-                           ("description.gif", "image/gif")):
+                           ("description.gif", "image/gif"), ("welcome.gif", "image/gif")):
             url = "/preview/bot/" + name
             assert f'href="{url}" download="imperia-{name}"' in page.text
             assert f"__{name}__" not in page.text
@@ -379,9 +416,12 @@ async def test_bot_artwork_is_downloadable_only_in_preview():
             asset = await local.get(url)
             assert asset.status_code == 200 and asset.headers["content-type"] == mime
             assert len(asset.content) == int(asset.headers["content-length"])
-            if name == "description.gif":
+            if name=="header.mp4":
+                assert hashlib.sha256(asset.content).hexdigest()=="3f4230319a09d5d5af46cbcb65e20efe9ff6a46d9441a2de56bced53ca074053"
+            if mime == "image/gif":
+                size = (960,540) if name=="welcome.gif" else (640,360)
                 gif = asset.content
-                assert gif[:6] == b"GIF89a" and struct.unpack_from("<HH", gif, 6) == (640, 360)
+                assert gif[:6] == b"GIF89a" and struct.unpack_from("<HH", gif, 6) == size
                 assert b"NETSCAPE2.0\x03\x01\x00\x00\x00" in gif  # loop forever
-                assert gif.endswith(b";") and len(gif) < 2_000_000
+                assert gif.endswith(b";") and len(gif) < (4_000_000 if name=="welcome.gif" else 2_000_000)
         assert (await local.get("/preview/bot/client_preview.py")).status_code == 404

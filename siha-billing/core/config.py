@@ -1097,7 +1097,8 @@ _REQUIRED = [
     ("SESSION_SECRET", SESSION_SECRET, 32),
 ]
 
-if not os.environ.get("IMPERIA_OWNER_DIR"):
+from core import runtime_services as _runtime
+if not os.environ.get("IMPERIA_OWNER_DIR") and not _runtime.managed():
     _REQUIRED.append(("BOT_TOKEN", BOT_TOKEN, 0))
 
 # Placeholder-маркеры из .env.example, которые точно НЕ должны попасть в прод.
@@ -1121,7 +1122,7 @@ for _name, _val, _min_len in _REQUIRED:
         )
 
 # Первичная настройка владельца доступна только через локальный SSH-помощник.
-if not os.environ.get("IMPERIA_OWNER_DIR") and not (ADMIN_PASSWORD_HASH or ADMIN_PASSWORD):
+if not _runtime.managed() and not os.environ.get("IMPERIA_OWNER_DIR") and not (ADMIN_PASSWORD_HASH or ADMIN_PASSWORD):
     _errors.append("Не задан каталог доступа владельца IMPERIA_OWNER_DIR")
 
 if _errors:
@@ -1880,7 +1881,14 @@ if os.environ.get("IMPERIA_OWNER_DIR"):
         globals().pop(_field, None)
 
 
+if _runtime.managed():
+    for _field in _runtime.KEYS:
+        globals().pop(_field, None)
+
+
 def __getattr__(name: str):
+    if _runtime.managed() and name in _runtime.KEYS:
+        return _runtime.setting(name)
     if name in _project.CONFIG:
         if _project.current("project") is not None:
             return _project.values()[_project.CONFIG[name]]

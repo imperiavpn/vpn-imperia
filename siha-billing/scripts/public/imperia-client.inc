@@ -1,0 +1,20 @@
+# The ASGI response supplies its own CSP including Telegram frame ancestors for /cabinet.
+add_header X-Robots-Tag "noindex, nofollow" always;
+access_log off;
+error_log /var/log/nginx/imperia-client-error.log crit;
+client_body_buffer_size 72k;
+proxy_pass http://127.0.0.1:18024;
+proxy_http_version 1.1;
+proxy_set_header Connection "";
+proxy_set_header Host test.klac.website;
+proxy_set_header X-Forwarded-Proto https;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-For $remote_addr;
+proxy_set_header X-Admin-Tier "";
+proxy_set_header X-Admin-Role "";
+proxy_set_header Forwarded "";
+proxy_connect_timeout 3s;
+proxy_read_timeout 45s;
+proxy_cache off;
+proxy_max_temp_file_size 0;
+proxy_redirect off;

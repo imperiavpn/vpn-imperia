@@ -6,7 +6,9 @@ if(!title||!subtitle)throw Error('Provide brand name and hero subtitle');
 fs.mkdirSync(out,{recursive:true});
 const font=file=>'data:font/ttf;base64,'+fs.readFileSync(src+file).toString('base64');
 // Append --description to render just the BotFather GIF, without rewriting the approved PNG/MP4.
-const description=process.argv[4]==='--description';
+const mode=process.argv[4];
+const welcome=mode==='--welcome';
+const description=mode==='--description'||welcome;
 const frames=description?110:264; // 8.8 s, exactly 8 centiseconds per GIF frame, no duplicate endpoint.
 
 async function encode(page,rate,args){
@@ -29,11 +31,11 @@ async function renderDescription(page){
    ['-hide_banner','-loglevel','error','-i',raw,...args],{windowsHide:true});
  try{
   // Use the lossless scene to avoid dithering H.264 noise on the stationary graphite background.
-  await encode(page,'25/2',['-vf','crop=1152:648:0:36,scale=640:360:flags=lanczos+accurate_rnd,setsar=1,format=rgb24',
+  await encode(page,'25/2',['-vf',`${welcome?'scale=960:540':'crop=1152:648:0:36,scale=640:360'}:flags=lanczos+accurate_rnd,setsar=1,format=rgb24`,
     '-c:v','ffv1','-pix_fmt','bgr0','-threads','4',raw]);
   ffmpeg('-vf','palettegen=max_colors=48:stats_mode=full','-frames:v','1',palette);
   ffmpeg('-i',palette,'-filter_complex','[0:v][1:v]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle',
-    '-an','-loop','0','-y',out+'description.gif');
+    '-an','-loop','0','-y',out+(welcome?'welcome.gif':'description.gif'));
  }finally{
   for(const file of [raw,palette])if(fs.existsSync(file))fs.unlinkSync(file);
   fs.rmdirSync(tmp);
@@ -44,7 +46,7 @@ async function renderDescription(page){
  try{
   const page=await browser.newPage();
   await page.route('**/*',r=>r.abort());
-  await page.evaluate(async({title,subtitle,emblem,crown,serif,sans})=>{
+  await page.evaluate(async({title,subtitle,emblem,crown,serif,sans,welcome})=>{
    const canvas=(w,h)=>Object.assign(document.createElement('canvas'),{width:w,height:h});
    async function svg(s){
     const img=new Image();
@@ -57,7 +59,9 @@ async function renderDescription(page){
    for(const [name,url] of [['Regal',serif],['Text',sans]])
     document.fonts.add(await new FontFace(name,'url('+url+')').load());
    function compose(icon){
-    const w=icon?1024:1152,h=icon?1024:720,x=w/2,y=icon?512:263;
+    // Give the 16:9 Welcome Picture the full pulse radius, including the last fading ring.
+    const wide=welcome&&!icon;
+    const w=icon?1024:wide?1312:1152,h=icon?1024:wide?738:720,x=w/2,y=icon?512:wide?272:263;
     const d=icon?740:404,edge=d*.476;
     const buffer=canvas(w*2,h*2),screen=canvas(w,h),c=buffer.getContext('2d',{alpha:false});
     const finish=screen.getContext('2d',{alpha:false,willReadFrequently:true});
@@ -74,13 +78,15 @@ async function renderDescription(page){
     const layer=img=>c.drawImage(img,-d/2,-d/2,d,d);
     layer(rims);c.shadowBlur=36;c.shadowColor='#080a0cba';layer(mark);c.restore();
     if(!icon){
+     c.save();
+     if(wide)c.translate(0,9);
      for(let side of [-1,1]){
       c.save();c.translate(x,0);c.scale(side,1);
       const glint=c.createLinearGradient(235,0,x,0);
       glint.addColorStop(0,'#dbad6900');glint.addColorStop(.38,'#dbad6935');glint.addColorStop(1,'#dbad6959');
       c.strokeStyle=glint;c.lineWidth=.85;
       for(let i=0;i<30;i++){
-       c.beginPath();c.moveTo(187,378+i*3.4);c.bezierCurveTo(382,252+i*11,385,659-i*9,630,480-i*6.8);c.stroke();
+       c.beginPath();c.moveTo(187,378+i*3.4);c.bezierCurveTo(382,252+i*11,385,659-i*9,wide?700:630,480-i*6.8);c.stroke();
       }
       c.restore();
      }
@@ -93,6 +99,7 @@ async function renderDescription(page){
      gold.addColorStop(0,'#ffecbf');gold.addColorStop(.52,'#f6d79d');gold.addColorStop(1,'#ca9756');
      label(title,583,98,'Regal',870,1,gold);
      label(subtitle,647,32,'Text',920,.8,'#d7cdbb');
+     c.restore();
     }
     const base=canvas(w*2,h*2);base.getContext('2d').drawImage(buffer,0,0);
     return phase=>{
@@ -112,7 +119,7 @@ async function renderDescription(page){
     };
    }
    window.icon=compose(true)(0);window.frame=compose(false);
-  },{title,subtitle,emblem:fs.readFileSync(src+'seal.svg','utf8'),crown:fs.readFileSync(src+'seal-crown.svg','utf8'),
+  },{title,subtitle,welcome,emblem:fs.readFileSync(src+'seal.svg','utf8'),crown:fs.readFileSync(src+'seal-crown.svg','utf8'),
      serif:font('LiberationSerif-Regular.ttf'),sans:font('LiberationSans-Regular.ttf')});
   if(description)await renderDescription(page);
   else{

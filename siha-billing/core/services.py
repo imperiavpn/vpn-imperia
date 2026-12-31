@@ -23,6 +23,8 @@ CATALOG = {
     "install-proxy": ("3proxy · установка нод", {"PROXY_LOGIN": ("Логин", "text"),
                                                  "PROXY_PASSWORD": ("Пароль", "password")}),
     "git": ("Git / GitHub", git_account.FIELDS),
+    "google": ("Google OAuth", {"GOOGLE_CLIENT_ID": ("Client ID", "password"),
+                                 "GOOGLE_CLIENT_SECRET": ("Client Secret", "password")}),
     "resend": ("Resend", {"SMTP_FROM": FROM, "RESEND_API_KEY": KEY}),
     "smtp": ("SMTP", {"SMTP_HOST": ("Сервер", "text"), "SMTP_PORT": ("Порт TLS 465 или STARTTLS 587", "number"),
                       "SMTP_FROM": FROM, "SMTP_USER": ("Логин", "text"), "SMTP_PASS": ("Пароль", "password")}),
@@ -47,6 +49,8 @@ def cipher():
 
 
 def secret_fields(kind):
+    if kind=="turnstile":
+        return {"TURNSTILE_SECRET"}
     return {k for k, (_, field) in CATALOG.get(kind, CUSTOM)[1].items() if field == "password"}
 
 
@@ -118,6 +122,8 @@ def public(c):
     result = []
     for row in c.execute("SELECT * FROM integrations ORDER BY rowid"):
         kind = row["kind"]
+        if kind=="turnstile":
+            continue  # managed exclusively by project security settings
         item = metadata(row)
         fields = CATALOG.get(kind, CUSTOM)[1]
         visible = {k: v for k, v in item["values"].items() if k in fields and fields[k][1] != "password"}
@@ -190,6 +196,10 @@ def update(c, kind, action, values):
                 raise ValueError("Укажите HTTPS-адрес без логина, параметров и ключей.")
         if field == "email":
             email(value)
+        if key == "GOOGLE_CLIENT_ID" and not re.fullmatch(r"[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com", value):
+            raise ValueError("Укажите Client ID веб-приложения из Google Cloud.")
+        if key == "GOOGLE_CLIENT_SECRET" and (len(value) < 12 or any(x.isspace() for x in value)):
+            raise ValueError("Проверьте Client Secret веб-приложения.")
         if key == "SMTP_HOST":
             value = value.lower()
             if not re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,63}", value):

@@ -180,6 +180,7 @@ async def api_user_detail(request: Request, user_id: int):
     async with request.app.state.db.acquire() as conn:
         data = await users_store.get_user_detail(conn, user_id)
         if data:
+            user_id=data["user"]["user_id"]
             from stores.account_merge import history
             data["merges"] = await history(conn,user_id)
             from stores import slots
@@ -298,6 +299,7 @@ async def api_user_history(request: Request, user_id: int,
     if not _is_authed(request):
         return _need_login_json()
     async with request.app.state.db.acquire() as conn:
+        user_id=await users_store.canonical_user_id(conn,user_id)
         data = await users_store.get_user_history_page(
             conn, user_id, offset=offset, limit=limit,
         )
@@ -316,6 +318,7 @@ async def api_user_traffic_drilldown(request: Request, user_id: int):
     if not _is_authed(request):
         return _need_login_json()
     async with request.app.state.db.acquire() as conn:
+        user_id=await users_store.canonical_user_id(conn,user_id)
         devices = await conn.fetch(
             f"""SELECT id AS device_id, name, os, device_short,
                       created_at AS created

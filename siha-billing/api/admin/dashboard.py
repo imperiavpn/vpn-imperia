@@ -58,13 +58,13 @@ async def api_events(request: Request, since: str = "", until: str = "",
     types_set = {t.strip() for t in (types or "").split(",") if t.strip()}
     if not types_set:
         types_set = set(_EVENT_TYPES)
-    user_q = (user or "").strip()
-    user_id_filter = int(user_q) if user_q.isdigit() else None
-    user_like = f"%{user_q}%" if user_q and user_id_filter is None else None
+    user_q = (user or "").strip().removeprefix("@")[:255]
+    user_id_filter = int(user_q) if user_q.isdecimal() and int(user_q)<2**63 else None
+    user_like = "%"+users_store.search_prefix(user_q) if user_q and user_id_filter is None else None
     limit = max(1, min(int(limit or 0) or 1000, 5000))
 
     def _build(select_block: str, source_join: str, ts_col: str,
-               extra_where: str = "") -> tuple[str, tuple]:
+               extra_where: str = "", identity: str = "t.event_name") -> tuple[str, tuple]:
         # source_join всегда включает alias u для users (для display_name + фильтра).
         params: list = [s, u]
         wheres = [f"{ts_col} >= $1", f"{ts_col} < $2"]
@@ -72,12 +72,12 @@ async def api_events(request: Request, since: str = "", until: str = "",
             wheres.append(extra_where)
         if user_id_filter is not None:
             params.append(user_id_filter)
-            wheres.append(f"u.user_id = ${len(params)}")
+            wheres.append(f"(u.user_id = ${len(params)} OR u.tg_id = ${len(params)})")
         elif user_like:
             params.append(user_like)
-            wheres.append(_USER_LIKE_COND.format(p=f"${len(params)}"))
+            wheres.append(f"({_USER_LIKE_COND.format(p=f'${len(params)}')} OR {identity} ILIKE ${len(params)})")
         sql = (
-            f"SELECT {select_block}, {_DISPLAY_NAME_SQL} "
+            f"SELECT {select_block}, {identity} AS display_name "
             f"FROM {source_join} "
             f"WHERE {' AND '.join(wheres)} "
             f"ORDER BY {ts_col} DESC LIMIT 2000"
@@ -86,6 +86,8 @@ async def api_events(request: Request, since: str = "", until: str = "",
 
     items: list[dict] = []
     async with request.app.state.db.acquire() as conn:
+        if user_id_filter is not None:
+            user_id_filter=await users_store.canonical_user_id(conn,user_id_filter)
         if "topup" in types_set:
             sql, p = _build(
                 "'topup' AS event, t.user_id, t.title, t.description, "
@@ -109,15 +111,32 @@ async def api_events(request: Request, since: str = "", until: str = "",
         if "registration" in types_set:
             sql, p = _build(
                 "'registration' AS event, count(*) OVER () AS registration_total, u.user_id, "
-                "COALESCE(NULLIF(u.email, ''), NULLIF(u.login, ''), "
-                "NULLIF(u.username, ''), '#' || u.user_short) AS title, "
+                "u.event_name AS title, "
                 "NULL::text AS description, NULL::text AS amount, "
                 "NULL::numeric AS amount_num, u.created_at",
                 "users u",
                 "u.created_at",
-                extra_where="u.is_deleted = FALSE",
+                extra_where="u.is_deleted = FALSE",identity="u.event_name",
             )
             items.extend(dict(r) for r in await conn.fetch(sql, *p))
+
+            # Keep the original account's registration on the timeline without
+            # counting an archived identity as a new active registration.
+            sql,p=_build(
+                "'source_registration' AS event,u.user_id,orig.event_name AS title,"
+                "'Исходный аккаунт до объединения' AS description,orig.created_at",
+                "account_merges m JOIN users orig ON orig.user_id=m.source_id JOIN users u ON u.user_id=m.kept_id",
+                "orig.created_at",identity="orig.event_name")
+            items.extend(dict(r) for r in await conn.fetch(sql,*p))
+
+        if "account_merge" in types_set:
+            from stores import account_merge
+            sql,p=_build(
+                f"'account_merge' AS event,m.kept_id AS user_id,m.occurred_at AS created_at,{account_merge.EVENT_FIELDS}",
+                "account_merges m JOIN users u ON u.user_id=m.kept_id LEFT JOIN users orig ON orig.user_id=m.source_id",
+                "m.occurred_at",identity="m.event_name")
+            for r in await conn.fetch(sql,*p):
+                items.append(dict(r,title=account_merge.event_text(r),description="Инициатор ← присоединённый аккаунт"))
 
         if "device_add" in types_set:
             sql, p = _build(
@@ -209,14 +228,14 @@ async def api_dashboard(request: Request):
             # ЗДЕСЬ их считать нельзя, иначе доход завышается на бонусы).
             income_7d = await conn.fetchval(
                 f"""SELECT COALESCE(SUM(amount), 0)::float8 FROM payments
-                   WHERE status = 'confirmed'
+                   WHERE status = 'confirmed' AND provider IS DISTINCT FROM 'test'
                      AND COALESCE(completed_at, created_at) >= $1 AND COALESCE(completed_at, created_at) < $2
                      AND {_exsub}""",
                 d7, end,
             )
             income_30d = await conn.fetchval(
                 f"""SELECT COALESCE(SUM(amount), 0)::float8 FROM payments
-                   WHERE status = 'confirmed'
+                   WHERE status = 'confirmed' AND provider IS DISTINCT FROM 'test'
                      AND COALESCE(completed_at, created_at) >= $1 AND COALESCE(completed_at, created_at) < $2
                      AND {_exsub}""",
                 d30, end,
@@ -346,7 +365,7 @@ async def api_dashboard_charts(request: Request):
                               AT TIME ZONE $3::text)::date AS day,
                           COALESCE(SUM(amount), 0)::float8 AS amount
                      FROM payments
-                    WHERE status = 'confirmed'
+                    WHERE status = 'confirmed' AND provider IS DISTINCT FROM 'test'
                       AND COALESCE(completed_at, created_at) >= $1 AND COALESCE(completed_at, created_at) < $2
                       AND {_exsub}
                     GROUP BY day
@@ -408,7 +427,7 @@ async def api_dashboard_charts(request: Request):
                      FROM users u
                      JOIN payments p
                        ON p.user_id = u.user_id
-                      AND p.status = 'confirmed'
+                      AND p.status = 'confirmed' AND p.provider IS DISTINCT FROM 'test'
                     WHERE u.is_deleted = FALSE
                       AND {_exu_a}
                     GROUP BY u.user_id, u.email, u.login, u.username, u.user_short

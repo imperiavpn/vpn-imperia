@@ -6,7 +6,7 @@ import os
 from dataclasses import dataclass, field
 import ssl
 import httpx
-from core import owner
+from core import owner, runtime_services as runtime
 
 DEFAULT_PROXY = {"bot","support","install-log","alerts","captcha","geo"}
 EXTRA = {"alerts":"Telegram · мониторинг","captcha":"Turnstile","geo":"Геоданные",
@@ -37,6 +37,8 @@ def route(kind, conn=None):
     if kind in LOCKED:
         return "direct"
     if conn is None:
+        if runtime.managed() and kind in runtime.FIELDS:
+            return check(kind, runtime.profile(kind).get("route"))
         if not os.getenv("IMPERIA_OWNER_DIR"):
             return default(kind)
         with owner.db() as c:
@@ -46,6 +48,8 @@ def route(kind, conn=None):
 
 
 def revision():
+    if runtime.managed():
+        return runtime.profile("install-proxy").get("revision", "")
     with owner.db() as c:
         row = c.execute("SELECT * FROM integrations WHERE kind='install-proxy' AND enabled").fetchone()
         return hashlib.sha256(row["data"]).hexdigest() if row else ""
@@ -79,7 +83,7 @@ def endpoint(row):
         raise ValueError("Проверьте активный профиль 3proxy.")
     if not _cached or _cached[0]!=rev:
         from core.node_cloudflare import profile
-        data = profile("install-proxy")
+        data = (runtime.profile("install-proxy")["values"] if runtime.managed() else profile("install-proxy"))
         if revision()!=rev:
             raise ValueError("Профиль 3proxy изменён.")
         _cached = rev, data["PROXY_LOGIN"], data["PROXY_PASSWORD"]

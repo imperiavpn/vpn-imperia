@@ -217,7 +217,7 @@
   <div id="view-users" class="hidden">
     <div class="flex flex-wrap items-center gap-2 mb-4">
       <div class="relative flex-1 min-w-[170px]">
-        <input id="u-search" type="search" placeholder="Поиск (по началу): ID, TG id, username, short id, id устройства, email, телефон" onkeydown="if(event.key==='Enter')applyUsers()"
+        <input id="u-search" type="search" placeholder="Поиск (по началу): ID, Telegram ID, @username, имя, фамилия, email, телефон" onkeydown="if(event.key==='Enter')applyUsers()"
           readonly onfocus="this.removeAttribute('readonly')"
           autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" name="u-search-nofill"
           class="w-full bg-gray-800 border border-gray-700 rounded-lg pl-9 pr-3 py-2 text-sm focus:outline-none focus:border-green-500">
@@ -444,9 +444,9 @@
                 <label for="tf-form-duration-days">Срок действия, дней</label>
                 <input id="tf-form-duration-days" name="duration_days" type="number" min="1" max="2147483647" placeholder="30" required>
               </div>
-              <div data-admin-help="Общий лимит трафика всех устройств за период. При исчерпании доступ приостанавливается до нового периода. Пустое поле или 0 — безлимит, если у варианта устройств нет своего лимита.">
-                <label for="tf-form-data-quota-gb">Трафик за период, ГБ</label>
-                <input id="tf-form-data-quota-gb" name="data_quota_gb" inputmode="decimal" placeholder="Безлимит">
+              <div data-admin-help="Сумма загрузки и отдачи всех устройств за календарный месяц UTC. При исчерпании доступ приостанавливается. Пусто или 0 — общий лимит из настроек подписок. Лимит варианта устройств приоритетнее.">
+                <label for="tf-form-data-quota-gb">Трафик в месяц, ГБ</label>
+                <input id="tf-form-data-quota-gb" name="data_quota_gb" inputmode="decimal" placeholder="Из настроек подписок">
               </div>
               <div data-admin-help="Сколько билетов даёт покупка тарифа при открытом тираже. 0 — без базовых билетов. Накопительные билеты считаются отдельно. Без активного розыгрыша билеты не начисляются.">
                 <label for="tf-form-base-tickets">Базовые билеты розыгрыша</label>
@@ -459,7 +459,7 @@
             </div>
             <fieldset>
               <legend>Устройства, цены и трафик</legend>
-              <p>Цена за весь срок. Если оставить ГБ пустыми, действует общий лимит тарифа. Пустое поле общего лимита или 0 означает безлимит.</p>
+              <p>Цена за весь срок. Если оставить ГБ пустыми, действует общий лимит тарифа. Пустое поле или 0 у тарифа — лимит из «Система → Настройки подписок». Сброс первого числа по UTC.</p>
               <div id="tf-tiers"></div>
               <button id="tf-add-tier" type="button">＋ Добавить вариант</button>
             </fieldset>
@@ -510,14 +510,15 @@
         </div>
         <div>
           <label class="text-xs text-gray-400">Пользователь</label>
-          <input id="ev-user" type="text" placeholder="user_id, email, login…" class="inp">
+          <input id="ev-user" type="text" placeholder="ID, Telegram ID, имя, @username, email…" class="inp">
         </div>
       </div>
       <div class="flex flex-wrap gap-2 mb-3">
         <label class="text-xs text-gray-300 flex items-center gap-1"><input type="checkbox" class="ev-type" value="topup" checked> Пополнения</label>
         <label class="text-xs text-gray-300 flex items-center gap-1"><input type="checkbox" class="ev-type" value="refund" checked> Возвраты</label>
         <label class="text-xs text-gray-300 flex items-center gap-1"><input type="checkbox" class="ev-type" value="registration" checked> Регистрации</label>
-        <label class="text-xs text-gray-300 flex items-center gap-1"><input type="checkbox" class="ev-type" value="device_add" checked> + Устройства</label>
+        <label class="text-xs text-gray-300 flex items-center gap-1"><input type="checkbox" class="ev-type" value="device_add" checked> + Подписка</label>
+        <label class="text-xs text-gray-300 flex items-center gap-1"><input type="checkbox" class="ev-type" value="account_merge" checked> Объединение аккаунтов</label>
         <label class="text-xs text-gray-300 flex items-center gap-1"><input type="checkbox" class="ev-type" value="device_del" checked> − Устройства</label>
       </div>
       <button onclick="loadEvents()" class="bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 px-4 py-1.5 rounded-lg text-sm font-semibold"><i class="fa-solid fa-magnifying-glass mr-1"></i> Найти</button>
@@ -890,10 +891,15 @@
       <button id="bsub-media" onclick="switchBot('media')" class="tabbtn text-gray-400 text-sm">Картинки экранов</button>
       <button id="bsub-apps" onclick="switchBot('apps')" class="tabbtn text-gray-400 text-sm">Приложения</button>
       <button id="bsub-howto" onclick="switchBot('howto')" class="tabbtn text-gray-400 text-sm">Инструкции</button>
+      <button id="bsub-phrases" onclick="switchBot('phrases')" class="tabbtn text-gray-400 text-sm">Фразы пользователей</button>
       <button id="bsub-broadcast" onclick="switchBot('broadcast')" class="tabbtn text-gray-400 text-sm">Рассылка</button>
     </div>
 
     <div id="bot-messages">
+      <h3 class="font-semibold mb-2">Условия и конфиденциальность</h3>
+      <p class="text-sm text-gray-400 mb-3">Общие документы для сайта, Mini App и бота. Сохранённые изменения видны при следующем открытии.</p>
+      <div id="documents-list" class="grid gap-3 mb-5"></div>
+      <h3 class="font-semibold mb-2">Сообщения бота</h3>
       <p class="text-xs text-gray-500 mb-3">Тексты сообщений бота. Поддерживается HTML. Плейсхолдеры вида <code>{channel_url}</code> подставляются автоматически.</p>
       <div id="messages-list" class="space-y-3"><div class="text-gray-500 text-center py-8">Загрузка...</div></div>
     </div>
@@ -919,6 +925,7 @@
       </div>
     </div>
 
+    <section id="bot-phrases" class="hidden" aria-label="Фразы пользователей"></section>
     <div id="bot-apps" class="hidden"><div class="project-editor" id="project-apps"></div></div>
     <div id="bot-howto" class="hidden"><div class="project-editor" id="project-howto"></div></div>
 
@@ -960,6 +967,10 @@
           <summary>Ссылки и защита от злоупотреблений</summary>
           <div id="sp-links"></div>
         </details>
+        <details open>
+          <summary>Трафик и заголовки подписки</summary>
+          <div id="sp-profile" class="sp-grid"></div>
+        </details>
         <details>
           <summary>Файлы Geo</summary>
           <div id="sp-geo"></div>
@@ -982,7 +993,7 @@
       </form>
         <details id="slot-settings">
           <summary>Устройства и ключи подписок</summary>
-          <p class="tf-explainer">У каждого устройства свой ключ. Смена ключа сохраняет срок и ссылку подписки. Трафик учитывается без списаний и блокировок.</p>
+          <p class="tf-explainer">У каждого устройства свой ключ. Смена ключа сохраняет срок и ссылку подписки. Общий расход всех устройств сопоставляется с месячным лимитом при сборе статистики.</p>
           <div id="slot-health" role="status"></div>
           <form id="slot-form">
             <div class="tf-pair" id="slot-fields"></div>
@@ -1447,8 +1458,9 @@
     </div>
     <input type="hidden" id="bm-key">
     <div id="bm-status" class="hidden text-xs mb-2 p-2 rounded-lg"></div>
-    <textarea id="bm-text" class="w-full h-72 bg-black/60 border border-gray-700 rounded-xl p-4 text-sm font-mono focus:outline-none focus:border-green-500 resize-none"></textarea>
-    <div class="flex gap-2 mt-4">
+    <div id="bm-document-help" class="hidden text-sm mb-2" data-admin-help="Правьте общий текст здесь. Документ нельзя оставить пустым. Сброс возвращает исходную редакцию."><label for="bm-text">Текст документа</label></div>
+    <textarea id="bm-text" aria-label="Текст публикации" class="w-full h-72 bg-black/60 border border-gray-700 rounded-xl p-4 text-sm font-mono focus:outline-none focus:border-green-500 resize-none"></textarea>
+    <div class="flex flex-wrap gap-2 mt-4">
       <button onclick="saveBotMessage()" class="flex-1 bg-green-600 hover:bg-green-500 py-3 rounded-xl font-bold"><i class="fa-solid fa-floppy-disk mr-1"></i> Сохранить</button>
       <button id="bm-reset" onclick="resetBotMessage()" class="hidden bg-gray-700 hover:bg-gray-600 px-4 py-3 rounded-xl text-sm" title="Вернуть стандартный текст из кода"><i class="fa-solid fa-rotate-left mr-1"></i> Сбросить к стандарту</button>
     </div>
@@ -1870,17 +1882,19 @@
 <link rel="stylesheet" href="/admin/static/tariffs.css?v=terms41h">
 <script src="/admin/static/time.js?v=1" defer></script>
 <script src="/admin/static/admin_help.js?v=1" defer></script>
-<script src="/admin/static/tariffs.js?v=terms41h" defer></script>
-<link rel="stylesheet" href="/admin/static/subscription_policy.css?v=52b">
-<link rel="stylesheet" href="/admin/static/owner.css?v=6">
-<script src="/admin/static/owner.js?v=61" defer></script>
+<script src="/admin/static/tariffs.js?v=64c" defer></script>
+<link rel="stylesheet" href="/admin/static/subscription_policy.css?v=64g">
+<link rel="stylesheet" href="/admin/static/owner.css?v=64b">
+<script src="/admin/static/owner.js?v=64b" defer></script>
 <link rel="stylesheet" href="/admin/static/node_presets.css?v=6">
 <script src="/admin/static/node_presets.js?v=10" defer></script>
 <link rel="stylesheet" href="/admin/static/raffles.css?v=catchup62">
 <script src="/admin/static/raffles.js?v=telegram63" defer></script>
-<script src="/admin/static/slots.js?v=51" defer></script>
-<script src="/admin/static/subscription_policy.js?v=52c" defer></script>
-<link rel="stylesheet" href="/admin/static/project_settings.css?v=61">
-<script src="/admin/static/project_settings.js?v=63" defer></script>
-<script src="/admin/static/admin_dashboard.js?v=client62-2" defer></script>
+<script src="/admin/static/slots.js?v=64e" defer></script>
+<script src="/admin/static/subscription_policy.js?v=64g" defer></script>
+<link rel="stylesheet" href="/admin/static/project_settings.css?v=64j">
+<script src="/admin/static/project_settings.js?v=64j" defer></script>
+<link rel="stylesheet" href="/admin/static/bot_phrases.css?v=64d">
+<script src="/admin/static/bot_phrases.js?v=64d" defer></script>
+<script src="/admin/static/admin_dashboard.js?v=64i" defer></script>
 </body></html>

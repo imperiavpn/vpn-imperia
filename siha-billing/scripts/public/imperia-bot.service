@@ -1,0 +1,44 @@
+[Unit]
+Description=VPN Imperia bot
+After=network-online.target postgresql.service imperia-integrations.service imperia-base-redis.service
+Wants=network-online.target imperia-integrations.service
+StartLimitIntervalSec=0
+
+[Service]
+User=imperiabase
+Group=imperiabase
+WorkingDirectory=/srv/imperia-base/repo/siha-billing
+Environment=TZ=UTC PYTHONDONTWRITEBYTECODE=1
+Restart=always
+RestartSec=5
+TimeoutStopSec=35
+UMask=0077
+NoNewPrivileges=true
+LimitCORE=0
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectProc=invisible
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+InaccessiblePaths=-/srv/imperia-admin -/opt/vpn-imperia -/srv/imperia-base/repo/.git -/srv/imperia-base/client62 -/srv/imperia-base/subscriptions-qa
+Environment=IMPERIA_RUNTIME_SERVICES=1 IMPERIA_BOT_POLLING=1 IMPERIA_EXTERNAL_PAYMENTS=1 DB_POOL_MAX=6
+Environment=LAVA_BASE_URL=https://api.lava.ru PLATEGA_BASE_URL=https://app.platega.io
+Environment=RAPIRA_RATE_URL=https://api.rapira.net/open/market/rates RAPIRA_RATE_TIMEOUT_SEC=8
+Environment=PAYMENT_WEBHOOK_BASE_URL=https://test.klac.website
+BindReadOnlyPaths=/srv/imperia-base/hosts.public:/etc/hosts
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+InaccessiblePaths=-/var/lib/imperia-owner -/run/systemd/private -/run/dbus
+IPAddressDeny=138.16.179.223/32 193.164.155.58/32 169.254.0.0/16
+LoadCredentialEncrypted=DB_PASS:/etc/credstore.encrypted/imperia-base/DB_PASS
+LoadCredentialEncrypted=ADMIN_SECRET:/etc/credstore.encrypted/imperia-base/ADMIN_SECRET
+LoadCredentialEncrypted=SESSION_SECRET:/etc/credstore.encrypted/imperia-base/SESSION_SECRET
+LoadCredentialEncrypted=SERVERS_FERNET_KEY:/etc/credstore.encrypted/imperia-base/SERVERS_FERNET_KEY
+ExecStart=/srv/imperia-base/venv/bin/python -B -m bot.imperial
+
+[Install]
+WantedBy=multi-user.target

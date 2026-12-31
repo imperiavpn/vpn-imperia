@@ -6,8 +6,9 @@ ALTER TABLE billing_settings
  ADD COLUMN IF NOT EXISTS slot_force_hours int NOT NULL DEFAULT 72 CHECK(slot_force_hours BETWEEN 1 AND 8760),
  ADD COLUMN IF NOT EXISTS slot_profile_hours int NOT NULL DEFAULT 12 CHECK(slot_profile_hours BETWEEN 1 AND 168),
  ADD COLUMN IF NOT EXISTS template_minutes int NOT NULL DEFAULT 15 CHECK(template_minutes BETWEEN 1 AND 1440),
- ADD COLUMN IF NOT EXISTS traffic_seconds int NOT NULL DEFAULT 60 CHECK(traffic_seconds BETWEEN 15 AND 3600),
+ ADD COLUMN IF NOT EXISTS traffic_seconds int NOT NULL DEFAULT 3600 CHECK(traffic_seconds BETWEEN 15 AND 3600),
  ADD COLUMN IF NOT EXISTS slot_revision bigint NOT NULL DEFAULT 1;
+ALTER TABLE billing_settings ALTER COLUMN traffic_seconds SET DEFAULT 3600;
 ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS slot_mode boolean NOT NULL DEFAULT false,
  ADD COLUMN IF NOT EXISTS link_version bigint NOT NULL DEFAULT 0;
 ALTER TABLE subscriptions ALTER COLUMN slot_mode SET DEFAULT true;

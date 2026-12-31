@@ -1514,7 +1514,10 @@ async function loadUsers(){
     const devCell=u.devices_deleted_count>0?`${u.device_count} / <span class="text-gray-500" title="Всего за историю (current + удалённые)">${total}</span>`:`${u.device_count}`;
     return `<tr onclick="openUserDetail(${u.user_id})" class="border-t border-gray-700/60 hover:bg-gray-700/30 cursor-pointer">
       <td class="px-4 py-3"><div class="flex items-center gap-2"><span class="w-2 h-2 rounded-full ${dot}"></span>
-        <div><div class="font-semibold truncate max-w-[180px]" title="${esc(name)}">${esc(name)}${inactiveBadge}${exBadge}</div><div class="text-xs text-gray-500 font-mono">${u.user_id}${u.phone?' · '+esc(u.phone):''}</div></div></div></td>
+        <div><div class="font-semibold truncate max-w-[180px]" title="${esc(name)}">${esc(name)}${inactiveBadge}${exBadge}</div>
+        ${[u.tg_id&&u.username?'@'+u.username.replace(/^@/,''):'',u.tg_id&&telegramName(u),u.email||u.google_email].filter(v=>v&&v!==name).map(v=>'<div class="text-xs text-gray-300 break-all">'+esc(v)+'</div>').join('')}
+        ${u.tg_id&&name!=='Telegram ID '+u.tg_id?'<div class="text-xs text-gray-400">Telegram ID '+esc(u.tg_id)+'</div>':''}
+        <div class="text-xs text-gray-500 font-mono">ID ${u.user_id}${u.phone?' · '+esc(u.phone):''}</div></div></div></td>
       <td class="px-3 py-3 text-right font-bold ${u.balance<=0?'text-red-400':''}">${u.balance.toFixed(2)}</td>
       <td class="px-3 py-3 text-right">${bonusCell}</td>
       <td class="px-3 py-3 text-right text-green-400">${u.topup_total.toFixed(0)}₽</td>
@@ -1554,7 +1557,8 @@ function applyEventsPeriod(){
 }
 function _eventLabel(e){
   return {topup:'💰 Пополнение', refund:'↩️ Возврат',
-          registration:'🆕 Регистрация', device_add:'📱 + Устройство',
+          registration:'🆕 Регистрация', source_registration:'Регистрация до объединения',
+          account_merge:'Объединение аккаунтов',device_add:'+ Подписка',
           device_del:'🗑 − Устройство'}[e]||e;
 }
 async function loadEvents(){
@@ -1760,19 +1764,13 @@ async function setTariffAccess(uid, planId, kind){
   if(j.status!=='ok')alert(j.msg||'Ошибка');
 }
 
+function telegramName(u){
+  return [u.first_name,u.last_name].filter(Boolean).join(' ')||u.full_name||'';
+}
 function userDisplayName(u){
-  // Эвристика: user_id >= 10^12 → юзер зарегистрирован через email/login
-  // (allocate_email_user_id), даже если позже привязал TG. Иначе — TG-юзер
-  // (user_id = tg_id). По запросу: source-of-registration определяет имя.
-  const isEmailFirst = Number(u.user_id) >= 1e12;
-  if(isEmailFirst){
-    if(u.email) return u.email;
-    if(u.login) return u.login;
-  }
-  if(u.username) return '@'+u.username;
-  if(u.email) return u.email;
-  if(u.login) return u.login;
-  return u.user_short?('#'+u.user_short):'—';
+  if(u.primary_identity==='email'&&(u.email||u.google_email))return u.email||u.google_email;
+  if(u.tg_id)return u.username?'@'+u.username.replace(/^@/,''):telegramName(u)||'Telegram ID '+u.tg_id;
+  return u.email||u.google_email||u.login||u.username||u.full_name||(u.user_short?'#'+u.user_short:'—');
 }
 
 // 8.3.2: глобальный кэш устройств последнего openUserDetail. Нужен для
@@ -1785,12 +1783,13 @@ window._detailUidCache = null;
 
 function mergeSummary(records){
   if(!records?.length) return '<p class="text-sm text-gray-400">Объединений пока нет.</p>';
-  return records.map(({when,kept,source,report:r})=>{
+  return records.map(({when,kept,source,report:r,description,registered})=>{
     const ids=source ? '№'+source+' → №'+kept : 'Привязка Telegram к №'+kept;
     const subs=r.subscriptions.map(s=>'<li>#'+Number(s.id)+' · '+esc(s.name)+' · '+Number(s.tier)+
       ' устр. · '+(s.quota_gb?esc(s.quota_gb)+' ГБ':'безлимит')+' · до '+esc(ImperiaTime.format(s.paid_until))+'</li>').join('');
     return '<div class="text-sm py-3 border-t border-gray-700 break-words">'+
-      '<strong>'+esc(ids)+'</strong> · '+esc(ImperiaTime.format(when))+
+      '<strong>'+esc(description||ids)+'</strong> · '+esc(ImperiaTime.format(when))+
+      (registered?'<p>Регистрация Telegram · '+esc(ImperiaTime.format(registered))+'</p>':'')+
       '<p class="text-gray-400">Состояние при объединении · Telegram ID '+esc(r.telegram)+'</p>'+
       '<ul class="my-2">'+subs+'</ul><p>Заказов: '+Number(r.orders)+' · платежей: '+Number(r.payments)+
       ' · билетов: '+Number(r.tickets)+' · остаток: '+esc(r.carry)+' ₽</p>'+
@@ -1808,6 +1807,7 @@ async function openUserDetail(uid){
   const j=await(await fetch('/admin/api/user/'+uid)).json();
   if(j.status!=='ok'){document.getElementById('detail-body').innerHTML='<div class="text-red-400 text-center py-8">'+esc(j.msg||'Ошибка')+'</div>';return;}
   const u=j.user;
+  uid=u.user_id;
   // 8.3.2: кэшируем devices по device_id для делегированных action-кнопок.
   window._detailUidCache = u.user_id;
   window._detailDevicesCache = {};
@@ -1896,8 +1896,9 @@ async function openUserDetail(uid){
     : `<button onclick="setExcluded(${u.user_id},true)" class="text-xs bg-gray-600/20 text-gray-300 hover:bg-gray-600/30 px-3 py-1 rounded-lg font-semibold" title="Исключить из аналитики (тест/семейный аккаунт). Не влияет на биллинг/подписку"><i class="fa-solid fa-chart-line mr-1"></i>вне статистики</button>`;
   const display=userDisplayName(u);
   const altParts=[];
-  if(u.user_short) altParts.push('#'+u.user_short);
-  if(u.tg_id) altParts.push('tg:'+u.tg_id);
+  if(u.tg_id&&u.username&&u.primary_identity==='email')altParts.push('@'+u.username.replace(/^@/,''));
+  if(u.tg_id&&telegramName(u)&&display!==telegramName(u))altParts.push(telegramName(u));
+  if(u.tg_id&&display!=='Telegram ID '+u.tg_id)altParts.push('Telegram ID '+u.tg_id);
   // Почта ЕДИНАЯ: email, иначе google_email (разделение чисто бэкендовое) — без метки «google:».
   if(u.email && display!==u.email) altParts.push(u.email);
   else if(u.google_email && display!==u.google_email) altParts.push(u.google_email);
@@ -2928,7 +2929,7 @@ async function loadPayments(){
         <div class="min-w-0">
           <div class="font-semibold text-sm">${name} <span class="text-gray-500 text-xs font-mono">${p.user_id}</span></div>
           <div class="text-xs text-gray-500 font-mono">${esc(p.provider_payment_id||'—')}</div>
-          <div class="text-xs">${p.order_id?'Заказ '+esc(p.order_id)+' · '+esc(p.operation)+' · резерв '+esc(String(p.reserved))+' ₽':''}</div>
+          <div class="text-xs">${p.payment_label||p.provider?'<span class="font-semibold text-amber-300">'+esc(p.payment_label||p.provider)+'</span> ':''}${p.order_id?'Заказ '+esc(p.order_id)+' · '+esc(p.operation)+' · резерв '+esc(String(p.reserved))+' ₽':''}</div>
           <div class="text-xs text-red-300">${esc(p.error_code||'')}</div>
           <div class="text-xs text-gray-500">${esc(ImperiaTime.format(p.created))}${p.completed?' → '+esc(ImperiaTime.format(p.completed)):''}</div>
         </div>
@@ -3815,7 +3816,7 @@ async function loadAudit(){
 let botSub='messages', botMessages=[], botButtons=[], botActions={}, botMenus=[], bcTimer=null;
 function switchBot(s){
   botSub=s;
-  ['messages','buttons','media','apps','howto','broadcast'].forEach(n=>{
+  ['messages','buttons','media','apps','howto','phrases','broadcast'].forEach(n=>{
     document.getElementById('bot-'+n).classList.toggle('hidden', n!==s);
     document.getElementById('bsub-'+n).className='tabbtn text-sm '+(n===s?'bg-gray-700 font-semibold':'text-gray-400');
   });
@@ -3823,6 +3824,7 @@ function switchBot(s){
   if(s==='buttons') loadBotButtons();
   if(s==='media') loadBotMedia();
   if(s==='howto'||s==='apps') ProjectSettings.open(s);
+  if(s==='phrases') BotPhrases.open();
   if(s==='broadcast') pollBroadcast();
 }
 
@@ -3914,6 +3916,7 @@ async function saveBotMedia(){
     else setBotMediaResult('✓ Сохранено — бот подхватит сразу','text-green-400');
   }catch(e){ setBotMediaResult('Сбой сети','text-red-400'); }
 }
+const legalDocuments=new Map([['terms_of_service','/terms'],['privacy_policy','/privacy']]);
 async function loadBotMessages(){
   const j=await(await fetch('/admin/api/bot/messages')).json(); botMessages=j.items||[];
   // Подгружаем actions для списка cmd: в модалке редактирования сообщений.
@@ -3921,7 +3924,23 @@ async function loadBotMessages(){
     try{ const jb=await(await fetch('/admin/api/bot/buttons')).json();
       botActions=jb.actions||{}; }catch(e){}
   }
-  document.getElementById('messages-list').innerHTML=botMessages.map(m=>{
+  const docs=document.getElementById('documents-list');
+  docs.replaceChildren();
+  for(const [key,path] of legalDocuments){
+    const m=botMessages.find(x=>x.key===key);
+    if(!m)continue;
+    const row=document.createElement('div'),title=document.createElement('b');
+    row.className='bg-gray-800 rounded-2xl p-4 border border-gray-700 flex items-center flex-wrap gap-3';
+    title.textContent=m.title;
+    title.style.flex='1 1 200px';
+    const link=document.createElement('a'),edit=document.createElement('button');
+    link.href=path;link.target='_blank';link.rel='noopener noreferrer';
+    link.className='text-blue-300 text-sm';link.textContent='Открыть '+path;
+    edit.className='bg-gray-700 hover:bg-gray-600 px-3 py-1.5 rounded-lg text-sm';
+    edit.textContent='Изменить';edit.onclick=()=>openBotMessage(key);
+    row.append(title,link,edit);docs.append(row);
+  }
+  document.getElementById('messages-list').innerHTML=botMessages.filter(m=>!legalDocuments.has(m.key)).map(m=>{
     // Значок статуса: помогает понять «та ли это версия и нужна ли».
     let badge='';
     if(m.orphan) badge='<span class="text-[10px] bg-red-900/60 text-red-300 px-1.5 py-0.5 rounded" title="Ключа больше нет в коде — бот это сообщение не отправляет">не используется</span>';
@@ -3941,6 +3960,10 @@ function openBotMessage(key){
   let ph = m.placeholders?('Плейсхолдеры: '+m.placeholders+' ⋅ '):'';
   ph += 'Inline-кнопки: [[Текст|url:https://...]] или [[Текст|cmd:NAME]] ⋅ '
       + 'Цвет: 3-й параметр [[Текст|cmd:NAME|синий]] — синий/зелёный/красный';
+  document.getElementById('bm-document-help').classList.toggle('hidden',!legalDocuments.has(key));
+  if(legalDocuments.has(key)){
+    ph='Абзацы разделяйте пустой строкой. Можно использовать <p>, <br>, списки <ul> или <ol> с <li>, а также <b>, <i>, <u> и <a href="https://…">текст</a>. Имя проекта — {brand_name}, процент комиссии — {refund_commission}.';
+  }
   document.getElementById('bm-ph').innerText=ph;
   document.getElementById('bm-key').value=key;
   document.getElementById('bm-text').value=m.text||'';
@@ -3961,7 +3984,7 @@ function openBotMessage(key){
   // Список доступных cmd: имён (из ACTION_HANDLERS, отдаётся через botActions)
   const listEl=document.getElementById('bm-cmds-list');
   const wrapEl=document.getElementById('bm-cmds');
-  if(botActions && Object.keys(botActions).length){
+  if(!legalDocuments.has(key) && botActions && Object.keys(botActions).length){
     listEl.innerHTML=Object.entries(botActions).sort().map(([name,label])=>
       `<button type="button" onclick="insertCmd('${name}','${esc(label).replace(/'/g,"&#39;")}')"
         class="bg-gray-800 hover:bg-blue-600/30 border border-gray-700 hover:border-blue-500 text-blue-300 px-2 py-0.5 rounded font-mono"

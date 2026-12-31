@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import logging
+import re
 from datetime import datetime, timedelta, UTC
 from decimal import Decimal
 from uuid import UUID
@@ -96,15 +97,29 @@ async def limits(c,uid,sid):
                 rounding=row["rounding"],next_tier=row["next_tier"])
 
 
+def os_label(os_name,version):
+    """Human display only. Preserve the client fingerprint for diagnostics."""
+    value=" ".join(x.strip() for x in (os_name,version) if x).strip()
+    value=re.split(r"\s*(?:\(|,|\[)?\bbuild\b|_\d+\.\d+",value,1,flags=re.I)[0].strip()
+    match=re.search(r"\b(windows|win|ios|android|mac\s*os(?:\s*x)?|ipados)\s*[/_ -]?v?(\d{1,3})(?!\d)",value,re.I)
+    if not match:
+        return None
+    labels={"windows":"Windows","win":"Windows","ios":"iOS","ipados":"iPadOS",
+            "android":"Android","macos":"macOS","macosx":"macOS"}
+    name=labels["".join(match[1].lower().split())]
+    return name+" "+match[2]
+
+
 async def access(c,uid):
     items={}
     rows=await c.fetch("""SELECT s.id,s.revision,s.link_version,s.is_trial,s.plan_id,s.next_tier,s.sync_state,
         row_number() OVER (ORDER BY s.created_at,s.id) AS number,
         p.tier,p.price,p.terms,p.ends_at,r.access,r.until_at,r.paid_until,r.forbidden,r.paused,r.expiry_pause,
-        b.hwid_delete_cooldown_minutes,b.links_beta,a.price_tiers
+        b.hwid_delete_cooldown_minutes,b.links_beta,a.price_tiers,m.exhausted AS month_exhausted
         FROM subscriptions s JOIN subscription_rights r USING(id)
         JOIN subscription_periods p ON p.id=s.active_period_id CROSS JOIN billing_settings b
         LEFT JOIN plans a ON a.id=s.plan_id AND a.is_active AND a.billing_period='term'
+        LEFT JOIN subscription_meter m ON m.sid=s.id
         WHERE s.user_id=$1 AND s.slot_mode ORDER BY s.id DESC""",uid)
     for row in rows:
         rec=dict(row)
@@ -120,6 +135,7 @@ async def access(c,uid):
     for dev in await c.fetch(CONNECTIONS,uid):
         data=dict(stats.get(dev["id"],{}))
         data.update(key=handle(uid,dev["sid"],dev["id"]),name=(dev["device_model"] or "").strip(),
+                    os_label=os_label(dev["device_os"],dev["os_version"]),
                     os=dev["device_os"],os_version=dev["os_version"],app=dev["app_name"],
                     app_version=dev["app_version"],seen=dev["last_seen_at"],added_at=dev["added_at"],
                     keep=dev["keep"],access=dev["access"])
@@ -138,7 +154,7 @@ async def access(c,uid):
 
 async def history(c,uid,before=None):
     rows=await c.fetch("""SELECT id,CASE WHEN status='pending' AND expires_at<=now() THEN 'expired' ELSE status END status,
-        total,created_at,paid_at,expires_at,operation,terms->>'name' AS name,(terms->>'days')::int days,tier
+        provider,total,created_at,paid_at,expires_at,operation,terms->>'name' AS name,(terms->>'days')::int days,tier
         FROM orders WHERE user_id=$1 AND (created_at,id)<(coalesce($2::timestamptz,'infinity'),$3::uuid)
         ORDER BY created_at DESC,id DESC LIMIT 21""",uid,*(before or (None,UUID(int=0))))
     return dict(rows=[dict(r) for r in rows[:20]],more=len(rows)>20)
@@ -187,6 +203,9 @@ async def draws(c,uid):
 
 async def cabinet(pool,uid):
     owner=await pool.fetchrow("""SELECT email,(tg_id IS NOT NULL) telegram,(google_id IS NOT NULL) google,trial_granted,
+          CASE WHEN email_verified_at IS NOT NULL THEN email
+               WHEN email IS NULL AND google_id IS NOT NULL THEN google_email END AS password_email,
+          password_hash IS NOT NULL AS has_password,
           is_frozen OR is_chargeback_banned OR subscription_stopped restricted
           FROM users WHERE user_id=$1 AND NOT is_deleted AND merged_into_user_id IS NULL""",uid,timeout=3)
     if not owner:
@@ -269,7 +288,10 @@ async def schedule(c,uid,sid,data):
 def public_method(m):
     code=m.get("code")
     kind={"2":"sbp","sbp":"sbp","11":"card","12":"card","mir_card":"card","card":"card",
-          "13":"crypto","sber_pay":"bank","mir_pay":"bank","xtr":"stars"}.get(code,"payment")
+          "13":"crypto","sber_pay":"bank","mir_pay":"bank","xtr":"stars","test":"test"}.get(code,"payment")
+    if kind == "stars":
+        return dict(id=m["id"],title=m["title"],kind=kind,rub_per_star=m["rub_per_star"],
+                    rate_num=m.get("rate_num"),rate_den=m.get("rate_den"))
     return dict(id=m["id"],title=m["title"],kind=kind)
 
 
@@ -279,7 +301,7 @@ async def quote(c,uid,p,channel="site"):
         cfg=await c.fetchrow("SELECT order_ttl_minutes,ticket_step FROM billing_settings WHERE id=1 FOR SHARE")
         result=await checkout.price(c,uid,p)
         _,tier,_,terms,due,info=result
-        methods=await checkout.available_methods(c,channel)
+        methods=await checkout.available_methods(c,channel,uid,requested=p.method)
         if p.referral>due:
             raise Invalid("Сумма списания больше цены заказа.")
         tickets=None
@@ -287,12 +309,15 @@ async def quote(c,uid,p,channel="site"):
             tickets=raffle.preview_tickets(await raffle.ticket_context(c,uid),terms["tickets"],
                                            terms["prices"],due,p.referral)
         return dict(total=str(due),name=terms["name"],days=terms["days"],tier=tier,detail=info,tickets=tickets,
-                    expires_minutes=cfg["order_ttl_minutes"],stamp=checkout.quote_identity(result,cfg),
+                    expires_minutes=cfg["order_ttl_minutes"],stamp=checkout.quote_identity(result,cfg,methods,channel),
                     methods=[public_method(m) for m in methods])
 
 
 async def purchase(pool,uid,p,stamp,channel="site",sender=None):
     if not stamp:
+        if p.method:
+            async with pool.acquire(timeout=3) as c:
+                await checkout.available_methods(c,channel,uid,requested=p.method)
         raise Invalid("Сначала проверьте сумму.")
     return await checkout.create(pool,uid,p,send=sender,channel=channel,expected=stamp)
 

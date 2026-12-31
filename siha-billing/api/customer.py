@@ -5,8 +5,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
-from core import config, mail
-from stores import google_oidc as google, account_merge
+from core import config, mail, turnstile
+from stores import google_oidc as google, account_merge, legal, auth_policy
 from stores import checkout, customer, customer_auth as auth, promo_store, raffle_fraud, trial_store
 from stores.pricing import Invalid
 
@@ -37,6 +37,13 @@ def public_order(order,preview):
 async def commands(op:str,request:Request):
     try:
         return await dispatch(op,request)
+    except auth_policy.Wait as exc:
+        return JSONResponse({"error":str(exc),"retry_after":exc.seconds,"already_sent":exc.already_sent},status_code=429,
+                            headers={"Retry-After":str(exc.seconds),"Cache-Control":"no-store"})
+    except legal.ConsentRequired as exc:
+        return JSONResponse({"error":str(exc),"registration":True,"pending":exc.pending},status_code=422)
+    except checkout.MethodForbidden as exc:
+        return JSONResponse({"error":str(exc)},status_code=403)
     except (Invalid,promo_store.PromoError,trial_store.TrialError) as exc:
         return JSONResponse({"error":str(exc)},status_code=409)
     except (KeyError,ValidationError,ValueError,OverflowError):
@@ -54,6 +61,8 @@ async def dispatch(op,request):
         raise Invalid("Проверьте формат запроса.")
     browser=request.cookies.get(BROWSER,"")
     session_token,mini=auth.token_from(request)
+    ip=auth_policy.client_ip(request)
+    channel = "mini" if mini else "site"
     if op=="mini":
         if not state.auth_budget.take(("mini",request.client.host),30,60):
             return JSONResponse({"error":"Повторите вход позже."},429)
@@ -75,6 +84,9 @@ async def dispatch(op,request):
             return await google.authorize(pool,data["key"],browser)
         if op=="google-callback" and not mini:
             result=await google.callback(pool,data["state"],data["code"],browser,binding)
+        elif op=="google-finish" and not mini and not uid:
+            result=await google.finish(pool,UUID(data["id"]),binding,data["code"].strip(),
+                                       accepted=data.get("accepted") is True)
         elif op=="google-finish" and mini and uid:
             result=await google.finish(pool,UUID(data["id"]),binding,data["code"].strip())
         else:
@@ -92,11 +104,36 @@ async def dispatch(op,request):
         if op=="signin":
             channel=data["channel"]
             email=data.get("email","")
-            subject=email.strip().lower() if channel=="email" else browser
-            if not state.auth_budget.take(auth.browser_hash(subject),8,300):
+            if channel=="password":
+                if not isinstance(email,str):
+                    raise Invalid("Проверьте адрес электронной почты.")
+                subject=auth.address(email)
+                if (not state.auth_budget.take(("password-ip",ip),24,300) or
+                        not state.auth_budget.take(("password-email",auth.browser_hash(subject)),6,300)):
+                    return JSONResponse({"error":"Слишком много попыток. Попробуйте позже или получите код на почту."},429)
+                await turnstile.verify(data,ip,"password")
+                token=await auth.password_login(pool,subject,data.get("password"))
+                if session_token:
+                    await auth.logout(pool,session_token)
+                response=JSONResponse({"ok":True})
+                cookie(response,SESSION,token,preview,14*86400)
+                return response
+            if channel!="email" and not state.auth_budget.take(auth.browser_hash(browser),8,300):
                 return JSONResponse({"error":"Превышен лимит запросов. Повторите позже."},429)
-            return await auth.begin(pool,browser,channel,email,data.get("ref",""),preview=preview)
-        token=await auth.complete(pool,browser,UUID(data["id"]),data["code"].strip())
+            if channel=="email":
+                if data.get("register") is True:
+                    if data.get("accepted") is not True:
+                        raise legal.ConsentRequired()
+                    auth.password_input(data.get("password"))
+                await turnstile.verify(data,ip,"mail")
+            return await auth.begin(pool,browser,channel,email,data.get("ref",""),preview=preview,ip=ip)
+        rid=UUID(data["id"])
+        if turnstile.client_config() and not await pool.fetchval("""SELECT 1 FROM telegram_login_requests
+            WHERE id=$1 AND browser_hash=$2 AND email IS NULL AND telegram_id IS NOT NULL""",
+            rid,auth.browser_hash(browser),timeout=3):
+            await turnstile.verify(data,ip,"confirm")
+        token=await auth.complete(pool,browser,rid,data["code"].strip(),
+                                  accepted=data.get("accepted") is True,password=data.get("password"))
         if not token:
             raise Invalid("Неверный код. После пяти попыток потребуется новый.")
         if session_token:
@@ -108,6 +145,10 @@ async def dispatch(op,request):
     uid=await auth.session(pool,session_token,mini)
     if uid is None:
         return JSONResponse({"error":"Войдите в личный кабинет."},401)
+    if op=="set-password":
+        if not state.auth_budget.take(("set-password",uid),5,300):
+            return JSONResponse({"error":"Попробуйте изменить пароль через несколько минут."},429)
+        return await auth.set_password(pool,uid,session_token,mini,data.get("password"))
     if op=="session-count":
         return {"others":await auth.other_sessions(pool,uid,session_token)}
     if op=="logout-others":
@@ -125,28 +166,29 @@ async def dispatch(op,request):
             preview.present_devices(view)
         return view
     if op=="order":
-        return public_order(await checkout.read(pool,uid,UUID(data["id"])),preview)
+        return public_order(await checkout.read(pool,uid,UUID(data["id"]),channel=channel),preview)
     if op=="preview-pay" and preview:
         return await preview.pay(pool,uid,UUID(data["id"]))
     if op=="preview-device" and preview:
         return await preview.device(pool,uid,integer(data["sid"]))
     if op in ("attach","attach-verify"):
         if op=="attach":
-            if not state.auth_budget.take(("attach",uid),4,300):
-                raise Invalid("Слишком много попыток. Попробуйте позже.")
-            return await auth.begin(pool,browser,"email",data["email"],"",preview=preview,attach=uid)
-        token=await auth.complete(pool,browser,UUID(data["id"]),data["code"].strip(),uid,mini=mini)
+            await turnstile.verify(data,ip,"mail")
+            return await auth.begin(pool,browser,"email",data["email"],"",preview=preview,attach=uid,ip=ip)
+        token=await auth.complete(pool,browser,UUID(data["id"]),data["code"].strip(),uid,
+                                  mini=mini,keep_token=session_token)
         if not token:
             raise Invalid("Проверьте код.")
-        if mini:
-            return {"session":token}
-        response=JSONResponse({"ok":True})
-        cookie(response,SESSION,token,preview,14*86400)
-        return response
+        return {"ok":True}
     if op=="merge":
         if data.get("id"):
             data["id"]=UUID(data["id"])
-        result=await auth.merge(pool,uid,session_token,data["step"],data,preview=preview,mini=mini)
+        if data.get("step")=="begin" and not state.auth_budget.take(("merge-lookup",uid),12,300):
+            raise Invalid("Слишком много проверок адреса. Повторите через несколько минут.")
+        if data.get("step")=="begin" and turnstile.client_config() and await pool.fetchval(
+                "SELECT tg_id IS NOT NULL AND email IS NULL AND google_id IS NULL FROM users WHERE user_id=$1",uid,timeout=3):
+            await turnstile.verify(data,ip,"mail")
+        result=await auth.merge(pool,uid,session_token,data["step"],data,preview=preview,mini=mini,ip=ip)
         if result is None:
             raise Invalid("Неверный код. После пяти попыток потребуется новый.")
         if result.get("done") and not mini:
@@ -156,7 +198,8 @@ async def dispatch(op,request):
         return result
     if op=="purchase":
         p=checkout.Purchase.model_validate(data["intent"])
-        result=await customer.purchase(pool,uid,p,data["stamp"],sender=preview.invoice if preview else None)
+        sender = preview.invoice if preview else None
+        result=await customer.purchase(pool,uid,p,data.get("stamp"),channel=channel,sender=sender)
         return public_order(result,preview)
     sid=integer(data["sid"]) if data.get("sid") is not None else None
     if op=="connection":
@@ -172,7 +215,7 @@ async def dispatch(op,request):
         if op=="limits":
             return await customer.limits(c,uid,integer(sid))
         if op=="quote":
-            return await customer.quote(c,uid,checkout.Purchase.model_validate(data["intent"]))
+            return await customer.quote(c,uid,checkout.Purchase.model_validate(data["intent"]),channel=channel)
         if op=="trial":
             return await customer.free_trial(c,uid)
         if op=="promo":

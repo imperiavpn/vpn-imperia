@@ -282,18 +282,12 @@ _LOGIN_RE = __import__("re").compile(r"^[A-Za-z0-9_.-]{3,64}$")
 
 # ── Блок C.3: события админ-панели по периоду ──
 
-_EVENT_TYPES = ("topup", "refund", "registration", "device_add", "device_del")
-_DISPLAY_NAME_SQL = (
-    # REG-040: приоритет email — если он есть, показываем email вместо
-    # username. Раньше старое TG-имя «залипало» после смены email
-    # (например юзер «Martanho92» переехал на новый email-аккаунт,
-    # username не обновлялся, юзер видел чужое имя в админке).
-    "COALESCE(NULLIF(u.email, ''), NULLIF(u.login, ''), "
-    "NULLIF(u.username, ''), '#' || u.user_short) AS display_name"
-)
+_EVENT_TYPES = ("topup", "refund", "registration", "device_add", "device_del", "account_merge")
+_DISPLAY_NAME_SQL = "event_identity(u) AS display_name"
 _USER_LIKE_COND = (
-    "(CAST(u.user_id AS TEXT) ILIKE {p} OR COALESCE(u.username, '') ILIKE {p} "
-    "OR COALESCE(u.email, '') ILIKE {p} OR COALESCE(u.login, '') ILIKE {p})"
+    "(CAST(u.user_id AS TEXT) ILIKE {p} OR u.username ILIKE {p} OR u.first_name ILIKE {p} "
+    "OR u.last_name ILIKE {p} OR u.full_name ILIKE {p} OR u.email ILIKE {p} "
+    "OR u.google_email ILIKE {p} OR u.login ILIKE {p})"
 )
 
 
@@ -343,7 +337,7 @@ async def _classify_refund_risk(conn, user_id: int, amount: float,
         f"""SELECT amount::float8 AS amt,
                   completed_at AS day
              FROM payments
-            WHERE user_id = $1 AND status = 'confirmed'
+            WHERE user_id = $1 AND status = 'confirmed' AND provider IS DISTINCT FROM 'test'
             ORDER BY completed_at DESC NULLS LAST
             LIMIT 10""",
         int(user_id),

@@ -30,7 +30,13 @@ window.loadOwner = (() => {
   function field(parent, label, name, type='text', value='', placeholder='') {
     const wrap = el('label',label), input = el('input');
     Object.assign(input,{name,type,value,placeholder,required:true,autocomplete:type==='password'?'new-password':'off'});
-    wrap.append(input); parent.append(wrap); return input;
+    const help={
+      GOOGLE_CLIENT_ID:'Идентификатор веб-приложения из Google Cloud. Оба поля хранятся зашифрованными. Пустое поле при редактировании сохраняет текущее значение.',
+      GOOGLE_CLIENT_SECRET:'Секрет того же OAuth-клиента. После сохранения значение не показывается. При отключении сервиса кнопки Google скрываются.'
+    }[name];
+    if(help)parent.appendChild(AdminHelp.field(label,input,help)).classList.add('op-help');
+    else {wrap.append(input); parent.append(wrap);}
+    return input;
   }
   async function run(fn, b) {
     b.disabled = true;
@@ -229,6 +235,10 @@ window.loadOwner = (() => {
         link.type='button';
         link.onclick=()=>{box.close(); switchTab('project');};
         fields.append(link);
+      }
+      if(select.value==='google'){
+        fields.append(el('p','Тип приложения в Google Cloud — Web application. Укажите адрес кабинета без пути в Authorized JavaScript origins.','op-note'));
+        if(data.google_redirect)fields.append(el('p','Authorized redirect URI · '+data.google_redirect,'op-note'));
       }
       if(select.value==='custom') fields.append(el('p','Профиль для нового API. Для отправки запросов понадобится адаптер этого сервиса.','op-note'));
       for(const [key,[label,type]] of Object.entries(data.catalog[select.value][1])) {

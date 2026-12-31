@@ -19,21 +19,25 @@ def code():
     return f"{secrets.randbelow(10**8):08d}"
 
 
-async def begin(c, uid, session, address=""):
+async def begin(c, uid, session, address="", *, rid=None):
     me = await c.fetchrow("""
-        SELECT email,tg_id FROM users WHERE user_id=$1 AND NOT is_deleted
+        SELECT coalesce(email,CASE WHEN google_id IS NOT NULL THEN google_email END) AS email,tg_id
+          FROM users WHERE user_id=$1 AND NOT is_deleted
           AND merged_into_user_id IS NULL FOR UPDATE
     """, uid)
     if not me or bool(me["tg_id"]) == bool(me["email"]):
         raise Invalid("Нужен аккаунт только с Telegram или только с почтой.")
     email = str(me["email"] or address).strip().lower()
     target = await c.fetchrow("""
-        SELECT user_id,email FROM users WHERE lower(email)=$1 AND email_verified_at IS NOT NULL
+        SELECT user_id,coalesce(email,google_email) AS email FROM users
+         WHERE ((lower(email)=$1 AND email_verified_at IS NOT NULL)
+             OR (email IS NULL AND google_id IS NOT NULL AND lower(google_email)=$1))
            AND tg_id IS NULL AND NOT is_deleted AND merged_into_user_id IS NULL
+         ORDER BY email IS NULL,user_id LIMIT 1
     """, email)
     if not target or (me["email"] and target["user_id"] != uid):
         raise Invalid("Нужен отдельный аккаунт с подтверждённой почтой без Telegram.")
-    rid, otp = uuid4(), code()
+    rid, otp = rid or uuid4(), code()
     await c.execute("""DELETE FROM account_link_requests WHERE id IN (
         SELECT id FROM account_link_requests WHERE expires_at<=now() LIMIT 50 FOR UPDATE SKIP LOCKED)""")
     if await c.fetchval("""SELECT EXISTS(SELECT FROM account_link_requests
@@ -43,9 +47,23 @@ async def begin(c, uid, session, address=""):
     await c.execute("DELETE FROM account_link_requests WHERE initiator=$1", uid)
     await c.execute("""
         INSERT INTO account_link_requests(id,initiator,session_hash,email_user,address,email_proof,expires_at)
-        VALUES($1,$2,$3,$4,$5,$6,clock_timestamp()+interval '10 minutes')
+        VALUES($1,$2,$3,$4,$5,$6,clock_timestamp()+interval '6 minutes')
     """, rid, uid, proof("session",session), target["user_id"], target["email"], proof(rid,otp))
     return rid, target["email"], otp
+
+
+async def begin_signed(c,uid,session,address,*,rid=None):
+    """Caller has locked the live customer session. Only prove the other identity."""
+    rid,email,otp=await begin(c,uid,session,address,rid=rid)
+    if await c.fetchval("""UPDATE account_link_requests r SET telegram_user=u.user_id,telegram_id=u.tg_id
+            FROM users u WHERE r.id=$1 AND r.initiator=u.user_id AND u.tg_id IS NOT NULL
+              AND r.email_user<>u.user_id RETURNING true""",rid):
+        return rid,"email",email,otp
+    secret=secrets.token_urlsafe(24)
+    if not await c.fetchval("""UPDATE account_link_requests SET email_proof=NULL,bot_proof=$2
+            WHERE id=$1 AND initiator=email_user RETURNING true""",rid,proof("bot",secret)):
+        raise Invalid("Войдите заново в исходный аккаунт.")
+    return rid,"telegram",email,secret
 
 
 async def get_request(c, uid, session, rid):
@@ -67,6 +85,9 @@ async def verify(c, row, otp, channel):
     if not hmac.compare_digest(expected,proof(rid,otp)):
         await c.execute("UPDATE account_link_requests SET attempts=attempts+1 WHERE id=$1",rid)
         return None
+    if channel=="email" and row["telegram_id"] and row["telegram_user"]==row["initiator"]:
+        await c.execute("UPDATE account_link_requests SET email_proof=NULL WHERE id=$1",rid)
+        return True
     if channel=="email":
         secret = secrets.token_urlsafe(24)
         await c.execute("""UPDATE account_link_requests SET email_proof=NULL,bot_proof=$2
@@ -126,8 +147,9 @@ async def inspect(c, row):
         AND merged_into_user_id IS NULL ORDER BY user_id FOR UPDATE
     """, ids)
     users = {u["user_id"]:u for u in people}
-    if (len(users)!=len(ids) or users[keep]["tg_id"] or users[keep]["email"]!=row["address"]
-        or not users[keep]["email_verified_at"] or any(
+    owner=users.get(keep)
+    if (len(users)!=len(ids) or owner["tg_id"] or (owner["email"] or owner["google_email"])!=row["address"]
+        or not (owner["email_verified_at"] if owner["email"] else owner["google_id"]) or any(
             u["credentials_changed_at"] and u["credentials_changed_at"]>=row["created_at"] for u in people)
         or (src and (users[src]["tg_id"]!=row["telegram_id"] or users[src]["email"]))
         or (not src and await c.fetchval("SELECT EXISTS(SELECT FROM users WHERE tg_id=$1)",row["telegram_id"]))):
@@ -307,7 +329,7 @@ async def _move(c,report,phone):
            "referral_first_topup_bonus_given","referral_first_device_bonus_given","referral_activated_notified")
     assignments=", ".join(f"{f}=coalesce(u.{f},false) OR coalesce(s.{f},false)" for f in flags)
     await c.execute(f"""UPDATE users u SET {assignments},
-        username=coalesce(s.username,u.username), full_name=coalesce(u.full_name,s.full_name),
+        username=s.username, first_name=s.first_name, last_name=s.last_name, full_name=s.full_name,
         login=coalesce(u.login,$3), google_id=coalesce(u.google_id,$4),
         google_email=coalesce(u.google_email,$5), is_partner=coalesce(u.is_partner,false) OR $6,
         phone=coalesce(u.phone,s.phone),invited_by=$7,
@@ -315,6 +337,8 @@ async def _move(c,report,phone):
         partner_debt_rub=coalesce(u.partner_debt_rub,0)+$10,
         referral_revshare_total=coalesce(u.referral_revshare_total,0)+coalesce(s.referral_revshare_total,0),
         frozen_at=coalesce(u.frozen_at,s.frozen_at),chargeback_banned_at=coalesce(u.chargeback_banned_at,s.chargeback_banned_at),
+        terms_accepted_at=coalesce(u.terms_accepted_at,s.terms_accepted_at),
+        terms_source=coalesce(u.terms_source,s.terms_source),
         subscription_stopped_at=coalesce(u.subscription_stopped_at,s.subscription_stopped_at)
         FROM users s WHERE u.user_id=$1 AND s.user_id=$2""",keep,src,old["login"],old["google_id"],
         old["google_email"],bool(old["is_partner"]),report["inviter"],old["balance_main"],
@@ -333,12 +357,15 @@ async def confirm(c,row,revision,phone):
     keep,src=report["kept"],report["source"]
     ids=[keep,src] if src else [keep]
     if src:
+        telegram=await c.fetchrow("SELECT username,full_name FROM users WHERE user_id=$1",src)
+        report["telegram_label"]=telegram_label(row["telegram_id"],telegram["username"],telegram["full_name"])
         await _move(c,report,phone)
+    report["email_label"]=row["address"]
     report["phone"]=phone
     if not await c.fetchval("SELECT expires_at>clock_timestamp() FROM account_link_requests WHERE id=$1",row["id"]):
         raise Invalid("Время подтверждения истекло. Начните заново.")
-    await c.execute("""UPDATE users SET tg_id=$2,trial_granted=$3 WHERE user_id=$1""",
-                    keep,row["telegram_id"],report["trial_used"])
+    await c.execute("""UPDATE users SET tg_id=$2,trial_granted=$3,primary_identity=$4 WHERE user_id=$1""",
+                    keep,row["telegram_id"],report["trial_used"],"email" if row["initiator"]==keep else "telegram")
     await users_store.remember_identity(c,keep,"tg",row["telegram_id"])
     await users_store.remember_identity(c,keep,"email",row["address"])
     await c.execute("""UPDATE users SET auth_generation=auth_generation+1, credentials_changed_at=clock_timestamp(),
@@ -355,8 +382,30 @@ async def confirm(c,row,revision,phone):
     return ids
 
 
+def telegram_label(tg_id,username,full_name):
+    label="@"+username.lstrip("@") if username else full_name
+    return f"{label} (TG {tg_id})" if label else f"TG {tg_id}"
+
+
+# Snapshot names when possible. For pre-existing merges use the archived profile
+# and the original Telegram ID recorded by the merge transaction.
+EVENT_FIELDS="""m.kept_id,m.source_id,m.actor_id,coalesce(m.report->>'email_label',m.owner_name) AS email_label,
+    coalesce(m.report->>'telegram_label',m.source_name||' (TG '||(m.report->>'telegram')||')') AS telegram_label,m.report->>'telegram' AS telegram,
+    coalesce(u.email,u.google_email) AS current_email,orig.username AS original_username,
+    orig.full_name AS original_name,orig.created_at AS original_created"""
+
+
+def event_text(r):
+    email=r["email_label"] or r["current_email"] or f"ID {r['kept_id']}"
+    tg=r["telegram_label"] or telegram_label(r["telegram"],r["original_username"],r["original_name"])
+    return f"{email} ← {tg}" if r["actor_id"]==r["kept_id"] else f"{tg} ← {email}"
+
+
 async def history(c,uid):
-    rows=await c.fetch("""SELECT id,kept_id,source_id,occurred_at,report FROM account_merges
-        WHERE kept_id=$1 OR source_id=$1 ORDER BY occurred_at DESC LIMIT 50""",uid)
+    rows=await c.fetch(f"""SELECT m.id,m.occurred_at,m.report,{EVENT_FIELDS} FROM account_merges m
+        JOIN users u ON u.user_id=m.kept_id LEFT JOIN users orig ON orig.user_id=m.source_id
+        WHERE m.kept_id=$1 OR m.source_id=$1 ORDER BY m.occurred_at DESC LIMIT 50""",uid)
     return [dict(id=str(r["id"]),when=r["occurred_at"].isoformat(),kept=r["kept_id"],
-                 source=r["source_id"],report=json.loads(r["report"])) for r in rows]
+                 source=r["source_id"],actor=r["actor_id"],description=event_text(r),
+                 registered=r["original_created"].isoformat() if r["original_created"] else None,
+                 report=json.loads(r["report"])) for r in rows]

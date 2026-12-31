@@ -17,7 +17,7 @@ async function testTelegram(browser,base){
               document.documentElement.scrollWidth<=innerWidth,avatar.naturalWidth,avatar.naturalHeight,
               getComputedStyle(avatar).borderRadius,v.loop,v.muted];
     });
-    assert.deepEqual(media,[640,360,3,true,1024,1024,'50%',true,true]);
+    assert.deepEqual(media,[960,540,4,true,1024,1024,'50%',true,true]);
     const dialog=page.locator('dialog');
     await page.goto(base+'/preview/mini');
     await page.getByText('Мой кабинет',{exact:true}).waitFor();

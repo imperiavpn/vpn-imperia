@@ -831,7 +831,7 @@ async def apply_topup_referral_rewards(
     if config.CPA_FIRST_TOPUP_BONUS_RUB > 0:
         total_confirmed = await conn.fetchval(
             """SELECT COALESCE(SUM(amount), 0) FROM payments
-               WHERE user_id = $1 AND status = 'confirmed'""",
+               WHERE user_id = $1 AND status = 'confirmed' AND provider IS DISTINCT FROM 'test'""",
             int(referral_user_id),
         )
         if float(total_confirmed) >= config.CPA_FIRST_TOPUP_THRESHOLD_RUB:
@@ -1393,7 +1393,7 @@ STATUS_MAP = {
 # mview после ближайшего REFRESH; до этого LEFT JOIN отдаст 0 во всех полях.
 _INNER = f"""
 SELECT u.user_id,
-       u.username,
+       u.username,u.first_name,u.last_name,u.full_name,u.primary_identity,
        u.phone,
        u.email,
        u.google_email,
@@ -1445,7 +1445,7 @@ def _build_filtered(search: str, status: str):
     status_sql = STATUS_MAP.get(status, "TRUE")
     params: list = []
     where = [status_sql]
-    prefix = search_prefix(search)
+    prefix = search_prefix((search or "").strip().removeprefix("@"))
     if prefix:
         params.append(prefix)
         p = f"${len(params)}"
@@ -1453,6 +1453,9 @@ def _build_filtered(search: str, status: str):
             f"(CAST(q.user_id AS TEXT) LIKE {p} ESCAPE '\\' OR "
             f" CAST(q.tg_id AS TEXT) LIKE {p} ESCAPE '\\' OR "
             f" q.username ILIKE {p} ESCAPE '\\' OR "
+            f" q.first_name ILIKE {p} ESCAPE '\\' OR "
+            f" q.last_name ILIKE {p} ESCAPE '\\' OR "
+            f" q.full_name ILIKE {p} ESCAPE '\\' OR "
             f" COALESCE(q.user_short,'') ILIKE {p} ESCAPE '\\' OR "
             f" COALESCE(q.phone,'') ILIKE {p} ESCAPE '\\' OR "
             f" COALESCE(q.email,'') ILIKE {p} ESCAPE '\\' OR "
@@ -2318,12 +2321,19 @@ def analytics_exclude_subquery(col: str = "user_id") -> str:
             "(SELECT user_id FROM users WHERE excluded_from_analytics = TRUE)")
 
 
+async def canonical_user_id(conn,uid):
+    """Resolve archived IDs only on admin read paths. Never forward a mutation."""
+    return await conn.fetchval("""SELECT coalesce(merged_into_user_id,user_id)
+            FROM users WHERE user_id=$1""",int(uid),timeout=3) or int(uid)
+
+
 async def get_user_detail(conn, user_id) -> dict | None:
     """Полная карточка: данные + устройства + история транзакций.
 
     Моменты передаются в UTC вместе со смещением."""
+    user_id = await canonical_user_id(conn,user_id)
     user = await conn.fetchrow(
-        """SELECT user_id, username, phone, email, google_email, login, tg_id, user_short,
+        """SELECT user_id, username, first_name, last_name, full_name, primary_identity, phone, email, google_email, login, tg_id, user_short,
                   balance_main::float8 AS balance_main,
                   balance_bonus::float8 AS balance_bonus,
                   (balance_main + balance_bonus)::float8 AS balance,
@@ -2447,7 +2457,7 @@ async def get_user_transparency(conn, user_id: int, *,
         """SELECT r.user_id, r.user_short, r.full_name, r.email,
                   r.created_at AS created,
                   EXISTS(SELECT 1 FROM payments p
-                          WHERE p.user_id = r.user_id AND p.status = 'confirmed') AS topped_up
+                          WHERE p.user_id = r.user_id AND p.status = 'confirmed' AND p.provider IS DISTINCT FROM 'test') AS topped_up
              FROM users r
             WHERE r.invited_by = $1 AND r.is_deleted = FALSE
             ORDER BY r.created_at DESC LIMIT 500""",

@@ -7,7 +7,7 @@ import secrets
 from pathlib import Path
 from fastapi import APIRouter,Request
 from fastapi.responses import Response,FileResponse,HTMLResponse
-from stores import project_settings as project, customer, customer_auth, raffle, site_content_store
+from stores import project_settings as project, customer, customer_auth, raffle, site_content_store, legal
 from api.customer import BROWSER,SESSION,cookie
 
 router=APIRouter()
@@ -28,6 +28,18 @@ log=logging.getLogger(__name__)
 async def page(request:Request):
     src=await asyncio.to_thread((public/"shell.html").read_text,"utf-8")
     v=project.values()
+    page_name=request.url.path.lstrip("/")
+    if page_name in legal.DOCUMENTS:
+        # Standalone public document. No Telegram launch, session, catalog or JS required.
+        doc=await legal.published(request.app.state.db,page_name,web=True)
+        title=legal.TITLES[page_name]
+        doc=doc.removeprefix("<b>"+title+"</b>").lstrip()
+        src=src.replace("<title>__BRAND__</title>",f"<title>{title} · __BRAND__</title>")
+        src=src.replace('<script type="module" src="/assets/site.js"></script>',"")
+        src=src.replace("__BRAND__",html.escape(v["brand_name"])).replace("__DESCRIPTION__",html.escape(v["description"]))
+        return HTMLResponse(src.replace('<p role="status">Загружаем…</p>',
+            f'<article class="article stack" data-document="{page_name}"><h1>{title}</h1>'
+            f'<div class="copy legal-text">{doc}</div></article>'))
     out=HTMLResponse(src.replace("__BRAND__",html.escape(v["brand_name"])).replace("__DESCRIPTION__",html.escape(v["description"])))
     if not request.cookies.get(BROWSER) or request.url.path in ("/login","/cabinet","/google"):
         cookie(out,BROWSER,request.cookies.get(BROWSER) or secrets.token_urlsafe(32),request.app.state.preview,14*86400)
@@ -38,7 +50,7 @@ async def page(request:Request):
 async def asset(name:str):
     if name in {"admin_help.css","admin_help.js","time.js"}:
         return FileResponse(assets/"static"/name)
-    if name in {"LiberationSerif-Regular.ttf","LiberationSans-Regular.ttf","LiberationSans-Bold.ttf","imperial.css","site.css","site.js","account.js","telegram.js","seal.svg","seal-crown.svg","crown.svg"}:
+    if name in {"LiberationSerif-Regular.ttf","LiberationSans-Regular.ttf","LiberationSans-Bold.ttf","imperial.css","site.css","site.js","connect.js","account.js","telegram.js","seal.svg","seal-crown.svg","crown.svg"}:
         return FileResponse(public/name)
     if name in ("favicon","logo"):
         data=project.values()[name]
@@ -110,7 +122,9 @@ async def site(request:Request):
     pool=state.db
     public_values={key:v for key,v in project.values().items()
                    if key in ("brand_name","description","support_url","channel_url","support_email","bot_url","cabinet_url")}
-    out=dict(brand=public_values,apps=project.render(project.current("apps")),
+    from stores import auth_policy
+    from core import turnstile
+    out=dict(turnstile=turnstile.public_key(),password_policy=auth_policy.public(),brand=public_values,apps=project.render(project.current("apps")),
              landing=project.render(project.current("landing")),preview=bool(state.preview))
     if state.preview:
         out["preview_labels"]=state.preview.labels
@@ -139,12 +153,20 @@ async def subscribe(request:Request,token:str):
 
 @router.get("/connect/{token}")
 @router.get("/app/{app_id}/{token}")
+@router.get("/connect/{app_id}/{token}")
 async def connect(request:Request,token:str,app_id:str=""):
-    from core import config, sub_guard, app_links
+    from core import config, sub_guard
     state=request.app.state
     matched=state.guard.verify(token)
-    if not matched or app_id and app_id not in project.current("apps")["apps"]:
+    if not matched:
         return sub_guard.fail(404)
+    prefix=""
+    if app_id:
+        catalog=project.current("apps")
+        active={row["app"] for group in catalog["os_layout"].values() for row in group}
+        prefix=customer.IMPORT_PREFIX.get(catalog["apps"].get(app_id,{}).get("encoder"))
+        if app_id not in active or not prefix:
+            return sub_guard.fail(404)
     if not await state.guard.allowed(matched[0],None):
         return sub_guard.fail(429)
     query="""SELECT s.device_id FROM subscriptions s JOIN subscription_rights r USING(id)
@@ -155,20 +177,28 @@ async def connect(request:Request,token:str,app_id:str=""):
     base=state.preview.base if state.preview else config.CABINET_BASE_URL
     if not base:
         return sub_guard.fail(503)
-    url=base+"/sub/"+token
-    action=""
-    if app_id:
-        link=await app_links.build_app_link(app_id,url,crypto=False)
-        if link.deeplink:
-            action='<a class="button primary" href="'+html.escape(link.deeplink)+'">Открыть приложение</a>'
-    image=await asyncio.to_thread(customer.qr,url)
+    url=base.rstrip("/")+"/sub/"+token
+    if prefix:
+        # Import paths take an entire HTTPS URL, not a percent-encoded query parameter.
+        location=prefix+url
+        if not state.preview and await state.db.fetchval(
+                "SELECT links_beta FROM billing_settings WHERE id=1",timeout=3) is True:
+            from core import app_links
+            link=await app_links.build_app_link_cached(did,app_id,url)
+            if link.encrypted and link.deeplink and link.deeplink.startswith(prefix.split("://")[0]+"://"):
+                location=link.deeplink
+        if not await state.db.fetchval(query,*matched,timeout=3):
+            return sub_guard.fail(404)
+        return Response(status_code=302,headers={"Location":location,"Cache-Control":"no-store"})
+    image='<img class="qr" src="'+await asyncio.to_thread(customer.qr,url)+'" alt="QR-код">'
     if not await state.db.fetchval(query,*matched,timeout=3):
         return sub_guard.fail(404)
     return HTMLResponse(f"""<!doctype html><html lang="ru"><meta charset="utf-8">
       <meta name="viewport" content="width=device-width,initial-scale=1">
       <title>{html.escape(project.brand())}</title><link rel="stylesheet" href="/assets/imperial.css">
       <link rel="stylesheet" href="/assets/site.css"><main class="wrap"><section class="panel auth stack">
-      <h2>{html.escape(project.brand())}</h2><img class="qr" src="{image}" alt="QR-код">
-      {action}<p>Скопируйте адрес для импорта в приложение. Не передавайте его другим людям.</p>
-      <code class="copy">{html.escape(url)}</code><a class="link" href="/cabinet">Мой кабинет</a>
-      </section></main></html>""")
+      <h2>{html.escape(project.brand())}</h2>{image}
+      <button id="copy-url" type="button" class="button">Скопировать ссылку</button>
+      <p>Отсканируйте QR-код или вставьте ссылку в приложение. Не передавайте адрес другим людям.</p>
+      <code class="copy" id="sub-url" style="overflow-wrap:anywhere;user-select:all">{html.escape(url)}</code><a class="link" href="/cabinet">Мой кабинет</a>
+      </section></main><script src="/assets/connect.js" defer></script></html>""")

@@ -217,6 +217,9 @@ async def _send_telegram(tg_id: int, html_text: str,
         except Exception:
             pass
         if r.status_code == 200 and body.get("ok"):
+            if not message_thread_id:
+                from stores import bot_phrases
+                await bot_phrases.track_delivery(tg_id,(body.get("result") or {}).get("message_id"))
             return True, ""
         return False, body.get("description") or f"HTTP {r.status_code}"
     except Exception as e:
@@ -576,7 +579,7 @@ async def _site_only_topup(user_id: int) -> bool:
         async with pool.acquire() as conn:
             paid = bool(await conn.fetchval(
                 "SELECT EXISTS(SELECT 1 FROM payments "
-                "WHERE user_id = $1 AND status = 'confirmed')",
+                "WHERE user_id = $1 AND status = 'confirmed' AND provider IS DISTINCT FROM 'test')",
                 int(user_id)))
         return not paid
     except Exception:

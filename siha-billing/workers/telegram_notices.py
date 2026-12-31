@@ -6,7 +6,8 @@ from datetime import timezone
 
 from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
 from arq import cron
-from core import arq_client, config, db
+from core import arq_client, config, db, runtime_services
+from stores import bot_phrases
 
 log=logging.getLogger(__name__)
 BATCH=12
@@ -56,7 +57,7 @@ async def deliver(pool,send):
        WHERE n.state='pending' ORDER BY n.due,n.id LIMIT $1 FOR UPDATE OF n SKIP LOCKED),
       leased AS (UPDATE telegram_notices SET state='sending',attempts=attempts+1,due=now()
        WHERE id IN (SELECT id FROM batch) RETURNING *)
-      SELECT l.*, NOT t.blocked AND NOT u.is_deleted AND u.merged_into_user_id IS NULL
+      SELECT l.*,o.provider AS order_provider,o.operation AS order_operation, NOT t.blocked AND NOT u.is_deleted AND u.merged_into_user_id IS NULL
         AND (l.order_id IS NULL OR o.status='confirmed')
         AND (l.kind<>'draw' OR p.draws)
         AND (l.kind<>'expiry' OR (p.reminders AND s.paid_until=l.expected_end AND s.user_id=u.user_id
@@ -73,11 +74,15 @@ async def deliver(pool,send):
         state,error,delay="skipped",None,0
         if row["eligible"]:
             message=row["body"]
+            if row["kind"]=="paid" and row["order_provider"]=="test":
+                action={"grant":"Подписка оформлена","renew":"Подписка продлена",
+                        "upgrade":"Лимит устройств увеличен","trial":"Пробный доступ подключён"}
+                message=action[row["order_operation"]]+". Тестовая оплата без списания денег."
             if row["kind"]=="paid" and row["tickets"]:
                 message+=f" Билетов начислено: {row['tickets']}."
             try:
                 async with limit,asyncio.timeout(10):
-                    await send(row["tg_id"],message)
+                    sent=await send(row["tg_id"],message)
                 state="sent"
             except TelegramForbiddenError:
                 state,error="blocked","403"
@@ -87,6 +92,8 @@ async def deliver(pool,send):
             except Exception as exc:
                 state,error="uncertain",type(exc).__name__
         async with pool.acquire(timeout=3) as c,c.transaction():
+            if state=="sent":
+                await bot_phrases.note_message(c,row["tg_id"],getattr(sent,"message_id",None))
             if state=="blocked":
                 await c.execute("UPDATE telegram_chats SET blocked=true WHERE tg_id=$1",row["tg_id"])
             await c.execute("""UPDATE telegram_notices SET state=$2,error=$3,due=now()+make_interval(secs=>$4)
@@ -105,24 +112,41 @@ async def deliver(pool,send):
     return report
 
 
+async def rates(ctx):
+    from stores import star_rates
+    return await star_rates.refresh(ctx["pool"])
+
+
 async def schedule(ctx):
     await prepare(ctx["pool"])
 
 
 async def dispatch(ctx):
-    return await deliver(ctx["pool"],ctx["bot"].send_message)
+    from bot.tg_session import make_bot
+    token = config.BOT_TOKEN
+    bot = ctx.get("bot")
+    if bot and bot.token != token:
+        await bot.session.close()
+        ctx["bot"] = bot = None
+    if not token:
+        return {}
+    if not bot:
+        ctx["bot"] = bot = await make_bot(token)
+    return await deliver(ctx["pool"], bot.send_message)
 
 
 async def start(ctx):
-    from bot.tg_session import make_bot
-    if os.getenv("IMPERIA_TELEGRAM_DELIVERY")!="1" or not config.BOT_TOKEN:
+    if os.getenv("IMPERIA_TELEGRAM_DELIVERY")!="1":
         raise RuntimeError("Telegram delivery is disabled")
+    ctx["profiles"] = await runtime_services.start()
     ctx["pool"]=await db.get_pool()
-    ctx["bot"]=await make_bot(config.BOT_TOKEN)
+    ctx["bot"]=None
 
 
 async def stop(ctx):
-    await ctx["bot"].session.close()
+    if ctx.get("bot"):
+        await ctx["bot"].session.close()
+    await runtime_services.stop(ctx.get("profiles"))
     await db.close_pool()
 
 
@@ -132,7 +156,8 @@ class WorkerSettings:
     redis_settings=arq_client._redis_settings()
     health_check_key=queue_name+":health"
     health_check_interval=5
-    cron_jobs=[cron(schedule,second={0,15,30,45},unique=True),
+    cron_jobs=[cron(rates,minute=set(range(0,60,5)),second=0,run_at_startup=True,unique=True),
+               cron(schedule,second={0,15,30,45},unique=True),
                cron(dispatch,second=set(range(60)),unique=True)]
     max_jobs=2
     max_tries=1

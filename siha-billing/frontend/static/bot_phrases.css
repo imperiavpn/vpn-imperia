@@ -1,0 +1,29 @@
+#bot-phrases{max-width:1180px;color:#e5edf7;font-size:14px}
+#bot-phrases .bp-line{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+#bot-phrases h2{font-size:21px;font-weight:650;margin-right:auto}
+#bot-phrases h3{font-size:16px;font-weight:650}
+#bot-phrases .bp-columns{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(345px,100%),1fr));gap:16px;align-items:start}
+#bot-phrases .bp-panel,#bot-phrases .bp-dialog{background:#192434;border:1px solid #344257;padding:18px;border-radius:16px;color:inherit;min-width:0}
+#bot-phrases .bp-info,#bot-phrases .bp-empty{font-size:13px;line-height:1.55;color:#a6b8ce;margin:10px 0 16px}
+#bot-phrases .bp-empty{padding:24px 0;text-align:center;border-top:1px solid #304055}
+#bot-phrases ul{padding:0;margin:12px 0 0;list-style:none;overflow-y:auto;max-height:68vh;scrollbar-width:thin}
+#bot-phrases li{padding:14px 5px 14px 0;border-top:1px solid #304055}
+#bot-phrases .bp-phrase{overflow-wrap:anywhere;white-space:pre-wrap;min-width:0;flex:1;font-size:15px;unicode-bidi:plaintext}
+#bot-phrases .bp-caption{font-size:13px;line-height:1.55;color:#b1c6df;margin:4px 0 10px}
+#bot-phrases .bp-badge{border-radius:8px;font-variant-numeric:tabular-nums;background:#113d40;color:#86e2d2;padding:3px 9px;font-weight:600;white-space:nowrap}
+#bot-phrases .bp-button{cursor:pointer;background:#2c3d56;color:#e8effb;border:0;border-radius:9px;min-height:36px;padding:7px 12px;font:550 13px/1.35 system-ui}
+#bot-phrases .bp-button:hover{filter:brightness(1.15)}
+#bot-phrases .bp-button:disabled{opacity:.55;cursor:default}
+#bot-phrases .bp-remove{color:#f5a6ad;background:transparent}
+#bot-phrases .bp-danger{background:#772e3d;color:#fff}
+#bot-phrases .bp-main{background:#79e0ca;color:#0d2430}
+#bot-phrases .bp-pages{padding-top:12px;justify-content:space-between;font-size:13px}
+#bot-phrases .bp-dialog{width:min(420px,94vw);max-height:90dvh;margin:auto}
+#bot-phrases .bp-dialog::backdrop{background:#030813b8;backdrop-filter:blur(4px)}
+#bot-phrases form{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+#bot-phrases form .bp-line{justify-content:flex-end}
+#bot-phrases :is(select,input){display:block;font:inherit;width:100%;margin-top:7px;min-height:42px;padding:0 10px;color:inherit;background:#0d1624;border:1px solid #41506a;border-radius:9px}
+#bot-phrases .bp-error{color:#f5a6ad;overflow-wrap:anywhere}
+#bot-phrases .bp-error:empty{display:none}
+#bot-phrases :focus-visible{outline:2px solid #79e0ca;outline-offset:2px}
+@media(max-width:540px){#bot-phrases .bp-panel{padding:12px}#bot-phrases h2{width:100%}#bot-phrases .bp-button{padding:7px 9px}}

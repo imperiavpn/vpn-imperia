@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
-from core import db
+from core import db, runtime_services
 from stores import payments, pricing, raffle, referrals, subscriptions as subs
 from stores.pricing import Invalid
 from stores.subscriptions import audit, encode, unpack
@@ -81,18 +81,54 @@ def present(row):
     return {k:row[k] for k in ("id","status","total","external","reserved","expires_at","error_code")}
 
 
-async def available_methods(c,channel):
-    rows=await c.fetch("""SELECT settings FROM payment_methods
-        WHERE (settings->>'enabled')::boolean AND (settings->>$1::text)::boolean
-        ORDER BY position""",channel)
-    methods=[unpack(r["settings"]) for r in rows]
-    return [m for m in methods if m["provider"]!="stars" or channel=="bot"]
+CHANNELS = ("site", "bot", "mini")
 
 
-def quote_identity(result, cfg):
+class MethodForbidden(Invalid):
+    def __init__(self):
+        super().__init__("Этот способ оплаты недоступен.")
+
+
+async def available_methods(c,channel,uid=None,*,requested=None):
+    if channel not in CHANNELS:
+        raise Invalid("Неизвестный канал оплаты.")
+    # Read the linked Telegram identity from PostgreSQL, never from the client or a cached quote.
+    rows=await c.fetch("""SELECT settings,
+          CASE WHEN settings->>'provider'='test' THEN
+              (SELECT tg_id FROM users WHERE user_id=$2 AND NOT is_deleted
+               AND merged_into_user_id IS NULL) END AS linked_tg
+        FROM payment_methods
+        WHERE settings->>'provider'='test' OR
+          ((settings->>'enabled')::boolean AND COALESCE((settings->>$1::text)::boolean,
+               CASE WHEN $1::text='mini' THEN (settings->>'bot')::boolean ELSE false END))
+        ORDER BY position""",channel,uid,timeout=4)
+    methods=[]
+    for r in rows:
+        m=unpack(r["settings"])
+        if m["provider"]=="test":
+            accounts=m.pop("account_ids",[])
+            telegram=m.pop("telegram_ids",[])
+            allowed=(uid is not None and m.get("enabled") is True and m.get(channel) is True and
+                     ((isinstance(accounts,list) and str(uid) in accounts) or
+                      (isinstance(telegram,list) and r["linked_tg"] and str(r["linked_tg"]) in telegram)))
+            if not allowed:
+                if requested and m["id"]==requested.strip().lower():
+                    raise MethodForbidden()
+                continue
+        methods.append(m)
+    if any(m["provider"]=="stars" for m in methods):
+        from stores import star_rates
+        applied=await c.fetchval("SELECT applied FROM telegram_star_rates WHERE id=1",timeout=3)
+        methods=[star_rates.resolve(m,applied) if m["provider"]=="stars" else m for m in methods]
+    return methods
+
+
+def quote_identity(result, cfg, methods, channel):
     import hashlib
     plan,tier,revision,terms,due,info = result
-    fields=(plan,tier,revision,terms,str(due),{k:v for k,v in info.items() if k!="at"},cfg["order_ttl_minutes"],cfg["ticket_step"])
+    fields=(plan,tier,revision,terms,str(due),{k:v for k,v in info.items() if k!="at"},
+            cfg["order_ttl_minutes"],cfg["ticket_step"],channel,
+            [(m["id"],m["provider"],m["code"],m.get("rub_per_star")) for m in methods])
     return hashlib.sha256(encode(fields).encode()).hexdigest()
 
 
@@ -100,12 +136,17 @@ async def create(pool,uid,p,*,send=None,channel="site",expected=None):
     if send is None and not providers_enabled():
         raise Invalid("Внешние платежи на этом стенде отключены.")
     method=None
-    if channel not in ("site","bot"):
+    if channel not in CHANNELS:
         raise Invalid("Неизвестный канал оплаты.")
     req=p.model_dump(mode="json")
     async with pool.acquire(timeout=5) as c, c.transaction():
         await c.execute("SET LOCAL lock_timeout='4s'; SET LOCAL statement_timeout='10s'")
         await db.lock_user(c,uid)
+        choices=None
+        if expected is not None or send is None:
+            # Serialize permission changes with checkout. A quote never grants access.
+            await c.fetchval("SELECT revision FROM project_settings WHERE section='payments' FOR SHARE")
+            choices=await available_methods(c,channel,uid,requested=p.method)
         prior=await c.fetchrow("""
             SELECT o.*,p.payment_url FROM orders o JOIN payments p ON p.id=o.payment_id
             WHERE o.request_id=$1
@@ -113,7 +154,7 @@ async def create(pool,uid,p,*,send=None,channel="site",expected=None):
         if prior:
             if prior["user_id"]!=uid or unpack(prior["request"])!=req:
                 raise Invalid("Этот запрос уже использован.")
-            return dict(present(prior),payment_url=prior["payment_url"] if prior["status"]=="pending" else None)
+            return await present_order(c,prior,channel)
         u=await c.fetchrow("""
             SELECT u.invited_by,i.is_partner FROM users u LEFT JOIN users i ON i.user_id=u.invited_by
             WHERE u.user_id=$1 AND NOT u.is_deleted AND NOT u.is_frozen AND NOT u.is_chargeback_banned
@@ -123,7 +164,7 @@ async def create(pool,uid,p,*,send=None,channel="site",expected=None):
             raise Invalid("Аккаунт недоступен.")
         cfg=await c.fetchrow("SELECT * FROM billing_settings WHERE id=1 FOR SHARE")
         result=await price(c,uid,p)
-        if expected is not None and quote_identity(result,cfg)!=expected:
+        if expected is not None and quote_identity(result,cfg,choices,channel)!=expected:
             raise Invalid("Цена или условия изменились. Подтвердите новый расчёт.")
         plan,tier,rev,terms,due,quote=result
         if due>Decimal("9999999999.99"):
@@ -133,26 +174,40 @@ async def create(pool,uid,p,*,send=None,channel="site",expected=None):
         if p.referral and (not cfg["allow_referral_spend"] or
                            (cfg["block_spend_during_draw"] and await raffle.current(c))):
             raise Invalid("Оплата реферальными средствами сейчас запрещена.")
-        policy=dict(inviter=u["invited_by"],partner=bool(u["is_partner"]),partner_percent=cfg["partner_percent"],
+        policy=dict(channel=channel,inviter=u["invited_by"],partner=bool(u["is_partner"]),partner_percent=cfg["partner_percent"],
                     enabled=cfg["referral_enabled"],bonus=cfg["first_bonus"],threshold=cfg["first_threshold"],
                     percent=cfg["referral_percent"],quote=quote,ttl=cfg["order_ttl_minutes"],ticket_step=cfg["ticket_step"])
         oid=uuid4()
         external=due-p.referral
+        if choices is None:
+            choices=payments.enabled_methods(channel) if p.method else []
+        method=payments.method_by_id(choices,p.method) if p.method else next(iter(choices),None)
+        if p.referral and p.method and method and method["provider"]=="test":
+            raise Invalid("Тестовая оплата не списывает реферальные средства.")
         if not external:
             provider="referral"
         else:
             if expected is not None and not p.method:
                 raise Invalid("Выберите способ оплаты.")
-            if send is None or expected is not None:
-                choices=await available_methods(c,channel)
-            else:
-                choices=payments.enabled_methods(channel) if p.method else []
-            method=payments.method_by_id(choices,p.method) if p.method else next(iter(choices),None)
             if (not method and (send is None or p.method or expected is not None)) or (method and method.get("provider") not in payments.PROVIDERS):
                 raise Invalid("Этот способ оплаты недоступен.")
             provider=payments.method_provider(method)
-            if provider=="stars" and (channel!="bot" or send is None):
-                raise Invalid("Оплата звёздами доступна в Telegram.")
+            if provider=="test":
+                if not p.method or expected is None:
+                    raise MethodForbidden()
+                policy.update(inviter=None,partner=False,enabled=False)
+            if method:
+                policy["method_id"]=method["id"]
+                policy["method_code"]=method.get("code")
+            if provider!="test" and expected is not None and runtime_services.managed() and not runtime_services.profile(
+                    "bot" if provider=="stars" else provider):
+                raise Invalid("Платёжный сервис пока не подключён. Выберите другой способ оплаты.")
+            if provider=="stars":
+                policy["stars"]={k:method[k] for k in ("rate_num","rate_den","rub_per_star") if k in method}
+                if send is None:
+                    from bot.stars import web_invoice
+                    from functools import partial
+                    send=partial(web_invoice,pool)
         payment=await c.fetchval("""
             INSERT INTO payments(user_id,provider,amount,status,meta) VALUES($1,$2,$3,'creating',$4::jsonb) RETURNING id
         """,uid,provider,external,encode({"order_id":str(oid)}))
@@ -168,6 +223,13 @@ async def create(pool,uid,p,*,send=None,channel="site",expected=None):
         if p.referral:
             await referrals.change(c,oid,uid,"reserve",-p.referral,p.referral)
         await audit(c,"client","order.create",str(oid),dict(uid=uid,total=due,external=external,provider=provider))
+        if provider=="test":
+            # No gateway or asynchronous callback. Commit the order, access, tickets and
+            # notification together or roll everything back, including the request ID.
+            await c.execute("UPDATE payments SET provider_payment_id=$2 WHERE id=$1",payment,"test:"+str(oid))
+            await _fulfill(c,row,"test")
+            confirmed=await c.fetchrow("SELECT * FROM orders WHERE id=$1",oid)
+            return dict(present(confirmed),payment_url=None,provider="test")
     # Both rows and the hold are durable before the first byte leaves this process.
     if not external:
         await settle(pool,provider,"confirmed",external,oid=oid,source="internal")
@@ -199,16 +261,29 @@ async def create(pool,uid,p,*,send=None,channel="site",expected=None):
                 if locked["status"]=="creating":
                     await c.execute("UPDATE payments SET provider_payment_id=$2,payment_url=$3 WHERE id=$1",payment,tx,link)
                     await transition(c,locked,"pending","create")
-    return await read(pool,uid,oid)
+    return await read(pool,uid,oid,channel=channel)
 
 
-async def read(pool,uid,oid):
+async def present_order(c,row,channel):
+    url = row["payment_url"] if row["status"]=="pending" else None
+    if url:
+        policy=unpack(row["policy"])
+        method_id=policy.get("method_id") or unpack(row["request"]).get("method")
+        if method_id:
+            method=payments.method_by_id(await available_methods(c,channel),method_id)
+            if (not method or method["provider"]!=row["provider"] or
+                    policy.get("method_code",method.get("code"))!=method.get("code")):
+                url=None
+    return dict(present(row),payment_url=url,provider=row["provider"])
+
+
+async def read(pool,uid,oid,*,channel="site"):
     async with pool.acquire(timeout=5) as c:
         row=await c.fetchrow("""SELECT o.*,p.payment_url FROM orders o JOIN payments p ON o.payment_id=p.id
                                WHERE o.id=$1 AND o.user_id=$2""",oid,uid)
         if not row:
             raise Invalid("Заказ не найден.")
-        return dict(present(row),payment_url=row["payment_url"] if row["status"]=="pending" else None)
+        return await present_order(c,row,channel)
 
 
 async def lock_order(c,oid):
@@ -248,6 +323,8 @@ async def settle(pool,provider,status,amount,*,tx=None,oid=None,source="webhook"
         o=await lock_order(c,oid)
         if provider!=o["provider"] or (o["tx"] and o["tx"]!=tx and not (provider=="lava" and not tx)):
             raise Invalid("Провайдер или транзакция не совпадают.")
+        if provider=="test" and status not in REVERSED:
+            raise Invalid("Тестовый заказ не принимает внешние подтверждения.")
         if amount is None or Decimal(str(amount))!=o["external"]:
             raise Invalid("Не совпала сумма платежа.")
         if provider!="referral" and not tx and provider!="lava":
@@ -288,18 +365,24 @@ async def settle(pool,provider,status,amount,*,tx=None,oid=None,source="webhook"
         if o["expired"]:
             await referrals.finish(c,o,False)
             return await transition(c,o,"review",source,"late_payment")
-        await subs.execute(c,uid=o["user_id"],actor="billing",operation=o["operation"],request_id=oid,
-                           plan_id=o["plan_id"],sid=o["subscription_id"],tier=o["tier"],revision=o["revision"],
-                           settlement=o["total"],snapshot=unpack(o["terms"]),policy=unpack(o["policy"])["quote"])
-        await c.execute("""INSERT INTO order_fulfillments(order_id,subscription_id,result)
-                           SELECT request_id,subscription_id,result FROM subscription_actions WHERE request_id=$1""",oid)
-        await referrals.finish(c,o,True)
+        return await _fulfill(c,o,source)
+
+
+async def _fulfill(c,o,source):
+    oid=o["id"]
+    await subs.execute(c,uid=o["user_id"],actor="billing",operation=o["operation"],request_id=oid,
+                       plan_id=o["plan_id"],sid=o["subscription_id"],tier=o["tier"],revision=o["revision"],
+                       settlement=o["total"],snapshot=unpack(o["terms"]),policy=unpack(o["policy"])["quote"])
+    await c.execute("""INSERT INTO order_fulfillments(order_id,subscription_id,result)
+                       SELECT request_id,subscription_id,result FROM subscription_actions WHERE request_id=$1""",oid)
+    await referrals.finish(c,o,True)
+    if o["provider"]!="test":
         await referrals.reward(c,o)
-        await transition(c,o,"confirmed",source)
-        draw=await raffle.current(c)
-        if draw:
-            await raffle.allocate(c,draw,source,oid)
-        return "confirmed"
+    await transition(c,o,"confirmed",source)
+    draw=await raffle.current(c)
+    if draw:
+        await raffle.allocate(c,draw,source,oid)
+    return "confirmed"
 
 def map_status(provider,status):
     key=str(status or "").strip().lower()
@@ -329,7 +412,7 @@ async def callback(pool,provider,raw,headers):
             valid=await asyncio.to_thread(payments.verify_callback_headers,headers)
         else:
             valid=await asyncio.to_thread(lambda: payments.verify_lava_signature(
-                headers,text,(config.LAVA_WEBHOOK_SECRET,config.LAVA_SECRET_KEY)))
+                headers,text,(config.LAVA_WEBHOOK_SECRET,)))
         if not valid:
             await payments.journal_webhook(provider,"Неверная подпись",level="warning")
             return 401

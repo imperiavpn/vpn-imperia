@@ -1,0 +1,36 @@
+[Unit]
+Description=VPN Imperia selective integration credentials
+After=local-fs.target
+StartLimitIntervalSec=0
+
+[Service]
+User=imperiabase
+Group=imperiabase
+WorkingDirectory=/srv/imperia-base/repo/siha-billing
+Environment=TZ=UTC PYTHONDONTWRITEBYTECODE=1
+Restart=always
+RestartSec=5
+TimeoutStopSec=35
+UMask=0077
+NoNewPrivileges=true
+LimitCORE=0
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectProc=invisible
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+InaccessiblePaths=-/srv/imperia-admin -/opt/vpn-imperia -/srv/imperia-base/repo/.git -/srv/imperia-base/client62 -/srv/imperia-base/subscriptions-qa
+Environment=IMPERIA_OWNER_DIR=/var/lib/imperia-owner
+RuntimeDirectory=imperia-integrations
+RuntimeDirectoryMode=0700
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ExecStart=/srv/imperia-base/venv/bin/python -B -m core.runtime_services
+
+[Install]
+WantedBy=multi-user.target

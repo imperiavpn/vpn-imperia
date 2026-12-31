@@ -9,6 +9,9 @@ export const store=storage();
 const web=window.Telegram?.WebApp;
 const params=new URLSearchParams(location.hash.slice(1));
 let raw=web?.initData||params.get('tgWebAppData');
+// A navigation hint only. Session authorization always uses signed initData.
+export const startDoc=web?.initDataUnsafe?.start_param||new URLSearchParams(raw||'').get('start_param')
+  ||new URLSearchParams(location.search).get('tgWebAppStartParam');
 const key='imperia.tg.session';
 let token=store.getItem(key);
 export const mini=!!(raw||token||params.has('tgWebAppPlatform'));
@@ -17,6 +20,13 @@ export function setToken(value){
 }
 export function headers(){
   return token?{Authorization:'Bearer '+token}:{};
+}
+export function openInvoice(url){
+  const invoice=new URL(url);
+  const match=invoice.pathname.match(/^\/(?:\$|invoice\/)([a-zA-Z0-9_-]+)$/);
+  if(invoice.origin!=='https://t.me'||!match)throw Error('Не удалось открыть счёт Telegram.');
+  if(web?.openInvoice)web.openInvoice(url);
+  else post('web_app_open_invoice',{slug:match[1]});
 }
 export function openBrowser(url){
   if(web?.openLink)web.openLink(url);

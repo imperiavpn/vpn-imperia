@@ -42,7 +42,7 @@ window.ProjectSettings = (() => {
     }
   }
   async function api(key,body){
-    const res=await fetch('/admin/api/project/'+key,{cache:'no-store',signal:AbortSignal.timeout(16000),
+    const res=await fetch('/admin/api/project/'+key,{cache:'no-store',signal:AbortSignal.timeout(key==='turnstile'?38000:16000),
       ...(body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});
     const result=await res.json();
     if(!res.ok||result.status!=='ok')throw Error(result.msg||'Не удалось подтвердить операцию.');
@@ -94,6 +94,87 @@ window.ProjectSettings = (() => {
     if(data[key])col.append(btn('Вернуть эмблему',()=>{data[key]='';refresh();}));
     parent.append(col);
   }
+  function mailPenalties(parent){
+    const area=node('section','','pe-penalties'),bar=node('div','','pe-actions'),rows=node('div'),paging=node('div','','pe-actions');
+    const status=note('');status.setAttribute('role','status');
+    let page=1,loading=false;
+    const refresh=btn('Обновить',()=>load(page));
+    bar.append(node('h4','Штрафы и блокировки почты'),refresh);
+    area.append(bar,note('Здесь видны адреса с тремя и более кодами подряд без подтверждения. Сброс сохраняет базовую паузу и не меняет лимит IP.'),rows,paging,status);
+    parent.append(area);
+    const report=(msg,error=false)=>{status.className=error?'pe-error':'pe-ok';status.textContent=msg;};
+    function entry(item){
+      const row=node('div','','pe-mail-row'),info=node('div');
+      const when=window.ImperiaTime?.format(item.until)||new Date(item.until).toLocaleString();
+      const state=item.banned?'Отправка заблокирована':item.waiting?'Пауза до '+when:'Следующий запрос доступен';
+      info.append(node('strong',item.email),note('Без подтверждения подряд · '+item.count),
+        node('div',state,item.banned?'pe-error':'pe-missing'));
+      const actions=node('div','','pe-actions');
+      const clear=btn('Снять блокировку / сбросить штраф',()=>{
+        const yes=btn('Сбросить',async()=>{
+          if(loading)return;
+          area.inert=true;loading=true;
+          try{
+            await api('mail-penalties',{action:'reset',email:item.email,revision:item.revision});
+          }catch(e){report(errorText(e),true);return;}
+          finally{loading=false;area.inert=false;}
+          await load(page>1&&rows.childElementCount===1?page-1:page,'Штраф сброшен.');
+        });
+        actions.replaceChildren(note('Сбросить штраф для этого адреса?'),yes,btn('Отмена',()=>actions.replaceChildren(clear)));
+        yes.focus();
+      });
+      actions.append(clear);row.append(info,actions);return row;
+    }
+    async function load(next,message=''){
+      if(loading)return;
+      loading=true;refresh.disabled=true;report('Загружаем…');
+      try{
+        const data=await api('mail-penalties?page='+next);
+        if(!area.isConnected)return;
+        page=data.page;
+        rows.replaceChildren(...data.items.map(entry));paging.replaceChildren();
+        if(!data.items.length)rows.append(note('Оштрафованных адресов нет.'));
+        if(page>1)paging.append(btn('Назад',()=>load(page-1)));
+        if(page>1||data.more)paging.append(note('Страница '+page));
+        if(data.more)paging.append(btn('Далее',()=>load(page+1)));
+        report(message);
+      }catch(e){report(errorText(e),true);}
+      finally{loading=false;refresh.disabled=false;}
+    }
+    load(1);
+  }
+  function challengeSettings(host,meta){
+    const card=box(host,'Cloudflare Turnstile · Я человек');
+    const render=(text='')=>{
+      card.replaceChildren(node('h3','Cloudflare Turnstile · Я человек'));
+      const info=meta.turnstile||{},form={enabled:!!info.enabled,sitekey:info.sitekey||'',secret:''};
+      card.append(note((info.domain?info.domain+' · ':'')+(form.enabled?'Проверка включена':'Проверка выключена')+
+        '. Защищает вход по паролю, регистрацию и отправку кодов. Эти настройки сохраняются отдельно.'));
+      const state=node('p',text,'pe-ok');state.setAttribute('role','status');
+      const fields=grid(card);
+      field(fields,form,'sitekey','Site Key','Публичный ключ виджета для домена проекта. Заполнится автоматически при создании.');
+      const secret=field(fields,form,'secret','Secret Key','Секретный ключ проверки. Хранится в systemd-creds. Оставьте пустым, чтобы сохранить прежний ключ.','password');
+      secret.autocomplete='new-password';
+      secret.placeholder=info.has_secret?'•••••••• · сохранён':'Введите ключ';
+      check(card,form,'enabled','Включить Turnstile','Проверять запросы через Cloudflare перед входом и отправкой письма. Если выключено, действуют лимиты без виджета.');
+      const execute=async action=>{
+        if(card.inert)return;
+        card.inert=true;state.className='pe-note';state.textContent='Проверяем настройки…';
+        try{
+          const reply=await api('turnstile',action==='create'?{action}:{action,...form});
+          meta.turnstile=reply.turnstile;
+          render(action==='create'?(reply.turnstile.reused?'Подключён существующий виджет проекта.':'Виджет создан. Защита включена.'):'Настройки Turnstile сохранены.');
+        }catch(e){state.className='pe-error';state.textContent=errorText(e);}
+        finally{secret.value='';form.secret='';card.inert=false;}
+      };
+      const actions=node('div','','pe-actions');
+      if(!info.has_secret)actions.append(btn('Создать виджет Turnstile в Cloudflare',()=>execute('create')));
+      actions.append(btn('Сохранить Turnstile',()=>execute('save')));
+      card.append(actions,state);
+      if(!info.has_secret)card.append(note('Сначала проверим виджеты по имени проекта и точному домену. Если своего нет, создадим отдельный. Чужие виджеты не меняются. Нужны права Turnstile → Read/Edit. Подключение включит защиту.'));
+    };
+    render();
+  }
   function project(ctx){
     const {host,data:d,meta,draw,report}=ctx;
     const groups=[
@@ -139,6 +220,44 @@ window.ProjectSettings = (() => {
         g.querySelector('input').addEventListener('input',()=>{ctx.confirm.checked=false;});
       }
     }
+    const policy=d.auth_policy??=structuredClone(meta.auth_defaults);
+    const security=box(host,'Авторизация и безопасность');
+    security.append(note('Требования действуют при регистрации и смене пароля. По уже установленному паролю можно войти как прежде.'));
+    const rules=grid(security);
+    field(rules,policy,'min_length','Минимальная длина пароля','От 1 до 72 символов. По умолчанию 8. Пробелы запрещены при любой длине.','number');
+    check(rules,policy,'latin','Только английские буквы и цифры','Ограничивает алфавит английскими буквами и цифрами. Если нужен спецсимвол, разрешены и знаки английской клавиатуры. При выключении можно использовать другие языки.');
+    check(rules,policy,'numeric_only','Разрешить пароль только из цифр','Исключение из правил состава. Если включено, достаточно цифр и минимальной длины. Клиент увидит предупреждение. Если выключено, пароль только из цифр запрещён.');
+    for(const [key,title,what] of [['upper','Заглавная буква','заглавную букву'],['lower','Строчная буква','строчную букву'],
+        ['digit','Цифра','цифру'],['special','Спецсимвол','спецсимвол, например ! или #']])
+      check(rules,policy,key,title,'Пароль должен содержать хотя бы один такой знак — '+what+'. Если выключено, требование снимается.');
+    security.append(node('h3','Защита от спама кодами'),note('Код действует 6 минут. Неподтверждённые письма увеличивают паузу для IP до 3, 10 и 30 минут, затем до 2, 12 и 24 часов. Подтверждение последнего кода снимает штраф.'));
+    const limits=grid(security);
+    field(limits,policy,'email_pause','Пауза для почтового ящика, сек','Минимум 300 секунд (5 минут), максимум 86 400. Смена IP, псевдонимы через + и точки Gmail не снимают ограничение.','number');
+    field(limits,policy,'ip_pause','Базовая пауза для IP, сек','От 60 до 86 400 секунд. Смена почты не снимает ограничение. Повторный клик во время паузы её не продлевает.','number');
+    security.append(note('Для одного ящика первые 3 письма идут с базовой паузой. Затем пауза растёт до 10 минут, 30 минут, 1, 5, 10 и 24 часов. Если последний код не подтверждён, дальнейшие письма блокируются до ручного сброса.'));
+    mailPenalties(security);
+    const list=box(host,'Домены электронной почты');
+    list.append(note('Правила действуют также для поддоменов. Дополнительно работает встроенная проверка временной почты. Исключения можно добавить в разрешённые домены.'));
+    const twins=grid(list);
+    const denied=field(twins,policy,'denied','Запрещённые домены','Без @, через запятую или с новой строки. Пусто — только расширенная проверка. Удалённые начальные домены не вернутся при обновлении.','area',{lines:true});
+    field(twins,policy,'allowed','Разрешённые домены','Исключения из расширенного запрета. Более точное правило важнее. Уберите домен из списка запрещённых перед добавлением. Пусто — без исключений.','area',{lines:true});
+    const rows=node('div','','pe-denied'),count=note('');
+    function show(){
+      const domains=Array.from(new Set(denied.value.split(/[,\n]/).map(s=>s.trim().toLowerCase()).filter(Boolean)));
+      count.textContent='В списке запрета · '+domains.length;
+      rows.replaceChildren();
+      for(const name of domains){
+        const row=node('div','','pe-domain');
+        const remove=btn('×',()=>{
+          denied.value=domains.filter(d=>d!==name).join('\n');
+          denied.dispatchEvent(new Event('input'));
+        });
+        remove.setAttribute('aria-label','Удалить '+name);
+        row.append(node('span',name),remove);rows.append(row);
+      }
+    }
+    denied.addEventListener('input',show);list.append(count,rows);show();
+    challengeSettings(host,meta);
     host.append(ready);update();
   }
   function collection(ctx,parent,rows,make,render,add='Добавить',onRemove=null){
@@ -260,28 +379,77 @@ window.ProjectSettings = (() => {
     const {data,meta,host}=ctx;
     const sec=box(host,'Шлюзы и каналы');
     sec.append(note('Подключение и ключи провайдеров — в «Система → Интеграции / Сервисы». Каналы определяют доступность метода при оформлении.'));
-    collection(ctx,sec,data.methods,()=>({title:'',id:'',provider:'platega',code:'2',enabled:false,site:true,bot:true,icon:'',emoji:''}),(part,row)=>{
+    collection(ctx,sec,data.methods,()=>({title:'',id:'',provider:'platega',code:'2',enabled:false,site:true,bot:false,mini:false,icon:'',emoji:''}),(part,row)=>{
       const g=grid(part);
+      row.mini??=row.bot??true;
       field(g,row,'id','Код способа','Уникальный код до 24 символов. Используются строчные латинские буквы, цифры, дефис и подчёркивание.');
       field(g,row,'title','Название','Надпись на кнопке оплаты. Пустое значение недопустимо.');
       field(g,row,'provider','Платёжная система','Выберите подключённый шлюз. При смене проверьте способ оплаты.','select',
-        {options:{platega:'Platega',lava:'Lava',stars:'Telegram Stars'},change:()=>{
+        {options:{platega:'Platega',lava:'Lava',stars:'Telegram Stars',test:'Тестовая оплата'},change:()=>{
           row.code=meta.codes[row.provider][0][0];
-          if(row.provider==='stars'){row.site=false;row.bot=true;row.rub_per_star='';}
-          else delete row.rub_per_star;
+          if(row.provider==='test'){
+            Object.assign(row,{enabled:false,site:false,bot:false,mini:false,
+              title:'Тестовая оплата',telegram_ids:[],account_ids:[]});
+            if(!row.id)row.id='test';
+          }else{
+            delete row.telegram_ids;delete row.account_ids;
+          }
+          if(row.provider==='stars')Object.assign(row,{rate_mode:'auto',rub_per_star:'1.25',
+            star_usdt:'0.013',markup_pct:'5',threshold_pct:'4'});
+          else {
+            for(const k of ['rub_per_star','rate_mode','star_usdt','markup_pct','threshold_pct'])delete row[k];
+          }
           ctx.draw();
         }});
-      if(row.provider==='stars')field(g,row,'rub_per_star','Цена звезды в рублях','Сумму заказа делим на цену звезды и округляем вверх до целых Stars. Например, при 2 ₽ за звезду заказ на 99 ₽ стоит 50 Stars. Ноль недопустим.');
-      field(g,row,'code','Метод у провайдера','Фактический способ оплаты, который будет передан провайдеру.','select',
+      if(row.provider==='stars'){
+        const rates=meta.rates||{};
+        const value=x=>Number(String(x).replace(',','.'));
+        const display=x=>Number.isFinite(x)&&x>0?x.toLocaleString('ru-RU',{maximumFractionDigits:8}):'—';
+        const result=note('');
+        const update=()=>{
+          const manual=row.rate_mode==='manual';
+          const effective=manual?value(row.rub_per_star):rates.applied?
+            value(row.star_usdt)*Number(rates.applied)/(1+value(row.markup_pct)/100):1.25;
+          result.textContent='Рабочая цена звезды · '+display(effective)+' ₽'+
+            (manual?' · вручную':rates.applied?' · с учётом наценки':' · стартовая до первой котировки');
+        };
+        row.rate_mode??='manual';row.threshold_pct??='4';row.star_usdt??='0.013';row.markup_pct??='5';
+        field(g,row,'rate_mode','Расчёт цены Stars','При ручном режиме берётся итоговая цена звезды без дополнительной наценки. При автоматическом используется последняя принятая котировка Rapira.','select',
+          {options:{auto:'Автоматически · Rapira',manual:'Вручную'},change:()=>ctx.draw()});
+        field(g,row,'star_usdt','USDT за звезду','Расчётный эквивалент одной звезды. По умолчанию 0,013. Ноль недопустим.','text',{change:update});
+        field(g,row,'markup_pct','Наценка на счёт, %','Увеличивает число звёзд к оплате. Ноль отключает наценку. Округление всегда вверх.','text',{change:update});
+        field(g,row,'threshold_pct','Порог изменения, %','Курс применяется при отклонении строго больше порога от предыдущего принятого курса. При нуле учитывается каждое изменение.','text');
+        if(row.rate_mode==='manual')field(g,row,'rub_per_star','Ручная цена звезды, ₽','Итоговая цена 1 Star, больше нуля. Котировки продолжают обновляться для справки.','text',{change:update});
+        part.append(result);update();
+      }
+      if(row.provider==='test'){
+        for(const [key,name,hint] of [
+          ['telegram_ids','Разрешённые Telegram ID','Числовой ID Telegram, привязанного к аккаунту. Имя пользователя не подходит.'],
+          ['account_ids','Разрешённые ID аккаунтов','Внутренний ID из раздела «Клиенты → Пользователи». Это отдельный список от Telegram ID.']
+        ]){
+          const edit={value:(row[key]||[]).join('\n')};
+          const input=field(g,edit,'value',name,hint+' Введите ID через запятую или с новой строки. Достаточно совпадения в одном списке. Два пустых списка запрещают доступ всем.','area',
+            {change:el=>{row[key]=el.value.split(/[,\r\n]/).map(s=>s.trim()).filter(Boolean);}});
+          input.dataset.key=key;
+          input.placeholder='По одному ID в строке или через запятую';
+        }
+        part.append(note('Тест выдаёт настоящую подписку и билеты без списания денег. Выручка и вознаграждения не начисляются. Если оба списка пусты, доступ закрыт для всех.'));
+      }else field(g,row,'code','Метод у провайдера','Фактический способ оплаты, который будет передан провайдеру.','select',
         {options:Object.fromEntries(meta.codes[row.provider].map(([k,v])=>[k,v+' · '+k]))});
       field(g,row,'emoji','Эмодзи','Показывается при отсутствии картинки. Пусто — без эмодзи.');
       assetField(ctx,g,row,'icon','Значок способа','pay');
       check(g,row,'enabled','Включён','Выключенный метод не доступен ни в одном канале.');
-      if(row.provider!=='stars')check(g,row,'site','Сайт','Если снято, этот метод нельзя выбрать в веб-кабинете.');
-      check(g,row,'bot','Telegram-бот','Если снято, этот метод недоступен для заказа из бота.');
+      check(g,row,'site','Сайт','Показывать на сайте и в браузерном кабинете. При отключении способ скрыт только там.');
+      check(g,row,'bot','Бот','Показывать в чате с ботом. При отключении кнопка пропадёт из новых расчётов бота.');
+      check(g,row,'mini','Mini App','Показывать в кабинете внутри Telegram. Настройка не зависит от бота и сайта.');
     },'Способ оплаты');
     const stars=box(host,'Telegram Stars · XTR');
-    stars.append(note('Выключено. Курс в рублях и оплата с округлением вверх появятся на этапе №6.3.'));
+    const rates=meta.rates||{};
+    const fmt=n=>n?Number(n).toLocaleString('ru-RU',{maximumFractionDigits:8})+' ₽':'—';
+    stars.append(note('Rapira · USDT/RUB '+fmt(rates.latest)+' · применено '+fmt(rates.applied)+
+      (rates.quoted_at?' · '+ImperiaTime.format(rates.quoted_at,'full'):'')));
+    if(rates.failed_at)stars.append(note('Котировка недоступна. Сохраняется последний рабочий курс или стартовая цена 1,25 ₽.'));
+    stars.append(note('Telegram требует Stars для цифровых услуг в боте и Mini App. Другие способы могут привести к ограничениям со стороны Telegram. На сайте счёт в Stars открывается в Telegram.'));
   }
   const landingFields={
     hero:['eyebrow','title_line1','title_line2','subtitle','cta_primary','cta_secondary','marquee'],

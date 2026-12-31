@@ -80,7 +80,7 @@ async def user_has_paid(conn, user_id: int) -> bool:
     Индекс `idx_payments_user` → дёшево (EXISTS по user_id)."""
     return bool(await conn.fetchval(
         "SELECT EXISTS(SELECT 1 FROM payments "
-        "WHERE user_id = $1 AND status = 'confirmed')",
+        "WHERE user_id = $1 AND status = 'confirmed' AND provider IS DISTINCT FROM 'test')",
         int(user_id),
     ))
 
@@ -136,7 +136,7 @@ _SIDE_THEIRS = "theirs_or_route"
 # Человекочитаемое имя провайдера для логов/журнала/подсказок. ЧИСТАЯ (тест=бой).
 # Нужна, потому что текст сбоя раньше ВСЕГДА говорил «Platega» — и сбой LAVA в
 # «Журнале ошибок» админки читался как сбой Platega (боевая путаница дек-2026).
-_PROVIDER_LABELS = {"platega": "Platega", "lava": "LAVA", "stars": "Telegram Stars"}
+_PROVIDER_LABELS = {"platega": "Platega", "lava": "LAVA", "stars": "Telegram Stars", "test": "Тестовая оплата"}
 
 
 def method_provider(method: dict | None) -> str:
@@ -347,7 +347,7 @@ def _headers() -> dict[str, str]:
 # (2=СБП, 11=карта, 13=крипта — docs/integrations/platega-api.md), LAVA
 # называет словом (sbp/card/sber_pay/mir_pay/mir_card/lava_pay_in —
 # docs/integrations/lava-api.md).
-PROVIDERS = ("platega", "lava", "stars")
+PROVIDERS = ("platega", "lava", "stars", "test")
 
 _BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _METHODS_JSON = os.path.join(_BASE_DIR, "core", "payment_methods.json")
@@ -434,7 +434,7 @@ def parse_methods(raw: Any, *, only_enabled: bool = True) -> list[dict[str, Any]
         if not _METHOD_CODE_RE.fullmatch(code):
             continue
         enabled = bool(item.get("enabled", True))
-        if only_enabled and not enabled:
+        if only_enabled and (not enabled or provider=="test"):
             continue
         seen.add(mid)
         row: dict[str, Any] = {"id": mid, "title": title,
@@ -512,7 +512,7 @@ def load_methods(*, only_enabled: bool = True) -> list[dict[str, Any]]:
     from stores import project_settings
     if project_settings.revision():
         return [dict(row) for row in project_settings.current("payments")["methods"]
-                if not only_enabled or row["enabled"]]
+                if not only_enabled or (row["enabled"] and row.get("provider")!="test")]
     path = _methods_path()
     try:
         st = os.stat(path)
@@ -533,17 +533,19 @@ def load_methods(*, only_enabled: bool = True) -> list[dict[str, Any]]:
 
 def enabled_methods(channel="site") -> list[dict[str, Any]]:
     """Включённые способы оплаты (боевой путь зовёт именно её)."""
-    return [row for row in load_methods(only_enabled=True) if row.get(channel,True)]
+    return [row for row in load_methods(only_enabled=True)
+            if row.get(channel, row.get("bot", True) if channel == "mini" else True)]
 
 
 # Подсказка для редактора в админке: какие коды способов понимает провайдер.
 # Держим рядом с реестром (а не в JS), чтобы при добавлении провайдера
 # правился ОДИН файл. Источник — docs/integrations/{platega,lava}-api.md.
 PROVIDER_CODES: dict[str, list[tuple[str, str]]] = {
+    "test": [("test","Тестовая оплата")],
     "stars": [("xtr","Telegram Stars")],
     "platega": [("2", "СБП"), ("11", "Банковская карта"), ("13", "Криптовалюта"),
                 ("14", "SberPay"), ("12", "Карта (межд.)"), ("3", "ЕРИП (Беларусь)")],
-    "lava":    [("sbp", "СБП"), ("card", "Банковская карта"), ("sber_pay", "SberPay"),
+    "lava":    [("auto", "Выбор на странице LAVA"), ("sbp", "СБП"), ("card", "Банковская карта"), ("sber_pay", "SberPay"),
                 ("mir_pay", "Mir Pay"), ("mir_card", "Карта «Мир»"),
                 ("lava_pay_in", "Lava Pay-in")],
 }
@@ -782,7 +784,7 @@ def verify_lava_signature(headers: dict[str, str], raw_body: str,
         if got.lower().startswith("bearer "):
             got = got[7:].strip()
         for exp in valid:
-            if hmac.compare_digest(got.lower(), exp):
+            if got.isascii() and hmac.compare_digest(got.lower(), exp):
                 return True
     return False
 
@@ -846,7 +848,7 @@ def _prepare_invoice(*, user_id: int, amount: float, description: str | None,
     # Провайдер берётся ИЗ СПОСОБА (реестр core/payment_methods.json). Способ не
     # задан → Platega без метода (прежний /v2, форма выбора на их стороне).
     provider = method_provider(method)
-    if provider not in PROVIDERS or provider=="stars":
+    if provider not in PROVIDERS or provider in ("stars","test"):
         raise PaymentError(
             f"Провайдер «{provider}» ещё не подключён.",
             kind="provider_off", side=_SIDE_OURS,
@@ -860,7 +862,9 @@ def _prepare_invoice(*, user_id: int, amount: float, description: str | None,
             raise PaymentError("Укажите URL кабинета.",kind="not_configured",side=_SIDE_OURS)
         success = f"{base}/payment/success?order={payload}"
         failure = f"{base}/payment/failed?order={payload}"
-        if bot_return and project_settings.values()["bot_url"]:
+        if provider == "lava":
+            success = failure = base.rstrip("/") + "/cabinet"
+        elif bot_return and project_settings.values()["bot_url"]:
             success = failure = project_settings.values()["bot_url"]+"?start=pay_"+payload
     prov_label = provider_label(provider)
     order_id = ""
@@ -875,7 +879,7 @@ def _prepare_invoice(*, user_id: int, amount: float, description: str | None,
         order_id = payload or lava_order_id(user_id)
         body = lava_invoice_payload(
             user_id=user_id, amount=amount, shop_id=config.LAVA_SHOP_ID or "",
-            order_id=order_id, service=str((method or {}).get("code") or "") or None,
+            order_id=order_id, service=None if (method or {}).get("code") == "auto" else (method or {}).get("code") or None,
             hook_url=lava_hook_url(), success_url=success,
             fail_url=failure, comment=description,
             expire_min=expire_minutes or config.LAVA_INVOICE_EXPIRE_MIN)
@@ -1227,6 +1231,7 @@ def verify_callback_headers(headers: dict[str, str]) -> bool:
     # constant-time сравнение
     import hmac as _hmac
     return (
-        _hmac.compare_digest(incoming_merchant, config.PLATEGA_MERCHANT_ID or "")
+        incoming_merchant.isascii() and incoming_secret.isascii()
+        and _hmac.compare_digest(incoming_merchant, config.PLATEGA_MERCHANT_ID or "")
         and _hmac.compare_digest(incoming_secret, config.PLATEGA_API_KEY or "")
     )

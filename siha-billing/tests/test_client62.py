@@ -99,6 +99,12 @@ async def test_revocation_racing_full_and_lifeline(changed):
         assert (await lifeline.serve(pool,4,9,"generic","")).status_code==(404 if changed else 503)
 
 
+async def elapse_mail_limits(pool,seconds=301):
+    assert config.DB_NAME=="imperia_terms_test"
+    await pool.execute("""UPDATE verification_budget SET opened=opened-make_interval(secs=>$1),
+                       blocked_until=blocked_until-make_interval(secs=>$1)""",seconds)
+
+
 @pytest.fixture
 async def pool(monkeypatch):
     assert config.DB_NAME=="imperia_terms_test"
@@ -108,6 +114,7 @@ async def pool(monkeypatch):
         monkeypatch.setattr(ps,"_snapshot",{})
         async with p.acquire() as c:
             await customer_schema.migrate(c)
+            await c.execute("TRUNCATE verification_budget")  # isolated DB, reset virtual send clocks per test
         await ps.refresh(p)
         yield p
     finally:
@@ -146,7 +153,7 @@ async def test_one_time_two_channels_and_merge(pool):
     rid=UUID(result["id"])
     with pytest.raises(Invalid):
         await auth.complete(pool,"other",rid,result["mock"])
-    session=await auth.complete(pool,browser,rid,result["mock"])
+    session=await auth.complete(pool,browser,rid,result["mock"],accepted=True,password=uuid4().hex)
     with pytest.raises(Invalid):
         await auth.complete(pool,browser,rid,result["mock"])
     uid=await auth.session(pool,session)
@@ -154,18 +161,27 @@ async def test_one_time_two_channels_and_merge(pool):
     with patch.object(config,"BOT_USERNAME","test_bot"):
         login=await auth.begin(pool,"tg-browser","telegram","","")
         key=login["url"].partition("web_")[2]
+        from bot import imperial
+        await imperial.register(pool,tg,"")
+        await pool.execute("UPDATE users SET terms_accepted_at=now(),terms_source='bot' WHERE tg_id=$1",tg)
         otp=await auth.telegram_challenge(pool,key,tg)
         assert otp and not await auth.telegram_challenge(pool,key,tg)
         with pytest.raises(Invalid):
             await auth.complete(pool,browser,UUID(login["id"]),otp)
         other=await auth.complete(pool,"tg-browser",UUID(login["id"]),otp)
         assert uid!=await auth.session(pool,other)
-        challenge=await auth.merge(pool,uid,session,"begin",{},preview=mock)
+        from core import mail
+        delivery=AsyncMock()
+        with patch.object(mail,"send_verification_code",delivery):
+            challenge=await auth.merge(pool,uid,session,"begin",{})
+        delivery.assert_not_awaited()
+        assert challenge["channel"]=="telegram" and "mock" not in challenge
         ref=UUID(challenge["id"])
-        second=await auth.merge(pool,uid,session,"email",dict(id=ref,code=challenge["mock"]))
         from stores import account_merge
+        with pytest.raises(Invalid):
+            await auth.merge(pool,uid,other,"telegram",dict(id=ref,code="12345678"))
         async with pool.acquire() as c:
-            code=await account_merge.bot_challenge(c,second["url"].partition("link_")[2],tg)
+            code=await account_merge.bot_challenge(c,challenge["url"].partition("link_")[2],tg)
         review=await auth.merge(pool,uid,session,"telegram",dict(id=ref,code=code))
         assert review["revision"]
         await auth.merge(pool,uid,session,"confirm",dict(id=ref,revision=review["revision"]))
@@ -713,7 +729,7 @@ def test_decoy_has_complete_json_without_real_routes(kind):
     assert isinstance(profile["inbounds"],list) and "burstObservatory" not in profile
     label=base64.b64decode(resp.headers["profile-title"].split(":")[1],validate=True).decode()
     assert label==("Доступ ограничен" if kind!="generic" else title)
-    assert title in base64.b64decode(resp.headers["announce"].split(":")[1]).decode()
+    assert "announce" not in resp.headers
     if kind=="happ":
         assert resp.headers["subscription-ping-onopen-enabled"]=="0"
 

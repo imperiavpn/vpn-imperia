@@ -11,6 +11,7 @@ from core.time_utils import parse_instant
 from fastapi import APIRouter, Request
 
 from core import utils
+from stores import legal
 
 from api.admin._common import (
     _is_authed,
@@ -43,7 +44,9 @@ async def api_bot_message_save(request: Request):
         text = data.get("text", "")
         from stores.project_settings import text_field
         text_field(text, 16384)
-        async with request.app.state.db.acquire() as conn:
+        if data["key"] in legal.DOCUMENTS.values():
+            legal.render(text,web=False,commission="0")
+        async with request.app.state.db.acquire() as conn, conn.transaction():
             await bot_content.update_message(conn, data["key"], text)
             await audit_log.log_action(
                 conn, audit_log.admin_who(request),
@@ -65,8 +68,11 @@ async def api_bot_message_reset(request: Request):
     if not key:
         return {"status": "error", "msg": "Не указан ключ"}
     try:
-        async with request.app.state.db.acquire() as conn:
-            await bot_content.reset_message(conn, key)
+        async with request.app.state.db.acquire() as conn, conn.transaction():
+            if key in legal.DOCUMENTS.values():
+                await bot_content.update_message(conn,key,legal.default(key))
+            else:
+                await bot_content.reset_message(conn, key)
             await audit_log.log_action(
                 conn, audit_log.admin_who(request),
                 "bot.message.reset", target=f"key={key}",

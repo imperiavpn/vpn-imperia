@@ -181,7 +181,8 @@ class Guard:
             return fail(429)
         ua = headers.get("user-agent","")[:350]
         client=headers.get("x-client","").strip().lower()
-        if client in ("incy","happ") and xray_json.client_kind_from_ua(ua)=="generic":
+        from stores.monthly_traffic import CLIENT_LINKS
+        if client in CLIENT_LINKS and xray_json.client_kind_from_ua(ua)=="generic" and not ua.lower().startswith(client):
             ua=client+"/"+ua
         kind = xray_json.client_kind_from_ua(ua)
         variant = "generic+geo" if kind=="generic" and xray_json.ua_keeps_geo(ua) else kind

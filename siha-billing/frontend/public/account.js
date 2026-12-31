@@ -1,5 +1,5 @@
-import {headers,mini,setToken} from './telegram.js';
-import {google,e,box,p,note,img,btn,primary,modal,confirm,input,select,notify,api,copy,main,site,dlg,link,
+import {headers,mini,setToken,openInvoice,openBrowser} from './telegram.js';
+import {google,passwordFields,challenge,e,box,p,note,img,btn,primary,modal,confirm,input,select,notify,api,copy,main,site,dlg,link,
         devices,days,money,store,fail,guide,platform,proof,calculator,seal,chips,plural,copyText,motion,fieldset,currencyText,detectedOS,ticketMessage,tween} from './site.js';
 
 let data, index, tick, syncTimer, offset, poll, orderView, blockedView;
@@ -82,6 +82,8 @@ export async function checkout(params){
     for(const entry of price.methods){
       const option=btn(paymentIcon(entry),()=>{
         method=entry;
+        if(spend){spend.disabled=method.kind==='test';if(spend.disabled){spend.value='0';refreshTickets();}}
+        update();
         for(const other of tiles.children)other.setAttribute('aria-pressed',String(other===option));
       },'pay-option');
       option.setAttribute('aria-pressed',String(entry===method));
@@ -101,7 +103,9 @@ export async function checkout(params){
     const due=Number(price.total)-Number(spend?.value||0);
     proceed.disabled=ticketPending||due<0||(!method&&due>0);
     choices.disabled=due<=0;
-    const caption=due===0?'Подтвердить списание':'К оплате · '+money(Math.max(0,due));
+    const xtr = method?.kind==='stars' && Number(method.rub_per_star)>0;
+    const units = xtr ? starCount(due,method) : 0;
+    const caption=method?.kind==='test'?'Оплатить без списания':due===0?'Подтвердить списание':xtr?'К оплате · '+units+' ⭐':'К оплате · '+money(Math.max(0,due));
     proceed.classList.toggle('pay-single',single&&due>0);
     if(single&&due>0){
       const label=e('span','pay-caption',e('strong','',caption),e('span','pay-name',method.title));
@@ -132,8 +136,13 @@ export async function checkout(params){
     }
     update();
   };
-  if(spend)spend.oninput=refreshTickets;
+  if(spend){spend.oninput=refreshTickets;spend.disabled=method?.kind==='test';}
   update();body.append(proceed,ticketLine);
+}
+function starCount(due,method){
+  const denominator=100n*BigInt(method.rate_num);
+  const numerator=BigInt(Math.max(0,Math.round(due*100)))*BigInt(method.rate_den);
+  return ((numerator+denominator-1n)/denominator||1n).toString();
 }
 async function sendIntent(key,direct=false){
   let order;
@@ -145,7 +154,14 @@ async function sendIntent(key,direct=false){
   store.removeItem(key);
   if(direct&&!site.preview&&order.status==='pending'&&order.payment_url?.startsWith('https://')){
     history.replaceState(null,'','/cabinet?order='+encodeURIComponent(order.id));
-    location.assign(order.payment_url);
+    if(mini){
+      await showOrder(order.id);
+      if(order.provider==='stars')openInvoice(order.payment_url);
+      // External browser requests must originate from a fresh user gesture.
+    }else{
+      store.setItem('imperial.order',order.id);
+      location.assign(order.payment_url);
+    }
     return;
   }
   await showOrder(order.id);
@@ -167,16 +183,24 @@ export async function showOrder(id){
     if(orderView!==view||!dlg.open)return;
     const panel=box('stack',e('h3',r.status==='confirmed'?'ok':'',paymentStatus(r.status)),line('Сумма',money(r.total)),
       line('Бонусами',money(r.reserved)),line('К оплате',money(r.external)),note('№ '+r.id));
+    if(r.provider==='test'){
+      panel.replaceChildren(e('h3',r.status==='confirmed'?'ok':'',paymentStatus(r.status)),
+        note('Тестовая оплата без списания денег'),line('Сумма заказа',money(r.total)),note('№ '+r.id));
+    }
     if(r.status==='pending'){
       panel.append(note('Счёт до '+fmt(r.expires_at)));
       if(site.preview)panel.append(primary('Подтвердить тестовую оплату',async()=>{
         clearTimeout(poll);await api('preview-pay',{id});await draw();
       }));
+      else if(r.payment_url&&mini&&r.provider==='stars')panel.append(primary('Оплатить звёздами',()=>openInvoice(r.payment_url)));
+      else if(r.payment_url&&mini)panel.append(primary('Перейти к оплате',()=>openBrowser(r.payment_url)));
+      else if(r.payment_url&&r.provider==='stars')panel.append(link('Оплатить в Telegram',r.payment_url,'button primary'));
       else if(r.payment_url)panel.append(link('Перейти к оплате',r.payment_url,'button primary'));
     }
     panel.append(btn('Обновить статус',()=>{clearTimeout(poll);return draw();}),btn('В кабинет',()=>dlg.close()));
-    if(host.dataset.phase!==view+r.status){
-      host.dataset.phase=view+r.status;
+    const phase=view+r.status+Boolean(r.payment_url);
+    if(host.dataset.phase!==phase){
+      host.dataset.phase=phase;
       modal('Платёж',panel);
     }
     if(['creating','pending','unknown'].includes(r.status)){
@@ -580,7 +604,7 @@ function versioned(name,version){
   return [...left,...right].join(' ');
 }
 function identity(d){
-  const system=versioned(d.os,d.os_version).replace(/ (?=\d)/g,'\u00a0');
+  const system=(d.os_label||versioned(d.os,d.os_version)).replace(/ (?=\d)/g,'\u00a0');
   const app=versioned(d.app,d.app_version);
   const name=cleanLabel(d.name)||'Устройство № '+d.slot_num;
   return {name,system,app};
@@ -883,7 +907,7 @@ function passDetails(){
     plan.replaceChildren(...segments([s.name,s.days?days(s.days):null,devices(s.tier),s.price!=null?money(s.price):null]));
     message.hidden=!life&&!blocked;
     if(life)message.textContent=copyText('lifeline','Ограниченный доступ для продления.');
-    if(blocked)message.textContent=s.paused&&!s.forbidden?'Подписка приостановлена.':'Свяжитесь с поддержкой для проверки ограничения.';
+    if(blocked)message.textContent=s.month_exhausted?'Месячный лимит трафика исчерпан. Сброс 1-го числа в 00:00 UTC.':s.paused&&!s.forbidden?'Подписка приостановлена.':'Свяжитесь с поддержкой для проверки ограничения.';
     down.hidden=!s.next_tier;
     if(s.next_tier)pending.textContent='При продлении · '+devices(s.next_tier);
     sync.hidden=s.sync_state==='ready'||site.preview;
@@ -974,17 +998,33 @@ function promo(){
     [['','Новая подписка'],...(data.access||[]).filter(s=>!s.is_trial).map(s=>[s.id,'Подписка № '+s.number+' · '+s.name])]);
   a.append(primary('Применить',async()=>{await api('promo',{code:code.value,sid:Number(target.value)||null});await done('Промокод активирован.');}));
 }
+function passwordEditor(){
+  const title=data.owner.has_password?'Изменить пароль':'Установить пароль';
+  const a=modal(title,note(data.owner.password_email));
+  const fields=passwordFields(a),{first,repeat}=fields;
+  const save=primary('Сохранить пароль',async()=>{
+    const password=fields.value();
+    if(!password)return;
+    await api('set-password',{password});
+    first.value=repeat.value='';
+    data.owner.has_password=true;
+    modal('Пароль сохранён',p('Войти можно по паролю или по коду из письма.'),primary('К аккаунту',account));
+  });
+  repeat.onkeydown=ev=>{if(ev.key==='Enter')save.click();};
+  a.append(note('Остальные браузерные сеансы завершатся. Вход по коду останется доступен.'),save,btn('Отмена',account,'link'));
+}
 function account(){
-  const a=modal('Мой аккаунт',p(data.owner.email||'Аккаунт Telegram'),note(data.owner.telegram?'Telegram подключён':'Вход по почте'));
-  if(!data.owner.email||!data.owner.telegram){
+  const a=modal('Мой аккаунт',p(data.owner.email||data.owner.password_email||'Аккаунт Telegram'),note(data.owner.telegram?'Telegram подключён':'Вход по почте'));
+  if(data.owner.password_email){
+    a.append(btn(data.owner.has_password?'Изменить пароль':'Установить пароль',passwordEditor));
+  }
+  if(!(data.owner.password_email||data.owner.email)||!data.owner.telegram){
     a.append(btn('Объединить Telegram и почту',()=>merge()));
-    if(!data.owner.email)a.append(btn('Добавить новую почту',()=>{
-      const host=modal('Подтвердить адрес');
+    if(!data.owner.email&&!data.owner.password_email)a.append(btn('Добавить новую почту',()=>{
+      const host=modal('Подтвердить адрес',p('Укажите новую почту для входа в этот кабинет. На неё придёт одноразовый код.'));
       const email=input(host,'Новая почта','Для существующего аккаунта используйте объединение.',{type:'email'});
-      host.append(primary('Получить код',async()=>{
-        const r=await api('attach',{email:email.value});
-        proof(modal('Подтвердить почту'),r,'email',async code=>{const result=await api('attach-verify',{id:r.id,code});if(result.session)setToken(result.session);await done('Почта добавлена.');});
-      }));
+      const verify=challenge(host,'mail');
+      host.append(primary('Получить код',()=>attachEmail(email.value,verify)));
     }));
   }
   if(data.owner.google)a.append(note('Google подключён'));
@@ -1003,18 +1043,38 @@ function account(){
   }).catch(err=>{if(marker.isConnected){marker.hidden=false;marker.append(note(err.message));}});
   if(!mini)a.append(btn('Выйти',async()=>{await api('logout');store.clear();location.replace('/');}));
 }
+async function attachEmail(email,verify){
+  const r=await api('attach',{email,...verify()});
+  proof(modal('Подтвердить почту',p('Введите код из письма на '+email+'. Он действует 6 минут.')),r,'email',async code=>{
+    await api('attach-verify',{id:r.id,code});
+    await done('Почта добавлена.');
+  });
+}
 export function merge(address='',google_request=null){
-  const start=modal('Объединить аккаунты',p((address?'Этот профиль связан с отдельным кабинетом. ':'')+'Подтвердите почту и Telegram. Действующие подписки сохранят свои сроки.'+(mini?'':' После объединения потребуется новый вход.')));
-  const email=input(start,'Почта аккаунта','Используйте адрес существующей учётной записи.',{type:'email',value:address||data.owner.email||'',readOnly:!!(address||data.owner.email)});
-  start.append(primary('Получить код',async()=>{
-    const first=await api('merge',{step:'begin',email:email.value});
+  const own=data.owner.password_email||data.owner.email;
+  const start=modal('Объединить аккаунты',note('Подписки сохранят свои сроки. До объединения вы увидите результат.'));
+  const email=own?null:input(start,'Почта аккаунта','Если адрес свободен, его можно привязать к этому аккаунту.',
+    {type:'email',value:address,readOnly:!!address,required:true});
+  const verify=own?()=>({}):challenge(start,'mail');
+  start.append(primary(own?'Подтвердить Telegram':'Получить код',async()=>{
+    if(email&&!email.reportValidity())return;
+    const first=await api('merge',{step:'begin',email:email?.value||'',...verify()});
+    if(first.channel==='attach'){
+      const target=email.value;
+      const offer=modal('Привязать почту',p('Аккаунта с такой почтой нет. Хотите привязать эту почту к текущему аккаунту?'),
+        note(target));
+      const next=challenge(offer,'mail');
+      offer.append(primary('Да, привязать',()=>attachEmail(target,next)),btn('Отмена',account,'link'));
+      return;
+    }
     const call=(step,fields)=>api('merge',{step,id:first.id,...fields});
-    proof(modal('Подтвердите почту'),first,'email',async code=>{
-      const second=await call('email',{code});
-      proof(modal('Подтвердите Telegram'),second,'telegram',async code=>{
-        const r=await call('telegram',{code});
+    const channel=first.channel;
+    const current=channel==='telegram'?modal('Подтвердите Telegram'):
+      modal('Подтвердите почту',p('Введите код из письма на '+email.value+'. Он действует 6 минут.'));
+    proof(current,first,channel,async code=>{
+        const r=await call(channel,{code});
         const a=modal('Проверьте объединение',line('Активные подписки',r.subscriptions),line('Платежи',r.orders),
-          line('Билеты',r.tickets),p('Ограничения и история сохранятся. Все открытые сеансы будут завершены.'));
+          line('Билеты',r.tickets),p('Проверьте подписки и выберите основной телефон, если их два. История и ограничения сохранятся.'+(mini?' Прежние сеансы завершатся, Mini App останется открыт.':' После объединения войдите заново.')));
         a.append(line('Реферальные средства',money(r.available)),line('Зарезервировано',money(r.reserved)),
           line('Накоплено на билет',money(r.carry)),note(r.trial_used?'Пробный доступ уже использован.':'Пробный доступ не использован.'));
         for(const x of r.items)a.append(line(x.name+' · '+devices(x.tier),fmt(x.paid_until)));
@@ -1026,7 +1086,6 @@ export function merge(address='',google_request=null){
           if(mini){setToken(result.session);dlg.close();await cabinet();notify('Аккаунты объединены.');}
           else location.replace('/login');
         }));
-      });
     });
   }));
 }
@@ -1052,7 +1111,7 @@ function orders(){
     for(const r of batch.rows){
       const heading=e('span','payment-heading',e('strong','payment-title',...paymentTitle(r)),e('b','payment-amount',money(r.total)));
       const line=btn(heading,()=>showOrder(r.id),'payment-row');
-      line.append(note(fmt(r.paid_at||r.created_at)),paymentStatus(r.status));
+      line.append(note((r.provider==='test'?'Тест · ':'')+fmt(r.paid_at||r.created_at)),paymentStatus(r.status));
       if(r.status==='pending')line.append(e('span','pay-now','Перейти к оплате →'));
       a.append(line);
     }

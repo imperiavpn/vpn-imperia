@@ -80,6 +80,11 @@ def _build_markup(buttons: list[dict] | None) -> dict | None:
     return {"inline_keyboard": kb} if kb else None
 
 
+async def _mark_sent(payload,body):
+    from stores import bot_phrases
+    await bot_phrases.track_delivery(payload["chat_id"],(body.get("result") or {}).get("message_id"))
+
+
 async def _send_one(client: httpx.AsyncClient, token: str, payload: dict) -> tuple[bool, str]:
     """Одна попытка с обработкой 429. Возвращает (ok, error_description)."""
     try:
@@ -90,6 +95,7 @@ async def _send_one(client: httpx.AsyncClient, token: str, payload: dict) -> tup
         except Exception:
             pass
         if r.status_code == 200 and body.get("ok"):
+            await _mark_sent(payload,body)
             return True, ""
         if r.status_code == 429:
             retry = body.get("parameters", {}).get("retry_after", 1)
@@ -100,6 +106,7 @@ async def _send_one(client: httpx.AsyncClient, token: str, payload: dict) -> tup
             except Exception:
                 body2 = {}
             if r2.status_code == 200 and body2.get("ok"):
+                await _mark_sent(payload,body2)
                 return True, ""
             return False, body2.get("description", f"HTTP {r2.status_code}")
         return False, body.get("description", f"HTTP {r.status_code}")

@@ -26,6 +26,10 @@ a{text-decoration:none}
 .download:hover{background:#f5d69f}
 .download:focus-visible{outline:2px solid #ffdc9c;outline-offset:3px}
 .intro button:hover,.movie button:hover{background:#e8bd6820;border-color:#e8bd68}
+.smaller{display:flex;align-items:center;justify-content:flex-end;gap:14px;color:#c5bdb1;font-size:.875rem;margin:14px 0}
+.smaller .download{padding-inline:18px;color:#ffda99;background:#191c20;border-color:#e8bd6854}
+.smaller .download:hover{border-color:#e8bd68}
+@media(max-width:520px){.smaller{flex-direction:column;gap:6px;align-items:stretch;text-align:center}}
 .hint{margin:18px 0}
 .hint b{font-weight:400;color:#efdcb9}
 footer{justify-content:space-between;margin-top:24px;flex-wrap:wrap}

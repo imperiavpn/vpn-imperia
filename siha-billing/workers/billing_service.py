@@ -4,8 +4,8 @@ import logging
 import os
 from uuid import uuid4
 
-from core import db
-from stores import checkout, payments, raffle
+from core import db, runtime_services
+from stores import bot_phrases, checkout, payments, raffle
 from stores.pricing import Invalid
 
 log=logging.getLogger(__name__)
@@ -35,6 +35,8 @@ async def close_due(pool):
 async def inspect_payment(pool,row,lookup=None):
     oid=row["id"]
     tx=row["tx"]
+    if row["provider"]=="test":
+        return row["status"]
     if row["provider"]=="referral":
         return await checkout.settle(pool,"referral","confirmed",0,oid=oid,source="reconcile")
     if row["expired"] and row["status"] in checkout.OPEN:
@@ -124,8 +126,10 @@ async def telegram(chat_id,text):
             async with session.post(f"https://api.telegram.org/bot{token}/sendMessage",
                     proxy=node.url,proxy_auth=aiohttp.BasicAuth(node.user,node.password),
                     json={"chat_id":chat_id,"text":text},allow_redirects=False) as response:
-                if response.status!=200 or not (await response.json()).get("ok"):
+                result=await response.json() if response.status==200 else {}
+                if not result.get("ok"):
                     raise Invalid("Telegram не подтвердил доставку.")
+                return result["result"]["message_id"]
     except (aiohttp.ClientConnectionError,aiohttp.ClientHttpProxyError,TimeoutError):
         await proxy_pool.failed(node)
         raise
@@ -173,7 +177,8 @@ async def dispatch(pool,*,send=None):
                     message=f"Тираж №{row['draw_id']}. Ваши билеты: "+ranges(row["numbers"])
                     if len(message)>4096:
                         raise Invalid("Слишком длинное сообщение")
-                    await (send or telegram)(row["tg_id"],message)
+                    sent=await (send or telegram)(row["tg_id"],message)
+                    await bot_phrases.track_delivery(row["tg_id"],getattr(sent,"message_id",sent),pool)
             except Exception as exc:
                 state,error="uncertain",type(exc).__name__
                 log.error("delivery id=%s failed=%s",row["id"],error)
@@ -198,12 +203,14 @@ async def loop(pool,fn,delay,timeout):
 
 async def main():
     logging.basicConfig(level=logging.INFO)
+    profiles = await runtime_services.start()
     pool=await asyncio.wait_for(db.create_pool(min_size=2,max_size=14),timeout=15)
     try:
         async with asyncio.TaskGroup() as group:
             for fn,delay,deadline in ((heartbeat,5,4),(close_due,2,60),(reconcile,3,40),(dispatch,3,40)):
                 group.create_task(loop(pool,fn,delay,deadline))
     finally:
+        await runtime_services.stop(profiles)
         await asyncio.wait_for(pool.close(),10)
 
 

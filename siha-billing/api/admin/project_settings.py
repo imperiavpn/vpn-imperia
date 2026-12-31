@@ -7,7 +7,8 @@ from fastapi import APIRouter,Request
 from fastapi.responses import JSONResponse
 
 from api.admin._common import _is_authed, _need_login_json
-from core import audit_log, owner
+from core import audit_log, owner, turnstile
+from stores.pricing import Invalid as InputError
 from stores import payments, project_settings as project
 
 router=APIRouter(prefix="/admin/api/project",tags=["admin"])
@@ -22,11 +23,13 @@ async def extra(pool,section,state,request):
     if section=="project":
         affected=await pool.fetchval("SELECT count(*) FROM node_tokens WHERE coalesce(base_url,'')=''",timeout=3)
         enabled=await asyncio.to_thread(profiles) if os.environ.get("IMPERIA_OWNER_DIR") else []
-        return dict(affected=affected,enabled=enabled,methods=sum(
+        from stores import auth_policy
+        return dict(turnstile=await asyncio.to_thread(turnstile.status),auth_defaults=auth_policy.DEFAULT,affected=affected,enabled=enabled,methods=sum(
                     1 for m in state["payments"]["data"]["methods"] if m["enabled"] and m["provider"] in enabled),
                     apps=len(state["apps"]["data"]["apps"]))
     if section=="payments":
-        return {"codes":payments.PROVIDER_CODES}
+        from stores import star_rates
+        return {"codes":payments.PROVIDER_CODES,"rates":await star_rates.status(pool)}
     if section=="howto":
         from bot import bot_content as bc
         apps=state["apps"]["data"]
@@ -47,6 +50,46 @@ async def edit(request:Request,section:str):
         return _need_login_json()
     def fail(msg,code):
         return JSONResponse({"status":"error","msg":msg},status_code=code,headers={"Cache-Control":"no-store"})
+    if section=="mail-penalties":
+        from stores import auth_policy
+        try:
+            pool=request.app.state.db
+            if request.method=="POST":
+                raw=await request.body()
+                if len(raw)>2048:
+                    return fail("Слишком большой запрос.",413)
+                body=json.loads(raw)
+                if not isinstance(body,dict) or body.get("action")!="reset":
+                    return fail("Проверьте запрос.",422)
+                await auth_policy.reset_email(pool,body.get("email"),body.get("revision"),audit_log.admin_who(request))
+                return dict(status="ok")
+            page=int(request.query_params.get("page","1"))
+            return dict(status="ok",**await auth_policy.penalties(pool,page))
+        except InputError as exc:
+            return fail(str(exc),409)
+        except (ValueError,TypeError):
+            return fail("Проверьте параметры запроса.",422)
+        except Exception as exc:
+            log.error("Email penalty operation failed (%s)",type(exc).__name__)
+            return fail("Не удалось проверить штрафы. Обновите список.",503)
+    if section=="turnstile" and request.method=="POST":
+        try:
+            async with asyncio.timeout(34):
+                raw=await request.body()
+                if len(raw)>4096:
+                    return fail("Слишком большой запрос.",413)
+                body=json.loads(raw)
+                if not isinstance(body,dict):
+                    return fail("Проверьте запрос.",422)
+                result=await turnstile.configure(body)
+                await project.audit(request.app.state.db,audit_log.admin_who(request),"turnstile",project.revision(),
+                                    [body["action"],"enabled" if result["enabled"] else "disabled"])
+                return dict(status="ok",turnstile=result)
+        except InputError as exc:
+            return fail(str(exc),422)
+        except Exception as exc:
+            log.error("Turnstile operation failed (%s)",type(exc).__name__)
+            return fail("Не удалось подтвердить настройку. Обновите страницу и проверьте виджет в Cloudflare.",503)
     if section not in project.SECTIONS:
         return fail("Неизвестный раздел.",404)
     pool=request.app.state.db

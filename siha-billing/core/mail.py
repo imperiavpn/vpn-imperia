@@ -141,15 +141,11 @@ async def _send_via_resend(to_email: str, subject: str, body: str) -> None:
             json=payload, timeout=20.0,
         )
     except (httpx.HTTPError, OSError) as e:
-        log.error("Resend network error: %r", e)
+        log.error("Resend network error: %s", type(e).__name__)
         raise MailError(f"Сеть до Resend недоступна: {type(e).__name__}") from e
     if r.status_code >= 400:
-        log.error("Resend %s: %s", r.status_code, r.text[:400])
-        try:
-            err = r.json().get("message") or r.text[:200]
-        except Exception:
-            err = r.text[:200]
-        raise MailError(f"Resend отклонил письмо (HTTP {r.status_code}): {err}")
+        log.error("Resend delivery rejected (HTTP %s)", r.status_code)
+        raise MailError(f"Resend отклонил письмо (HTTP {r.status_code}).")
 
 
 async def _send_via_unisender(to_email: str, subject: str, body: str) -> None:

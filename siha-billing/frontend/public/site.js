@@ -1,6 +1,6 @@
 import {cabinet, checkout, showOrder, merge} from './account.js';
 const $=q=>document.querySelector(q), main=$('#main'), dlg=$('#dialog'), body=$('#body');
-import {initialize,headers,mini,openBrowser,setToken,store} from './telegram.js';
+import {initialize,headers,mini,openBrowser,setToken,store,startDoc} from './telegram.js';
 const q=new URLSearchParams(location.search);
 // The bundled text fonts lack U+20BD. Preserve the character for copy and screen readers.
 function currencyText(value){
@@ -70,7 +70,22 @@ function notify(msg,bad=false,source){
   }
 }
 body.addEventListener('input',clearFeedback);
-function fail(err,source){notify(err.message||'Попробуйте ещё раз.',true,source);}
+function fail(err,source){
+  notify(err.message||'Попробуйте ещё раз.',true,source);
+  if(!err.retryAfter)return;
+  const notice=(dlg.open?body:main).querySelector('.feedback');
+  if(!notice)return;
+  const until=Date.now()+err.retryAfter*1000;
+  function refresh(){
+    if(!notice.isConnected)return;
+    const left=Math.max(0,Math.ceil((until-Date.now())/1000));
+    if(!left){notice.remove();return;}
+    const h=Math.floor(left/3600),m=Math.floor(left/60)%60,s=left%60;
+    notice.textContent=(err.alreadySent?'Код уже отправлен. Если не получили письмо — проверьте папку «Спам». ':'')+'Следующий код можно запросить через '+(h?h+' ч ':'')+(m?m+' мин ':'')+s+' сек.';
+    setTimeout(refresh,1000);
+  }
+  refresh();
+}
 function btn(text,fn,cls='button secondary'){
   const b=e('button',cls,text);b.type='button';
   b.onclick=async()=>{
@@ -121,7 +136,7 @@ async function api(op,data={}){
     if(mini){store.removeItem('imperia.tg.session');throw Error('Откройте кабинет заново через Telegram.');}
     location.replace('/login');throw Error('Войдите заново.');}
   const out=await res.json().catch(()=>({}));
-  if(!res.ok)throw Object.assign(Error(out.error||'Запрос не выполнен. Проверьте данные в кабинете.'),{status:res.status});
+  if(!res.ok)throw Object.assign(Error(out.error||'Запрос не выполнен. Проверьте данные в кабинете.'),{status:res.status,retryAfter:out.retry_after,alreadySent:out.already_sent,registration:res.status===422&&out.registration===true,pending:out.pending});
   return out;
 }
 const copiedTimers=new WeakMap();
@@ -350,11 +365,12 @@ function calculator(startPlan,startTier,inDialog=false){
       switchContent(detail,()=>{current=lookup.get(id);drawLimits();},row,summary);
     });
     drawLimits();
-    section.append(group,detail,primary('Перейти к оплате',
+    section.append(group,detail);
+    if(!mini||site.signed)section.append(primary('Перейти к оплате',
       ()=>choose({operation:'grant',plan_id:current.id,tier})));
   }
   const trial=site.catalog.trial;
-  if(trial&&!site.trialUsed)section.append(btn('Попробовать · '+days(trial.days)+' · '+(Number(trial.price)?money(trial.price):'бесплатно'),()=>choose({operation:'trial'})));
+  if((!mini||site.signed)&&trial&&!site.trialUsed)section.append(btn('Попробовать · '+days(trial.days)+' · '+(Number(trial.price)?money(trial.price):'бесплатно'),()=>choose({operation:'trial'})));
   return section;
 }
 function detectedOS(){
@@ -460,7 +476,22 @@ function landing(){
   for(const id of ['pricing','apps','faq'])if(document.getElementById(id))$('#nav').append(link(id==='faq'?'FAQ':names[id],'#'+id,''));
 }
 function proof(parent,result,channel,submit){
-  if(result.url)parent.append(link('Открыть Telegram',result.url,'button secondary'));
+  if(result.url){
+    parent.append(p('Нажмите «Открыть Telegram», запустите бота и введите полученный код здесь. Если Telegram на другом устройстве, скопируйте ссылку.'));
+    const group=box('tg-proof',link('Открыть Telegram',result.url,'button secondary'));
+    const copyLink=btn('Скопировать ссылку',async button=>{
+      try{
+        await navigator.clipboard.writeText(result.url);
+        button.textContent='Скопировано';
+        clearTimeout(copiedTimers.get(button));
+        copiedTimers.set(button,setTimeout(()=>{button.textContent='Скопировать ссылку';copiedTimers.delete(button);},2000));
+      }catch{
+        const address=group.querySelector('input')||input(group,'Ссылка для Telegram','Откройте ссылку на своём устройстве. Никому не передавайте её.',{value:result.url,readOnly:true});
+        address.focus();address.select();
+      }
+    },'link tg-proof-copy');
+    copyLink.setAttribute('aria-live','polite');group.append(copyLink);parent.append(group);
+  }
   if(result.mock)parent.append(box('warn','Тестовый код · '+result.mock));
   const code=input(parent,channel==='email'?'Код из письма':'Код из Telegram','Введите 8 цифр в том браузере, где запросили код.',
     {inputMode:'numeric',autocomplete:'one-time-code',maxLength:8});
@@ -479,13 +510,150 @@ async function google(attach=false){
     dlg.close();await cabinet();notify('Google подключён.');
   }));
 }
+async function openDocument(page){
+  if(page!=='terms'&&page!=='privacy')return;
+  const response=await fetch('/'+page,{cache:'no-store',signal:AbortSignal.timeout(10000)});
+  const doc=new DOMParser().parseFromString(await response.text(),'text/html');
+  const article=doc.querySelector('article[data-document="'+page+'"]');
+  if(!response.ok||!article)throw Error('Не удалось открыть документ. Повторите ещё раз.');
+  modal(article.querySelector('h1').textContent,article.querySelector('.legal-text'),
+    btn('Закрыть',()=>dlg.close()));
+}
+function documentLink(text,page){
+  const a=link(text,'/'+page);
+  a.onclick=ev=>{
+    if(ev.metaKey||ev.ctrlKey||ev.shiftKey)return;
+    ev.preventDefault();openDocument(page).catch(()=>window.open('/'+page,'_blank','noopener'));
+  };
+  return a;
+}
+let challengeLibrary;
+function loadChallenge(){
+  if(window.turnstile)return Promise.resolve(window.turnstile);
+  if(!challengeLibrary)challengeLibrary=new Promise((resolve,reject)=>{
+    const script=document.createElement('script');
+    script.src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+    script.async=true;
+    const failure=()=>{challengeLibrary=null;script.remove();reject(Error('Не удалось загрузить проверку Cloudflare.'));};
+    script.onload=()=>window.turnstile?resolve(window.turnstile):failure();
+    script.onerror=failure;document.head.append(script);
+  });
+  return challengeLibrary;
+}
+export function challenge(parent,action){
+  if(!site.turnstile)return ()=>({});
+  const host=box('auth-challenge'),message=note('Проверяем соединение…'),widget=box('challenge-widget');
+  host.append(widget,message);parent.append(host);
+  let id,token='',lib;
+  const clean=()=>{
+    if(id!==undefined)lib.remove(id);
+    observer.disconnect();token='';
+  };
+  const observer=new MutationObserver(()=>{if(!host.isConnected)clean();});
+  observer.observe(document.body,{childList:true,subtree:true});
+  loadChallenge().then(cf=>{
+    if(!host.isConnected)return;
+    lib=cf;
+    id=lib.render(widget,{sitekey:site.turnstile,theme:'dark',action,
+      size:host.clientWidth<306?'compact':'normal',language:'ru',
+      callback:value=>{token=value;message.hidden=true;},
+      'expired-callback':()=>{token='';message.hidden=false;message.textContent='Повторите проверку.';lib.reset(id);},
+      'error-callback':()=>{token='';message.hidden=false;message.textContent='Не удалось пройти проверку. Повторите ещё раз.';}
+    });
+  }).catch(()=>{message.textContent='Проверка Cloudflare недоступна. Обновите страницу.';});
+  return ()=>{
+    if(!token)throw Error('Подтвердите, что вы человек.');
+    const value=token;token='';
+    if(id!==undefined)lib.reset(id);
+    return {'cf-turnstile-response':value};
+  };
+}
+export function passwordFields(parent,title='Новый пароль'){
+  const rules=site.password_policy||{min_length:8};
+  const first=input(parent,title,'Используйте уникальный пароль для кабинета.',
+    {type:'password',autocomplete:'new-password',required:true});
+  const requirements=box('password-rules'),warning=e('div','password-warning');
+  warning.setAttribute('aria-live','polite');warning.hidden=true;
+  const checks=[];
+  function rule(label,test){
+    const item=e('span','',label);
+    if(checks.length)item.classList.add('next-rule');
+    checks.push({item,test});requirements.append(item);
+  }
+  rule(rules.min_length+'+ символов',v=>Array.from(v).length>=rules.min_length);
+  const digits=v=>rules.latin?/^[0-9]+$/.test(v):/^\p{Nd}+$/u.test(v);
+  if(rules.latin)rule('Английские буквы и цифры',v=>/[a-zA-Z]/.test(v)&&(rules.special?/^[!-~]+$/.test(v):/^[A-Za-z0-9]+$/.test(v)));
+  if(rules.upper)rule('Заглавная',v=>/\p{Lu}/u.test(v));
+  if(rules.lower)rule('Строчная',v=>/\p{Ll}/u.test(v));
+  if(rules.digit)rule('Цифра',v=>/\p{Nd}/u.test(v));
+  if(rules.special)rule('Спецсимвол',v=>/[^\p{L}\p{N}\s\p{C}]/u.test(v));
+  first.after(requirements,warning);
+  const repeat=input(parent,'Повторите пароль','Введите пароль ещё раз, чтобы избежать опечатки.',
+    {type:'password',autocomplete:'new-password',required:true});
+  const match=note('');match.className='password-match';match.setAttribute('aria-live','polite');
+  repeat.after(match);
+  const check=()=>{
+    const v=first.value,bad=[];
+    if(/[\s\u0085]/u.test(v))bad.push('Пробелы запрещены');
+    if(new TextEncoder().encode(v).length>72)bad.push('Пароль слишком длинный. Максимум 72 байта.');
+    if(/[\p{C}]/u.test(v))bad.push('Уберите невидимые символы');
+    const numeric=digits(v),weak=numeric&&rules.numeric_only;
+    if(numeric&&!weak)bad.push(rules.latin?'Добавьте хотя бы одну английскую букву.':'Пароль не может состоять только из цифр.');
+    warning.hidden=!bad.length&&!weak;
+    warning.classList.toggle('weak',!!weak&&!bad.length);
+    warning.textContent=bad.length?bad.join(' · '):weak?'Пароль только из цифр — очень слабый':'';
+    for(const [index,{item,test}] of checks.entries()){
+      item.hidden=!!weak&&index>0&&!test(v)&&item.textContent!=='Английские буквы и цифры';
+      item.classList.toggle('met',!!v&&(test(v)||!!weak&&index>0));
+    }
+    const same=!!repeat.value&&v===repeat.value;
+    match.textContent=repeat.value?(same?'Пароли совпадают':'Пароли не совпадают'):'';
+    match.classList.toggle('met',same);match.classList.toggle('bad',!!repeat.value&&!same);
+    return !bad.length&&checks.every(({test},i)=>test(v)||weak&&i>0);
+  };
+  first.oninput=repeat.oninput=check;
+  return {first,repeat,value(){
+    if(!first.reportValidity()||!repeat.reportValidity())return '';
+    if(!check()){first.focus();throw Error(warning.textContent||'Выполните все требования к паролю.');}
+    if(first.value!==repeat.value)throw Error('Пароли не совпадают.');
+    return first.value;
+  }};
+}
+function consent(parent){
+  const check=Object.assign(e('input'),{type:'checkbox',required:true,id:'accept-documents'});
+  parent.append(e('label','consent',check,e('span','','Я принимаю ',documentLink('Условия','terms'),
+    ' и ',documentLink('Политику конфиденциальности','privacy'))));
+  return check;
+}
+function registration(parent,complete,withPassword=false){
+  parent.replaceChildren(e('h1','center','Регистрация'),p(withPassword?'Почта подтверждена. Задайте пароль для входа.':'Адрес подтверждён. Осталось принять документы сервиса.'));
+  const fields=withPassword?passwordFields(parent,'Пароль'):null;
+  const check=consent(parent);
+  const proof=withPassword?challenge(parent,'confirm'):()=>({});
+  const submit=primary('Зарегистрироваться',async()=>{
+    if(!check.checked||!check.reportValidity())return;
+    const password=fields?.value();
+    if(fields&&!password)return;
+    await complete(password,proof());
+    store.removeItem('imperial.ref');location.replace('/cabinet');
+  });
+  submit.disabled=true;
+  check.onchange=()=>{submit.disabled=!check.checked;};
+  parent.append(submit,link('Вернуться ко входу','/login'));
+}
 async function googleReturn(){
   const key=location.hash.slice(1),launch=location.pathname==='/google';
   history.replaceState(null,'','/google');
   const msg=e('h1','','Подтверждение Google');
   const block=box('auth panel stack',msg,p('Проверяем запрос…'));
   main.replaceChildren(block);
-  const r=launch?await api('google-authorize',{key}):await api('google-callback',{state:q.get('state'),code:q.get('code')});
+  let r;
+  try{
+    r=launch?await api('google-authorize',{key}):await api('google-callback',{state:q.get('state'),code:q.get('code')});
+  }catch(err){
+    if(!err.registration||!err.pending)throw err;
+    return registration(block,()=>api('google-finish',{...err.pending,accepted:true}));
+  }
   if(r.url){location.replace(r.url);return;}
   if(r.code){
     block.replaceChildren(msg,p('Введите код в своём кабинете Telegram. Никому его не сообщайте.'),e('h2','',r.code));
@@ -494,29 +662,162 @@ async function googleReturn(){
   if(r.merge)store.setItem('google-merge',JSON.stringify(r));
   location.replace('/cabinet');
 }
-function login(){
-  const a=box('auth panel stack',seal(),e('h1','center','Вход в кабинет'),p(copyText('login','Введите почту для входа по коду.')));
-  main.append(a);
-  const email=input(a,'Электронная почта','На эту почту придёт одноразовый код. По нему можно восстановить доступ без пароля.',
-    {type:'email',autocomplete:'email',placeholder:'name@example.test',value:site.preview?'guest@example.test':''});
-  if(site.preview)a.append(note('Для проверки используйте адрес @example.test. Код появится на экране.'));
-  async function begin(channel){
-    const result=await api('signin',{channel,email:email.value,ref:store.getItem('imperial.ref')||''});
-    a.replaceChildren(e('h2','',channel==='email'?'Проверьте почту':'Подтвердите вход'),p('Код действует 5 минут.'));
-    proof(a,result,channel,async code=>{
-      await api('verify',{id:result.id,code});store.removeItem('imperial.ref');location.replace('/cabinet');
-    });
-    a.append(btn('Изменить способ входа',()=>{a.remove();login();},'link'));
+function providerButton(provider,action){
+  const paths=provider==='Telegram'?[
+    ['#29a9eb','M12 0a12 12 0 1 0 0 24 12 12 0 1 0 0-24'],
+    ['#fff','M5 11.6l12.6-5.1c.75-.28 1.24.14 1.06 1.09l-2.14 10.1c-.16.73-.62.91-1.26.53l-4.1-3.04c-.6-.47-.62-.74.05-1.36l5.08-4.6c.33-.31-.08-.42-.46-.17l-6.49 4.1c-.53.35-1.05.43-1.69.23L5 12.57c-.78-.26-.71-.66 0-.97']
+  ]:[
+    ['#4285F4','M23.49 12.27c0-.85-.07-1.67-.21-2.45H12v4.64h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.86c2.27-2.09 3.58-5.17 3.58-8.8'],
+    ['#34A853','M12 24c3.24 0 5.96-1.07 7.94-2.91l-3.88-3.02c-1.08.72-2.46 1.15-4.06 1.15a7.22 7.22 0 0 1-6.78-4.98H1.2v3.11A12 12 0 0 0 12 24'],
+    ['#FBBC05','M5.22 14.24a7.17 7.17 0 0 1 0-4.48V6.65H1.2a12 12 0 0 0 0 10.7z'],
+    ['#EA4335','M12 4.78c1.76 0 3.33.6 4.57 1.79l3.43-3.43A11.51 11.51 0 0 0 12 0 12 12 0 0 0 1.2 6.65l4.02 3.11A7.22 7.22 0 0 1 12 4.78']
+  ];
+  const svg=tag=>document.createElementNS('http://www.w3.org/2000/svg',tag);
+  const icon=svg('svg');
+  icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('aria-hidden','true');
+  for(const [fill,d] of paths){
+    const path=svg('path');path.setAttribute('d',d);path.setAttribute('fill',fill);icon.append(path);
   }
-  const send=primary('Получить код',()=>begin('email'));a.append(send);
-  email.onkeydown=ev=>{if(ev.key==='Enter')send.click();};
-  if(site.brand.bot_url||site.preview)a.append(btn('Войти через Telegram',()=>begin('telegram')));
-  if(site.google)a.append(btn('Войти через Google',()=>google()));
-  a.append(note('Продолжая, вы принимаете условия использования и политику конфиденциальности.'));
+  const button=btn('Войти через '+provider,action,'button secondary provider-button');
+  button.prepend(icon);
+  return button;
+}
+function login(){
+  const card=box('auth panel stack',seal()),quick=box('stack tight providers');
+  const tabs=box('auth-tabs'),panel=box('auth-body stack');
+  const finish=()=>{store.removeItem('imperial.ref');location.replace('/cabinet');};
+  async function telegramLogin(){
+    const result=await api('signin',{channel:'telegram',ref:store.getItem('imperial.ref')||''});
+    if(!card.isConnected||dlg.open)return;
+    main.querySelector('.feedback')?.remove();
+    const dialog=modal('Подтвердите вход',p('Код действует 6 минут.'));
+    proof(dialog,result,'telegram',async code=>{
+      await api('verify',{id:result.id,code});
+      finish();
+    });
+  }
+  if(site.brand.bot_url||site.preview)quick.append(providerButton('Telegram',telegramLogin));
+  if(site.google)quick.append(providerButton('Google',()=>google()));
+  if(quick.childElementCount)card.append(quick,box('by-email','или по почте'));
+  card.append(tabs,panel);
+  main.append(card);
+  tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','Доступ по почте');
+  panel.setAttribute('role','tabpanel');panel.id='auth-body';
+  let mode='',address=site.preview?'guest@example.test':'',email;
+  const sign=btn('Вход',()=>show('login'),'auth-tab'),join=btn('Регистрация',()=>show('register'),'auth-tab');
+  tabs.append(sign,e('span','','|'),join);
+  for(const [i,t] of [sign,join].entries()){
+    t.setAttribute('role','tab');t.id='auth-tab-'+i;t.setAttribute('aria-controls',panel.id);
+    t.onkeydown=ev=>{
+      if(!['ArrowLeft','ArrowRight','Home','End'].includes(ev.key))return;
+      ev.preventDefault();
+      const next=ev.key==='Home'?sign:ev.key==='End'?join:t===sign?join:sign;
+      next.focus();next.click();
+    };
+  }
+  function show(next){
+    if(mode===next)return;
+    main.querySelector('.feedback')?.remove();
+    if(email)address=email.value;
+    const register=next==='register',active=register?join:sign,previous=mode;
+    for(const t of [sign,join]){
+      t.setAttribute('aria-selected',String(t===active));t.tabIndex=t===active?0:-1;
+    }
+    panel.setAttribute('aria-labelledby',active.id);
+    mode=next;
+    const render=()=>{
+      const frame=box('stack auth-pane');
+      panel.replaceChildren(frame);
+      build(frame,next);
+      if(previous&&!motion.matches&&frame.animate)tween(frame,[
+        {opacity:.15,transform:'translateX('+(register?10:-10)+'px)'},{opacity:1,transform:'translateX(0)'}],220);
+    };
+    if(previous)switchContent(panel,render);else render();
+  }
+  function build(a,kind){
+    const standard=kind==='login',register=kind==='register';
+    if(kind==='code')a.append(note('Код действует 6 минут. После входа пароль можно изменить в разделе «Мой аккаунт».'));
+    const field=input(a,'Электронная почта','Адрес для входа или восстановления доступа.',
+      {type:'email',autocomplete:'username',required:true,placeholder:'name@example.test',value:address});
+    email=field;
+    if(site.preview)a.append(note('Для проверки используйте адрес @example.test. Код появится на экране.'));
+    const details=()=>({email:field.value,ref:store.getItem('imperial.ref')||''});
+    if(register){
+      const fields=passwordFields(a,'Пароль'),check=consent(a),actions=box('stack');
+      a.append(actions);
+      const verify=challenge(actions,'mail');
+      const send=primary('Отправить код на почту',async()=>{
+        if(!field.reportValidity()||!check.reportValidity())return;
+        const password=fields.value();
+        if(!password)return;
+        const target=field.value;
+        const result=await api('signin',{channel:'email',...details(),register:true,password,accepted:true,...verify()});
+        if(!a.isConnected)return;
+        field.value=target;field.readOnly=true;
+        main.querySelector('.feedback')?.remove();
+        actions.replaceChildren(note('Письмо отправлено. Введите код в течение 6 минут.'));
+        if(result.mock)actions.append(box('warn','Тестовый код · '+result.mock));
+        const code=input(actions,'Код из письма','Восемь цифр из письма. Проверьте также папку «Спам».',
+          {inputMode:'numeric',autocomplete:'one-time-code',maxLength:8,pattern:'[0-9]{8}',required:true});
+        const proof=challenge(actions,'confirm');
+        const submit=primary('Завершить регистрацию',async()=>{
+          if(!code.reportValidity()||!check.reportValidity())return;
+          const password=fields.value();
+          if(!password)return;
+          await api('verify',{id:result.id,code:code.value.trim(),password,accepted:true,...proof()});
+          finish();
+        });
+        check.onchange=()=>{submit.disabled=!check.checked;};check.onchange();
+        code.onkeydown=ev=>{if(ev.key==='Enter')submit.click();};
+        actions.append(submit,btn('Изменить почту или запросить код повторно',()=>{mode='resend';show('register');},'link'));
+        code.focus();
+      });
+      check.onchange=()=>{send.disabled=!check.checked;};check.onchange();
+      actions.append(send);return;
+    }
+    const password=standard?input(a,'Пароль','Если пароль ещё не установлен или вы его забыли, выберите вход по коду.',
+      {type:'password',autocomplete:'current-password',required:true}):null;
+    const verify=challenge(a,standard?'password':'mail');
+    async function beginEmail(){
+      if(!field.reportValidity())return;
+      const result=await api('signin',{channel:'email',...details(),...verify()});
+      if(!a.isConnected)return;
+      main.querySelector('.feedback')?.remove();
+      a.replaceChildren(e('h2','','Проверьте почту'),p('Код действует 6 минут.'));
+      const proofToken=challenge(a,'confirm');
+      proof(a,result,'email',async code=>{
+        try{await api('verify',{id:result.id,code,...proofToken()});}
+        catch(err){
+          if(!err.registration)throw err;
+          return registration(a,(password,token)=>api('verify',{id:result.id,code,accepted:true,password,...token}),true);
+        }
+        finish();
+      });
+      a.append(btn('Изменить способ входа',()=>{mode='verify';show('login');},'link'));
+    }
+    if(!standard){
+      const send=primary('Получить код',beginEmail);
+      a.append(send,btn('Вернуться ко входу',()=>show('login'),'link'));
+      field.onkeydown=ev=>{if(ev.key==='Enter')send.click();};return;
+    }
+    const submit=primary('Войти',async()=>{
+      if(!field.reportValidity()||!password.reportValidity())return;
+      await api('signin',{channel:'password',email:field.value,password:password.value,...verify()});
+      password.value='';finish();
+    });
+    field.onkeydown=password.onkeydown=ev=>{if(ev.key==='Enter')submit.click();};
+    a.append(submit,box('auth-alternatives',btn('Войти по коду на почту / Забыли пароль?',()=>show('code'),'link')));
+  }
+  show('login');
 }
 async function start(){
   if(location.pathname.startsWith('/google'))return googleReturn();
-  await initialize(api);
+  const showDocument=mini&&['terms','privacy'].includes(startDoc);
+  try{await initialize(api);}
+  catch(err){
+    if(!showDocument)throw err;
+    location.replace('/'+startDoc);return;
+  }
   if(q.get('ref'))store.setItem('imperial.ref',q.get('ref').slice(0,32));
   const order=q.get('order');
   if(order&&/^[a-f0-9-]{36}$/.test(order))store.setItem('imperial.order',order);
@@ -531,7 +832,7 @@ async function start(){
   if(site.signed){entry.href='/cabinet';entry.textContent='Кабинет';}
   else entry.textContent=site.landing.hero?.cta_secondary||'Войти';
   const foot=$('#foot');foot.className='wrap stack';
-  const links=box('inline',link('Условия','/terms'),link('Конфиденциальность','/privacy'));
+  const links=box('inline',documentLink('Условия','terms'),documentLink('Конфиденциальность','privacy'));
   if(b.support_url)links.append(link('Поддержка',b.support_url));
   if(b.support_email)links.append(link('Написать','mailto:'+b.support_email));
   if(b.channel_url)links.append(link('Канал',b.channel_url));
@@ -542,11 +843,14 @@ async function start(){
   const path=location.pathname;
   const title={'/':'','/privacy':'Конфиденциальность','/terms':'Условия','/login':'Вход'};
   document.title=[title[path]??'Личный кабинет',b.brand_name].filter(Boolean).join(' · ');
-  if(['/privacy','/terms'].includes(path)){
-    const title=path==='/privacy'?'Политика конфиденциальности':'Пользовательское соглашение';
-    main.append(e('article','article stack',e('h1','',title),e('p','copy',site.content?.[path.slice(1)]||'Текст пока недоступен.')));
-  }else if(path==='/')landing();
-  else if(!site.signed&&mini)throw Error('Сеанс завершён. Откройте кабинет заново из Telegram.');
+  if(mini&&!site.signed){
+    document.title=b.brand_name;
+    entry.hidden=true;
+    landing();
+    const back=b.bot_url?link('Вернуться к боту',b.bot_url,'button secondary sm'):null;
+    main.prepend(box('consent-notice',p('Чтобы открыть кабинет, примите условия в боте и снова откройте Mini App.'),back));
+    for(const a of main.querySelectorAll('a[href="/cabinet"],a[href="/login"]'))a.remove();
+  }else if(showDocument||path==='/')landing();
   else if(!site.signed)login();
   else{
     await cabinet();
@@ -560,6 +864,7 @@ async function start(){
       const choice=JSON.parse(store.getItem(intentKey));store.removeItem(intentKey);await checkout(choice);
     }
   }
+  if(showDocument)await openDocument(startDoc).catch(()=>location.replace('/'+startDoc));
 }
 export {google,e,box,p,note,img,btn,primary,modal,confirm,input,select,notify,api,copy,main,site,dlg,link,
         devices,days,money,store,fail,guide,platform,proof,calculator,seal,chips,plural,copyText,motion,fieldset,currencyText,detectedOS,ticketMessage,tween};

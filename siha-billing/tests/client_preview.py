@@ -107,7 +107,7 @@ from pathlib import Path
 
 
 BOT_MEDIA = Path(__file__).resolve().parents[1] / "bot" / "media"
-ARTWORK = ("avatar.png", "header.mp4", "description.gif")
+ARTWORK = ("avatar.png", "header.mp4", "description.gif", "welcome.gif")
 
 
 @app.get("/preview/bot")

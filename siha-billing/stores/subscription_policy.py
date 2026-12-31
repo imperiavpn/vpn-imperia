@@ -186,6 +186,9 @@ CREATE TABLE IF NOT EXISTS geo_heartbeat(
  id int PRIMARY KEY CHECK(id=1), updated_at timestamptz, next_sync timestamptz, error text);
 INSERT INTO geo_heartbeat(id) VALUES(1) ON CONFLICT DO NOTHING;
 
+"""
+
+RIGHTS = """
 CREATE OR REPLACE VIEW subscription_rights AS
  SELECT q.*, CASE
  WHEN forbidden THEN 'DENIED'
@@ -201,7 +204,8 @@ CREATE OR REPLACE VIEW subscription_rights AS
         (s.expiry_pause AND d.paused_at IS NULL) expiry_pause,d.expires_at,p.starts_at,p.ends_at,b.lifeline_mode,
         coalesce(d.is_paused,false) paused,
         (coalesce(u.is_deleted,false) OR u.is_frozen OR u.is_chargeback_banned
-         OR u.subscription_stopped OR d.term_blocked) forbidden,
+         OR u.subscription_stopped OR d.term_blocked OR
+          EXISTS(SELECT FROM subscription_meter m WHERE m.sid=s.id AND m.exhausted)) forbidden,
         CASE WHEN b.lifeline_mode='days' THEN
            d.expires_at+make_interval(hours=>24*b.lifeline_days) END until_at
  FROM subscriptions s JOIN subscription_periods p ON p.id=s.active_period_id
@@ -217,6 +221,9 @@ CREATE OR REPLACE VIEW slot_rights AS
       AND slot_hwid_digest(h.hwid)=z.hwid_hash)
  THEN 'DECOY' ELSE r.access END AS access
  FROM subscription_slots z JOIN subscription_rights r ON r.id=z.subscription_id;
+"""
+
+WATCH = """
 CREATE OR REPLACE FUNCTION lifeline_watch() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  INSERT INTO lifeline_endpoints(server_id,error)
@@ -238,7 +245,11 @@ INSERT INTO lifeline_endpoints(server_id,error) SELECT id,'pending' FROM servers
 async def migrate(conn):
     async with conn.transaction():
         await conn.execute("SET LOCAL lock_timeout='4s'")
+        from stores import monthly_traffic
         await conn.execute(SCHEMA)
+        await monthly_traffic.migrate(conn)
+        await conn.execute(RIGHTS)
+        await conn.execute(WATCH)
         if await conn.fetchval("SELECT NOT policy_seeded FROM billing_settings WHERE id=1 FOR UPDATE"):
             raw=config._env("LIFELINE_ALLOW_DOMAINS","")
             seed=domains(raw)

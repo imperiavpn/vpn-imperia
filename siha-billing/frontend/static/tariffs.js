@@ -128,11 +128,11 @@ window.loadPlans = (() => {
   const tierHelp = {
     devices: 'Это вариант тарифа (тир). Укажите, сколько устройств можно привязать за эту цену. Минимум 1. Для другого лимита добавьте вариант. Повторять число устройств нельзя.',
     price: 'Полная цена варианта за весь срок, а не за день или за одно устройство. Укажите сумму больше 0 ₽. Бесплатный доступ настраивается в пробном периоде.',
-    tier_gb: 'Лимит на все устройства этого варианта за период. Пустое поле или 0 — взять общий лимит тарифа. Если и он не задан, трафик безлимитный.'
+    tier_gb: 'Лимит всех устройств за месяц UTC. Пусто или 0 — лимит тарифа, затем общий лимит из настроек подписок.'
   };
   function addTier(tier = {}) {
     const row = element('div', undefined, 'tf-tier');
-    for (const [name, text] of [['devices','Устройства'],['price','Цена, ₽'],['tier_gb','Трафик, ГБ']]) {
+    for (const [name, text] of [['devices','Устройства'],['price','Цена, ₽'],['tier_gb','ГБ в месяц']]) {
       const input = document.createElement('input');
       const quota = name === 'tier_gb';
       Object.assign(input,{name, required:!quota, value:tier[quota ? 'data_quota_gb' : name] ?? ''});
@@ -213,7 +213,7 @@ window.loadPlans = (() => {
     if (item.description) card.append(element('p',item.description,'tf-desc'));
     const facts = element('div',undefined,'tf-facts');
     facts.append(element('strong',days(item.duration_days)),element('span',item.data_quota_gb ?
-      currency.format(item.data_quota_gb) + ' ГБ за срок' : 'Безлимит по умолчанию'),element('span',tickets(item.base_tickets)),
+      currency.format(item.data_quota_gb) + ' ГБ в месяц' : 'Лимит из настроек подписок'),element('span',tickets(item.base_tickets)),
                  element('span','Порядок ' + item.sort_order));
     const prices = element('div',undefined,'tf-prices');
     for (const tier of item.tiers) {
@@ -350,7 +350,7 @@ window.loadPlans = (() => {
       const identity='#'+s.id+' · '+s.name;
       box.append(element('h3',identity+' · '+devices(s.tier)),
         element('p',status+' до '+ImperiaTime.format(s.paid_until)+' · '+poolNames(s.pools)),
-        element('p',s.quota_gb ? currency.format(s.term_used_bytes/1024**3)+' / '+s.quota_gb+' ГБ':'Безлимит'),
+        element('p',s.quota_gb ? currency.format(s.term_used_bytes/1024**3)+' / '+currency.format(s.quota_gb)+' ГБ'+(s.terms_monthly?' за месяц':''):'Безлимит'),
         element('p',states[s.sync_state]||s.sync_state));
       if (s.ends_at!==s.paid_until) box.append(element('p','Текущий период до '+ImperiaTime.format(s.ends_at)));
       for (const [id,err] of Object.entries(s.sync_errors)) box.append(element('p',

@@ -1,6 +1,7 @@
 """Owner-only subscription controls, with optimistic locking and redacted audit events."""
 import asyncio
 import ipaddress
+import json
 import logging
 import re
 from typing import Literal
@@ -8,7 +9,7 @@ from fastapi import APIRouter,Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel,ConfigDict,Field,ValidationError
 from api.admin._common import _is_authed,_need_login_json,audit_log
-from stores import geo_files,subscription_policy as policy,subscriptions
+from stores import geo_files,subscription_policy as policy,subscriptions,monthly_traffic
 
 router=APIRouter(prefix="/admin/api/subscription-policy")
 log=logging.getLogger(__name__)
@@ -40,7 +41,21 @@ class Rule(Strict):
     note: str=Field(default="",max_length=255)
 
 
+class Profile(Strict):
+    slot_month_gb: int=Field(ge=0,le=10000000)
+    profile_web_enabled: bool
+    profile_web_url: str=Field(max_length=1000)
+    profile_telegram_enabled: bool=False
+    profile_telegram_url: str=Field(default="",max_length=1000)
+    profile_links: dict[str,list[str]]=Field(default_factory=dict)
+    profile_support_enabled: bool
+    profile_support_url: str=Field(max_length=1000)
+    profile_announce_enabled: bool
+    profile_announce: str=Field(max_length=500)
+
+
 class Settings(Strict):
+    profile: Profile|None=None
     policy_revision: int
     lifeline_mode: Literal["days","disabled","unlimited"]
     lifeline_days: int=Field(ge=1,le=3650)
@@ -56,6 +71,13 @@ class Settings(Strict):
 async def overview(c):
     settings=dict(await c.fetchrow("""SELECT policy_revision,lifeline_mode,lifeline_days,
         lifeline_domains,sub_decoy<>'' AS has_decoy,links_beta,geo_mode FROM billing_settings WHERE id=1"""))
+    settings["profile"]=dict(await c.fetchrow("""SELECT slot_month_gb,profile_web_enabled,profile_web_url,
+        profile_telegram_enabled,profile_telegram_url,profile_links,
+        profile_support_enabled,profile_support_url,profile_announce_enabled,profile_announce
+        FROM billing_settings WHERE id=1"""))
+    settings["profile"]["profile_links"]=monthly_traffic.layout(settings["profile"]["profile_links"])
+    settings["link_clients"]=monthly_traffic.client_links()
+    settings["link_labels"]=monthly_traffic.LINK_LABELS
     for name,query in (
         ("sources","SELECT name,url,sha256,priority,enabled,error,checked_at FROM geo_sources ORDER BY name,priority,id"),
         ("rules","SELECT target,kind,value,is_active,coalesce(note,'') note FROM routing_rules ORDER BY sort_order,id"),
@@ -81,6 +103,22 @@ async def state(request:Request):
 
 
 async def validate(p):
+    if p.profile:
+        from stores import project_settings
+        a=p.profile
+        a.profile_links=monthly_traffic.layout(a.profile_links)
+        try:
+            a.profile_telegram_url=project_settings.url(a.profile_telegram_url.strip(),"Telegram")
+            a.profile_web_url=project_settings.url(a.profile_web_url.strip(),"Сайт")
+            a.profile_support_url=project_settings.url(a.profile_support_url.strip(),"Поддержка")
+        except project_settings.Invalid as exc:
+            raise ValueError("header_url") from exc
+        a.profile_announce=a.profile_announce.strip()
+        if (a.profile_web_enabled and not a.profile_web_url or
+            a.profile_telegram_enabled and not a.profile_telegram_url or
+            a.profile_support_enabled and not a.profile_support_url or
+            a.profile_announce_enabled and not a.profile_announce):
+            raise ValueError("header_empty")
     p.lifeline_domains=policy.domains(p.lifeline_domains)
     if p.sub_decoy is not None:
         p.sub_decoy=policy.decoy(p.sub_decoy)
@@ -117,6 +155,15 @@ async def save(c,p,actor):
        lifeline_domains=$3,sub_decoy=coalesce($4,sub_decoy),links_beta=$5,geo_mode=$6,
        updated_at=now(),policy_revision=policy_revision+1 WHERE id=1 RETURNING policy_revision""",
        p.lifeline_mode,p.lifeline_days,p.lifeline_domains,p.sub_decoy,p.links_beta,p.geo_mode)
+    if p.profile:
+        a=p.profile
+        await c.execute("""UPDATE billing_settings SET slot_month_gb=$1,profile_web_enabled=$2,
+            profile_web_url=$3,profile_support_enabled=$4,profile_support_url=$5,
+            profile_announce_enabled=$6,profile_announce=$7,profile_telegram_enabled=$8,
+            profile_telegram_url=$9,profile_links=$10::jsonb WHERE id=1""",a.slot_month_gb,
+            a.profile_web_enabled,a.profile_web_url,a.profile_support_enabled,a.profile_support_url,
+            a.profile_announce_enabled,a.profile_announce,a.profile_telegram_enabled,a.profile_telegram_url,
+            json.dumps(monthly_traffic.layout(a.profile_links)))
     if old["lifeline_domains"]!=p.lifeline_domains:
         await c.execute("UPDATE lifeline_endpoints SET ready=false,error='rules_mismatch',next_check=now()")
     await c.executemany("""INSERT INTO geo_sources(name,url,sha256,priority,enabled) VALUES($1,$2,$3,$4,$5)
@@ -131,8 +178,11 @@ async def save(c,p,actor):
         await c.execute("DELETE FROM routing_rules")
         await c.executemany("""INSERT INTO routing_rules(kind,target,value,is_active,note,sort_order)
             VALUES($1,$2,$3,$4,$5,$6)""",[(*r,i) for i,r in enumerate(rows)])
+    old=dict(old)
+    old["profile_links"]=monthly_traffic.layout(old["profile_links"])
     await subscriptions.audit(c,actor,"subscription.policy","billing_settings",
-        dict(revision=rev,mode=p.lifeline_mode,days=p.lifeline_days,domains=len(p.lifeline_domains),
+        dict(revision=rev,profile_fields=[k for k,v in p.profile.model_dump().items() if old[k]!=v] if p.profile else [],
+             month_gb=p.profile.slot_month_gb if p.profile else old["slot_month_gb"],mode=p.lifeline_mode,days=p.lifeline_days,domains=len(p.lifeline_domains),
              links_beta=p.links_beta,geo=p.geo_mode,sources=len(p.sources),rules=len(rows),
              decoy_changed=p.sub_decoy is not None))
     return rev
@@ -154,6 +204,12 @@ async def update(request:Request,data:dict):
                              "position":exc.position,"msg":str(exc)},400)
     except ValueError as exc:
         msg=str(exc) if not isinstance(exc,ValidationError) else "schema"
+        if msg=="header_layout":
+            return failure("Проверьте назначение кнопок приложений.")
+        if msg=="header_url":
+            return failure("Укажите публичные ссылки HTTPS без пробелов и секретов.")
+        if msg=="header_empty":
+            return failure("Заполните включённые ссылки и объявление или отключите их.")
         if msg=="beta":
             return failure("Подтвердите бета-режим. Возможны сбои.")
         if msg=="revision":

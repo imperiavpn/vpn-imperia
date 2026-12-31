@@ -489,6 +489,15 @@ async def code_kind(conn, code_input: str) -> str | None:
         "SELECT kind FROM promo_codes WHERE code = $1", normalize(code_input))
 
 
+async def subscription_code_active(conn, code_input: str) -> bool | None:
+    """None means unknown. The activation transaction still rechecks availability."""
+    return await conn.fetchval("""
+        SELECT (max_uses IS NULL OR current_uses<max_uses)
+           AND (expires_at IS NULL OR expires_at>statement_timestamp())
+        FROM promo_codes WHERE code=$1 AND kind IN ('gift','partner')
+    """,normalize(code_input),timeout=3)
+
+
 async def _partner_code_row(conn, code: str):
     return await conn.fetchrow(
         """SELECT owner_user_id, max_uses, current_uses, expires_at,

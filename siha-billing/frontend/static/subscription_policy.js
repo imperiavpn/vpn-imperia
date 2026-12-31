@@ -151,7 +151,49 @@ window.SubscriptionPolicy=(()=>{
   }
   function render(d){
     saved=d;confirmed=false;dirty=false;
-    for(const id of ['life','geo','links','rules','sources','domains','suggestions'])el(id).replaceChildren();
+    for(const id of ['life','geo','links','profile','rules','sources','domains','suggestions'])el(id).replaceChildren();
+    const profile=el('profile'),config=d.profile;
+    const quota=field(profile,'slot_month_gb','Глобальный лимит на подписку, ГБ в месяц','number',
+      'Суммарно для всех устройств одной подписки. 1024 ГБ = 1 ТБ. Сброс первого числа в 00:00 UTC. У тарифа и варианта устройств может быть свой лимит. При 0 общий лимит отключён.',
+      config.slot_month_gb,{min:0,max:10000000,step:1,required:true});
+    const hint=make('small','');
+    hint.setAttribute('aria-live','polite');
+    quota.parentElement.append(hint);
+    const explain=()=>{
+      const gb=quota.valueAsNumber;
+      const label=!quota.validity.valid?'Введите целое число от 0 до 10 000 000 ГБ':
+        gb===0?'Безлимит':gb%1024===0?(gb/1024)+' ТБ':gb.toLocaleString('ru-RU')+' ГБ';
+      hint.textContent=label+' · 0 отключает лимит. Действует сразу для подписок без собственной квоты тарифа или тира.';
+    };
+    quota.addEventListener('input',explain);explain();
+    for(const [key,name,title,help] of [
+      ['web','Сайт','Адрес сайта','Публичная HTTPS-ссылка на сайт или личный кабинет.'],
+      ['telegram','Telegram бот / канал','Ссылка на Telegram','Публичная ссылка https://t.me/… на бота или канал.'],
+      ['support','Поддержка','Адрес поддержки','Публичная HTTPS-ссылка на чат или раздел помощи.'],
+      ['announce','Показывать объявление','Текст объявления','Сообщение клиентам в заголовке announce, до 500 символов.']
+    ]){
+      const box=make('div',''),enabled='profile_'+key+'_enabled',value='profile_'+key+(key==='announce'?'':'_url');
+      profile.append(box);
+      const toggle=field(box,enabled,name,'checkbox',help+' При отключении заголовок отсутствует.',config[enabled]);
+      const input=field(box,value,title,key==='announce'?'textarea':'url',help+' При включении заполните поле. Выключение сохраняет значение.',config[value],{maxLength:key==='announce'?500:1000});
+      const sync=()=>{input.disabled=!toggle.checked;input.required=toggle.checked;};
+      toggle.addEventListener('change',sync);sync();
+    }
+    const layout=make('div','');
+    layout.className='sp-link-layout';
+    const guide=make('p','В каждом приложении можно назначить ссылку или отключить кнопку. Выключенные выше ссылки не передаются. В v2RayTun ссылка открывается по нажатию на объявление. Если текста нет, покажем название ссылки.');
+    guide.className='sp-note';layout.append(make('strong','Кнопки в приложениях'),guide);
+    const columns=make('div','');columns.className='sp-grid';layout.append(columns);
+    for(const app of d.link_clients){
+      const card=make('div','');card.className='sp-link-app';columns.append(card);
+      card.append(make('strong',app.title));
+      app.slots.forEach(({label,header},i)=>{
+        field(card,'link_'+app.id+'_'+i,label,[['off','Выключено'],...Object.entries(d.link_labels)],
+          'Кнопка «'+label+'» в '+app.title+' ('+header+'). При выборе «Выключено» эта ссылка не отправляется.',
+          config.profile_links[app.id][i]);
+      });
+    }
+    profile.append(layout);
     const mode=field(el('life'),'lifeline_mode','Режим доступа',[['disabled','Выключен'],['days','На несколько дней'],['unlimited','Бессрочно']],
       'После окончания срока — только разрешённые направления. При выключении технические клиенты отзываются.',d.lifeline_mode);
     const days=field(el('life'),'lifeline_days','Срок, дней','number','Каждый день — ровно 24 часа от окончания подписки. 0 недопустим. В других режимах срок не применяется.',d.lifeline_days,{min:1,max:3650,required:true});
@@ -174,8 +216,14 @@ window.SubscriptionPolicy=(()=>{
         beta.checked=confirmed;
       }else confirmed=false;
     };
-    const decoy=field(el('links'),'decoy','Адрес заглушки VLESS','password','Укажите только публичную заглушку, без рабочих ключей. Пустое поле оставляет сохранённый адрес. Для возврата к встроенной заглушке выберите сброс.',null,{autocomplete:'new-password',placeholder:d.has_decoy?'Задано · введите для замены':'Встроенная заглушка'});
-    field(el('links'),'clear','Вернуть встроенную заглушку','checkbox','Стирает сохранённый URI. При снятой отметке действует ваш адрес, если он задан.',false).onchange=e=>decoy.disabled=e.target.checked;
+    const decoy=field(el('links'),'decoy','Адрес заглушки VLESS','password','Это служебный сервер-уведомление в приложении, когда истёк срок подписки или достигнут лимит. Укажите публичный VLESS без рабочих ключей или оставьте поле пустым, чтобы сохранить текущий адрес.',null,{autocomplete:'new-password',placeholder:d.has_decoy?'Задано · введите для замены':'Встроенная заглушка'});
+    const reset=btn('Сбросить к стандартной',()=>{
+      decoy.value='';decoy.dataset.reset='yes';decoy.placeholder='Стандартная · сохраните изменения';
+      reset.hidden=true;mark();
+    });
+    reset.hidden=!d.has_decoy;
+    decoy.oninput=()=>{reset.hidden=!(decoy.value.trim()||d.has_decoy&&decoy.dataset.reset!=='yes');};
+    el('links').append(reset);
     field(el('geo'),'geo_mode','Раздача Geo',[['server','Со своего сервера'],['direct','Прямое скачивание клиентами']],
       'Мастер проверяет файл через прокси и кэширует его. В прямом режиме клиент получает ссылку первого включённого источника и скачивает файл сам.',d.geo_mode);
     d.sources.forEach(source);d.rules.forEach(rule);report(d);form.hidden=false;
@@ -215,10 +263,17 @@ window.SubscriptionPolicy=(()=>{
     if(!checkList()){applyState(saved);form.elements.lifeline_domains.focus();return}
     action(async()=>{
       const f=form.elements;
-      const body={policy_revision:saved.policy_revision,links_beta:f.links_beta.checked,confirm_beta:confirmed,
+      const profile={slot_month_gb:Number(f.slot_month_gb.value)};
+      for(const key of Object.keys(saved.profile)){
+        if(key==='profile_links'){
+          profile.profile_links=Object.fromEntries(saved.link_clients.map(app=>[app.id,
+            app.slots.map((_,i)=>f['link_'+app.id+'_'+i].value)]));
+        }else if(key.startsWith('profile_'))profile[key]=key.endsWith('_enabled')?f[key].checked:f[key].value.trim();
+      }
+      const body={profile,policy_revision:saved.policy_revision,links_beta:f.links_beta.checked,confirm_beta:confirmed,
         lifeline_mode:f.lifeline_mode.value,lifeline_days:Number(f.lifeline_days.value),
         lifeline_domains:f.lifeline_domains.value,
-        sub_decoy:f.clear.checked?'':f.decoy.value.trim()||null,geo_mode:f.geo_mode.value,
+        sub_decoy:f.decoy.value.trim()||(f.decoy.dataset.reset==='yes'?'':null),geo_mode:f.geo_mode.value,
         sources:readRows('sources'),rules:readRows('rules')};
       await api('/save',body);
       render((await api()).data);

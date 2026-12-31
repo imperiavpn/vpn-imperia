@@ -15,7 +15,10 @@
 #owner-panel input,#owner-panel select{display:block;width:100%;margin-top:5px;background:#0d1624;color:#fff;padding:0 10px;border:1px solid #41506a;border-radius:9px;height:40px;font-size:14px}
 #owner-panel dialog label,#owner-panel select{margin:13px 0}
 #owner-panel [hidden]{display:none}
-#owner-panel button{cursor:pointer;background:#2c3a4f;color:#e8effb;border-radius:9px;padding:0 13px;font-weight:550;font-size:13px;height:40px}
+#owner-panel dialog .op-help{display:flex;flex-wrap:wrap;align-items:center;margin:13px 0}
+#owner-panel dialog .op-help>label{flex:none;margin:0;max-width:calc(100% - 36px)}
+#owner-panel dialog .op-help>input{flex:0 0 100%;min-width:0;box-sizing:border-box}
+#owner-panel button:where(:not(.admin-help-button)){cursor:pointer;background:#2c3a4f;color:#e8effb;border-radius:9px;padding:0 13px;font-weight:550;font-size:13px;height:40px}
 #owner-panel button:hover{filter:brightness(1.13)}
 #owner-panel button:disabled{opacity:.55;cursor:not-allowed}
 #owner-panel :focus-visible{outline:2px solid #72dfbf;outline-offset:2px}

@@ -26,3 +26,16 @@
 .project-editor [hidden]{display:none!important}
 #view-bot>div:first-child{max-width:100%;flex-wrap:wrap}
 @media(max-width:480px){.project-editor .pe-card,.project-editor .pe-row{padding:9px}.project-editor .pe-button{padding:6px 9px}.project-editor input[type=file]{font-size:12px}}
+
+.project-editor .pe-denied{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr));gap:5px;max-height:300px;overflow:auto;scrollbar-width:thin}
+.project-editor .pe-domain{display:flex;align-items:center;justify-content:space-between;gap:6px;border:1px solid #374151;border-radius:8px;background:#11182770;padding-left:9px;font-size:13px;color:#e5e7eb}
+.project-editor .pe-domain .pe-button{flex:none;padding:0;min-height:30px;width:30px;font-size:18px;border:0;background:transparent;color:#eab97a}
+.project-editor .pe-domain .pe-button:hover{background:#713e344a}
+.project-editor .pe-actions .pe-button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+
+.project-editor .pe-penalties{margin-top:16px;border-top:1px solid #374151;padding-top:12px}
+.project-editor .pe-penalties h4{margin:0 auto 0 0}
+.project-editor .pe-mail-row{display:flex;align-items:center;justify-content:space-between;gap:6px 12px;flex-wrap:wrap;padding:10px 12px;background:#11182770;border:1px solid #374151;border-radius:10px;margin:6px 0}
+.project-editor .pe-mail-row>div{min-width:0;max-width:100%}
+.project-editor .pe-mail-row strong{font-size:13px;overflow-wrap:anywhere}
+.project-editor .pe-mail-row .pe-button{color:#f5d399;border-color:#96734475;background:#96734417}

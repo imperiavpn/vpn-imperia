@@ -139,6 +139,118 @@ class Slots(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.response("desktop",self.did)).status_code,403)
             self.assertEqual(await self.p.fetchval("SELECT generation FROM subscription_slots WHERE id=$1",b),2)
 
+    async def test_calendar_meter_and_actual_delivery(self):
+        from stores import monthly_traffic
+        a,_=await self.ready("m1")
+        b,_=await self.ready("m2")
+        mail=[r[0] for r in await self.p.fetch("SELECT panel_email FROM subscription_slots WHERE subscription_id=$1 ORDER BY id",self.sid)]
+        total=1024**4
+        async def sample(upload,download):
+            async with self.p.acquire() as c,c.transaction():
+                await collect_slots(c,self.node,[(mail[0],upload,2),(mail[1],3,download)],datetime.now(timezone.utc))
+        await sample(8,15)
+        with patch.object(sub_cache,"slot_get",AsyncMock(return_value=None)),patch.object(sub_cache,"slot_put",AsyncMock()):
+            from api.client_app import create_app
+            from core import sub_guard
+            redis=AsyncMock()
+            redis.eval.return_value=1
+            app=create_app()
+            app.state.db=self.p
+            guard=app.state.guard=sub_guard.Guard(self.p,redis)
+            guard.entries[self.sid]=(1,1)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="https://test.invalid") as client:
+                async def request():
+                    return await client.get("/sub/"+self.token,headers={"X-HWID":"m1","User-Agent":"Test/1"})
+                resp=await request()
+                from api.admin import subscription_settings as admin
+                async def set_limit(gb):
+                    async with self.p.acquire() as c,c.transaction():
+                        old=await admin.overview(c)
+                        data={key:old[key] for key in admin.Settings.model_fields if key in old}
+                        data["sources"]=[{k:s[k] for k in admin.Source.model_fields} for s in old["sources"]]
+                        data["profile"]["slot_month_gb"]=gb
+                        await admin.save(c,admin.Settings(**data),"qa")
+                try:
+                    await set_limit(7)
+                    await self.p.execute("""UPDATE billing_settings SET profile_web_enabled=true,
+                        profile_web_url='https://example.test',profile_support_enabled=true,
+                        profile_support_url='https://example.test/help',profile_telegram_enabled=true,
+                        profile_telegram_url='https://t.me/qa_bot'""")
+                    for ua,expected in [
+                            ("Happ/2",{"profile-web-page-url":"https://example.test","support-url":"https://t.me/qa_bot"}),
+                            ("v2RayTun/android",{"announce-url":"https://t.me/qa_bot"}),
+                            ("INCY/3",{"profile-web-page-url":"https://example.test","premium-url":"https://t.me/qa_bot",
+                                       "support-url":"https://example.test/help"})]:
+                        res=await client.get("/sub/"+self.token,headers={"X-HWID":"m1","User-Agent":ua})
+                        self.assertEqual(res.status_code,200)
+                        self.assertEqual({k:v for k,v in res.headers.items() if k.endswith("-url")},expected)
+                        if ua.startswith("v2"):
+                            self.assertTrue(res.headers["announce"].startswith("base64:"))
+                    self.assertIn(f"total={7*1024**3};",(await request()).headers["subscription-userinfo"])
+                    await self.p.execute("UPDATE subscription_months SET uploaded=$1 WHERE sid=$2",7*1024**3,self.sid)
+                    self.assertEqual((await request()).status_code,403)
+                    await set_limit(0)
+                    self.assertIn("total=0;",(await request()).headers["subscription-userinfo"])
+                finally:
+                    await self.p.execute("UPDATE subscription_months SET uploaded=11 WHERE sid=$1",self.sid)
+                    await self.p.execute("""UPDATE billing_settings SET profile_web_enabled=false,
+                        profile_web_url='',profile_support_enabled=false,profile_support_url='',
+                        profile_telegram_enabled=false,profile_telegram_url=''""")
+                    await set_limit(1024)
+        self.assertEqual(resp.status_code,200)
+        self.assertTrue(resp.headers["subscription-userinfo"].startswith(f"upload=11; download=17; total={total}; expire="))
+        for key in ["profile-web-page-url","support-url","announce"]:
+            self.assertNotIn(key,resp.headers)
+        async with self.p.acquire() as c:
+            t=c.transaction()
+            await t.start()
+            try:
+                from api.admin import subscription_settings as api
+                from stores import subscription_policy
+                summary=await subscriptions.overview(c,self.uid)
+                self.assertEqual(summary["items"][0]["term_used_bytes"],28)
+                self.assertEqual(summary["items"][0]["quota_gb"],1024)
+                old=await api.overview(c)
+                data=dict(policy_revision=old["policy_revision"],lifeline_mode="disabled",
+                          lifeline_days=3,lifeline_domains=[],links_beta=False,geo_mode="server",sources=[],rules=[],
+                          profile=dict(old["profile"],profile_web_enabled=True,profile_web_url="https://example.org",
+                                       profile_announce_enabled=True,profile_announce="Добрый день",
+                                       profile_support_enabled=True,profile_support_url="https://t.me/support"))
+                p=api.Settings(**data)
+                await api.validate(p)
+                await api.save(c,p,"qa")
+                cfg=(await api.overview(c))["profile"]
+                self.assertEqual(cfg,p.profile.model_dump())
+                h=monthly_traffic.headers(dict(cfg,uploaded=3,downloaded=4,cap=1024**4),None,kind="incy")
+                self.assertEqual(h["profile-web-page-url"],"https://example.org")
+                self.assertEqual(h["support-url"],"https://t.me/support")
+                self.assertTrue(h["announce"].startswith("base64:"))
+                p.profile.profile_web_url="https://example.org/%0aevil"
+                with self.assertRaises(ValueError):
+                    await api.validate(p)
+            finally:
+                await t.rollback()
+        await sample(8,total-13)
+        self.assertEqual((await self.admit("m2"))[0],403)
+        await monthly_traffic.reconcile(self.p)
+        async def deliver(disable):
+            for slot in [a,b]:
+                ticket=await self.p.fetchval("SELECT ticket FROM subscription_slot_nodes WHERE slot_id=$1 AND server_id=$2 AND due_at IS NOT NULL",slot,self.node)
+                self.assertIsNotNone(ticket)
+                await xray_retry.deliver_slot(self.p,self.adapter,self.node,slot,ticket)
+                self.assertEqual(self.adapter.applied[-1][-1],disable)
+        await deliver(True)
+        await self.p.execute("UPDATE subscription_months SET month_utc=(month_utc-interval '1 month')::date WHERE sid=$1",self.sid)
+        await monthly_traffic.reconcile(self.p)
+        await deliver(False)
+        self.assertEqual((await self.admit("m1"))[0],200)
+        meter=await self.p.fetchrow("SELECT * FROM subscription_meter WHERE sid=$1",self.sid)
+        self.assertEqual(meter["uploaded"]+meter["downloaded"],0)
+        await sample(20,total)
+        await self.p.execute("UPDATE plans SET data_quota_gb=2 WHERE id=(SELECT plan_id FROM subscriptions WHERE id=$1)",self.sid)
+        self.assertEqual(await self.p.fetchval("SELECT cap FROM subscription_meter WHERE sid=$1",self.sid),2*1024**3)
+        self.assertEqual(await self.p.fetchval("SELECT uploaded FROM subscription_meter WHERE sid=$1",self.sid),12)
+
     async def test_stats_only(self):
         a,_=await self.ready("first")
         await self.ready("second")

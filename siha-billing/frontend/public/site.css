@@ -799,3 +799,54 @@ summary:focus-visible{border-radius:6px}
 .in-telegram header{top:var(--top)}
 .in-telegram dialog[open]{top:var(--top);bottom:var(--bottom);max-height:calc(var(--usable) - 24px)}
 .in-telegram .brand{cursor:default}
+
+.tg-proof{display:grid;grid-template-columns:minmax(0,1fr);gap:3px}
+.tg-proof-copy.link{justify-self:center;min-height:32px;padding:4px 12px;color:var(--gold);font-size:.875rem;line-height:1.35;text-align:center}
+.tg-proof-copy.link:hover{text-decoration:underline;text-underline-offset:4px}
+
+/* Document text is shared with the Telegram review step. */
+.legal-text{line-height:1.65;overflow-wrap:anywhere;white-space:pre-wrap}
+.legal-text a,.consent .link{color:var(--gold,#ebc97e);text-decoration:underline;text-underline-offset:.18em}
+.auth .consent{display:flex;align-items:flex-start;gap:12px;line-height:1.55;font-size:15px;cursor:pointer}
+.auth .consent input[type=checkbox]{flex:0 0 20px;width:20px;height:20px;min-height:0;margin:2px 0;accent-color:#e8c986}
+.auth .consent .link{display:inline;padding:0;font:inherit;white-space:normal;overflow-wrap:anywhere}
+.consent-notice{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:15px;border:1px solid #e8c98650;border-radius:16px}
+.consent-notice p{flex:1 1 270px;margin:0}
+#entry[hidden]{display:none}
+
+.auth .provider-button{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;min-height:48px}
+.provider-button svg{width:21px;height:21px;flex-shrink:0}
+.by-email{display:flex;align-items:center;gap:14px;color:#b9b9ba;font-size:.84rem}
+.by-email::before,.by-email::after{content:"";flex:1;height:1px;background:var(--stroke)}
+.tg-proof .tg-proof-copy.link,.tg-proof .tg-proof-copy.link:hover{background:none;border:0;box-shadow:none;border-radius:0;transform:none;padding:6px;min-height:36px}
+.tg-proof .tg-proof-copy:focus:not(:focus-visible){outline:none}
+.password-rules,.password-match{display:block;color:#b7bcc2;margin-top:5px;font-size:clamp(11px,3.3vw,13px);line-height:1.45;min-height:1.45em}
+.password-rules{white-space:nowrap;letter-spacing:-.01em;max-width:100%;overflow-x:auto;scrollbar-width:thin;padding-bottom:3px}
+.password-warning{color:#ff9797;font-size:.84rem;margin-top:3px}
+.auth-alternatives{display:grid;justify-items:center;gap:4px}
+.auth-alternatives .link{max-width:100%;white-space:normal;line-height:1.5;padding:6px 0;font-size:.9rem}
+.auth-alternatives .link:last-child{font-weight:600}
+.auth .adm-help-field,.auth .adm-help-control{min-width:0}
+.password-rules .met,.password-match.met{color:#8ce4ae}
+.password-match.bad{color:#f6a594}
+
+/* Customer identity. The seal and the switch stay outside the animated pane. */
+.auth .seal{width:clamp(72px,12vh,102px)}
+.auth-tabs{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;color:#987b4d79;padding-bottom:3px}
+.auth-tab{border:0;background:transparent;color:#aaa9a5;position:relative;cursor:pointer;line-height:1.35;
+  padding:12px 0;letter-spacing:.07em;text-transform:uppercase}
+.auth-tab{font-family:inherit;font-weight:600;font-size:clamp(11px,3.55vw,15px)}
+.auth-tab::after{content:'';position:absolute;inset:auto 10% 0;height:1px;
+  background:linear-gradient(90deg,transparent,#ebc888,transparent);transform:scaleX(0)}
+.auth-tab[aria-selected=true],.auth-tab:hover{color:var(--gold)}
+.auth-tab[aria-selected=true]::after{transform:scaleX(1)}
+.auth-tab:focus-visible{outline:1px solid var(--gold);outline-offset:2px;border-radius:6px}
+.auth-pane{min-width:0}
+.auth-body .auth-alternatives .link{font-weight:400}
+.auth-challenge{display:grid;justify-items:center;gap:5px;max-width:100%;min-width:0}
+.auth-challenge>p[hidden]{display:none}
+.password-warning.weak{color:#f4c769;font-weight:600}
+.password-rules .next-rule::before{content:' · ';color:#99958d}
+@media (prefers-reduced-motion:no-preference){
+ .auth-tab,.auth-tab::after{transition:color .22s ease,transform .22s cubic-bezier(.22,1,.36,1)}
+}

@@ -10,7 +10,7 @@ import httpx
 from core import db
 from panel import xray_api, xray_retry
 from panel.slot_adapter import XUI, PanelError
-from stores import lifeline, slots, server_store, conn_templates
+from stores import monthly_traffic, lifeline, slots, server_store, conn_templates
 from workers.traffic_collector import collect_slots
 
 log=logging.getLogger(__name__)
@@ -71,6 +71,7 @@ async def refresh(pool,sid,panel,requested,previous):
 async def traffic(pool,sid,samples,at):
     async with pool.acquire() as c,c.transaction():
         await collect_slots(c,sid,samples,at)
+        await monthly_traffic.life_samples(c,sid,samples,at)
         # Reinstallation can preserve identical inbound settings but erase the clients.
         # Only reconcile completely missing clients against a successful full panel list.
         names=[name for name,_,_ in samples]
@@ -107,13 +108,15 @@ async def service_node(pool,server,client,adapter=XUI):
                     stage="cleanup"
                     await cleanup_probe(pool,sid,panel,state["probe_email"])
                 stage="snapshot"
-                at=await pool.fetchval("SELECT clock_timestamp()")
+                at=await pool.fetchval("SELECT clock_timestamp()") if state["stats"] else None
                 observed=await panel.snapshot(state["structure_revision"])
                 if (observed.revision!=state["structure_revision"] and
                         not state.get("discover") and not state["requested_at"]):
                     await lifeline.discover(pool,panel,sid)
-                stage="traffic"
-                await traffic(pool,sid,observed.samples,at)
+                # A template-only snapshot must not write counters or postpone their next collection.
+                if state["stats"]:
+                    stage="traffic"
+                    await traffic(pool,sid,observed.samples,at)
                 stage="templates"
                 if (state["requested_at"] or state["probe_email"] or
                         observed.revision!=state["structure_revision"]):
@@ -131,7 +134,7 @@ async def service_node(pool,server,client,adapter=XUI):
                 await pool.execute("""UPDATE subscription_node_sync SET error=$2,checked_at=now(),
                     requested_at=CASE WHEN requested_at IS NOT DISTINCT FROM $3 THEN NULL ELSE requested_at END,
                     structure_revision=NULL WHERE server_id=$1""",sid,code,state["requested_at"])
-            if stage!="templates":
+            if state["stats"] and stage!="templates":
                 await pool.execute("UPDATE subscription_node_sync SET traffic_error=$2,traffic_at=now() WHERE server_id=$1",sid,code)
             if stage=="cleanup":
                 return
@@ -179,6 +182,8 @@ async def run():
                                 error="node:"+str(sid)
                                 log.error("node=%s task failed: %s",sid,"cancelled" if task.cancelled() else type(task.exception()).__name__)
                     await lease.execute("UPDATE subscription_worker_heartbeat SET updated_at=now(),last_error=$1 WHERE id=1",error)
+                    if -2 not in running:
+                        running[-2]=asyncio.create_task(monthly_traffic.reconcile(pool))
                     await lifeline.retire(pool)
                     if time.monotonic()-last>4:
                         await slots.rotate_due(pool)
