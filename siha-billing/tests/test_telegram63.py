@@ -32,6 +32,7 @@ async def pool(account_pool):
     # The shared QA schema can contain campaigns from an earlier profile run.
     # Limit cleanup to bot fixtures in this disposable database.
     async with account_pool.acquire() as c,c.transaction():
+        await c.execute("DELETE FROM raffle_winner_state WHERE notice_id IS NOT NULL")
         await c.execute("DELETE FROM telegram_notices")
         await c.execute("DELETE FROM telegram_campaigns")
         await c.execute("DELETE FROM telegram_chats")
@@ -147,7 +148,8 @@ async def test_shared_access_and_single_media_message(pool,monkeypatch):
     assert "0 из 3" in home.caption
     assert f"Telegram ID: {telegram}" in home.caption and "Осталось" in home.caption
     labels=[b.text for row in home.rows for b in row]
-    assert "Открыть кабинет" not in labels and "Купить / Продлить" in labels
+    assert labels[:3]==["Открыть кабинет","Подключить VPN","Купить / Продлить"]
+    assert home.rows[0][0].web_app.url=="https://cabinet.invalid/cabinet"
     await imperial.render(pool,bot,telegram,home)
     await imperial.render(pool,bot,telegram,await imperial.menu(pool,bot,None,uid,telegram,"offers"))
     bot.send_animation.assert_awaited_once()
@@ -164,7 +166,11 @@ async def test_shared_access_and_single_media_message(pool,monkeypatch):
     draw=await pool.fetchval("""INSERT INTO raffle_draws(name,mode,started_at,sort_by,numbers_visible,bot_file_id)
         VALUES('Test','instant',now(),'phone',true,'telegram-video') RETURNING id""")
     try:
-        assert any(b.text=="Розыгрыш" for row in (await imperial.home(pool,uid)).rows for b in row)
+        await pool.execute("UPDATE billing_settings SET raffle_enabled=true")
+        current=await imperial.home(pool,uid)
+        assert current.rows[0][0].web_app and "🎉 ИДЁТ РОЗЫГРЫШ" in current.caption
+        assert f"Тираж №{draw} · ваших билетов: 0" in current.caption
+        assert any(b.text=="🎉 РОЗЫГРЫШ" for row in current.rows for b in row)
         await imperial.render(pool,bot,telegram,home)
         assert bot.edit_message_media.await_args.kwargs["media"].media=="telegram-video"
     finally:
@@ -294,9 +300,13 @@ async def test_bot_quote_checkout_stars_and_one_delivery(pool,monkeypatch):
     for _ in range(2):
         assert await stars.paid(pool,telegram,q)=="confirmed"
     assert len((await customer.cabinet(pool,uid))["access"])==2
+    monkeypatch.setattr(ps,"values",lambda:dict(cabinet_url="https://cabinet.invalid"))
     send=AsyncMock()
     await asyncio.gather(jobs.deliver(pool,send),jobs.deliver(pool,send))
-    assert len([r for r in send.await_args_list if r.args[0]==telegram])==1
+    sent,=[r for r in send.await_args_list if r.args[0]==telegram]
+    assert "175 ⭐ · Telegram Stars" in sent.args[1] and "<code>https://cabinet.invalid/sub/" in sent.args[1]
+    assert sent.kwargs["parse_mode"]=="HTML"
+    assert [r[0].text for r in sent.kwargs["reply_markup"].inline_keyboard]==["Подключить VPN","Главное меню"]
     assert await pool.fetchval("SELECT count(*) FROM telegram_notices WHERE tg_id=$1 AND state='sent'",telegram)==1
     assert await pool.fetchval("SELECT count(*) FROM telegram_notices WHERE tg_id=$1 AND kind='bonus'",partner)==1
     assert await pool.fetchval("SELECT count(*) FROM telegram_notices WHERE tg_id=$1 AND kind='paid'",telegram)==1

@@ -964,6 +964,67 @@ function drawPeriod(d){
   return !d.active&&d.show_history_period&&d.started_at&&end?
     note('Период · '+fmt(d.started_at,'date')+' — '+fmt(end,'date')):null;
 }
+function supportLink(){
+  return site.brand.support_url||(site.brand.support_email?'mailto:'+site.brand.support_email:'');
+}
+
+function drawRecord(x){
+  const count=plural(x.tickets,{one:'билет',few:'билета',many:'билетов'});
+  const matches=new Set((x.matches||[]).map(String));
+  const numbers=x.numbers?.length?
+    e('p','ticket-numbers gold',(x.numbers.length===1?'Билет ':'Номера билетов · ')+x.numbers.map(n=>'№\u00a0'+n).join(', ')):
+    note(x.tickets?'Номера пока не опубликованы.':'Билетов пока нет.');
+  const title=x.name?.trim()?'Тираж №'+x.id+' · '+x.name:drawLabel(x);
+  const card=box('stack tight ticket-record',line(title,count),drawPeriod(x));
+  if(x.winning_numbers?.length){
+    const results=box('winning-list');
+    for(const [i,n] of x.winning_numbers.entries()){
+      const own=matches.has(String(n));
+      results.append(e('span',own?'my-win':'',(i+1)+') Билет №'+n,own?e('b','','Ваш билет'):null));
+    }
+    card.append(e('strong',matches.size?'gold':'',matches.size?'Вы выиграли!':'Тираж завершён'),
+      note('Выпавшие номера'),results);
+  }
+  card.append(numbers);
+  return card;
+}
+
+function ticketHistory(draws){
+  const host=modal('Мои билеты');
+  function append(page){
+    for(const x of page.items)host.append(drawRecord(x));
+    if(page.more)host.append(btn('Ещё тиражи',async button=>{
+      const next=await api('me',{section:'draws',before:page.items.at(-1).id});
+      if(!button.isConnected)return;
+      button.remove();append(next);
+    }));
+  }
+  append(draws);
+}
+
+function winnerBanner(win){
+  const description=box('win-description',
+    e('small','','Тираж №'+win.id),
+    e('h2','','Вы выиграли!'),
+    e('p','ticket-numbers',(win.matches.length===1?'Ваш билет ':'Ваши билеты ')+win.matches.map(n=>'№'+n).join(', ')));
+  const actions=box('win-actions',btn('К тиражу',async()=>{
+    const page=await api('me',{section:'draws',draw_id:win.id});
+    if(!page.items[0]?.winning_numbers?.length){await cabinet();return notify('Результаты обновлены.');}
+    modal('Результаты тиража',drawRecord(page.items[0]));
+  },'button primary sm'));
+  const help=supportLink();
+  if(help)actions.append(link('Поддержка',help,'button secondary sm'));
+  const banner=e('section','win-banner',glyph('ticket'),description,actions);
+  banner.setAttribute('aria-label','Выигрыш в тираже №'+win.id);
+  actions.append(short('Понятно',async()=>{
+    await api('me',{section:'draws',action:'read',draw_id:win.id,numbers:win.matches});
+    if(!banner.isConnected)return;
+    data.draws.wins=data.draws.wins.filter(w=>w.id!==win.id);
+    banner.remove();
+  }));
+  return banner;
+}
+
 function raffle(){
   const d=data.draws;
   const a=box('panel stack',e('h3','','Розыгрыши'));
@@ -971,19 +1032,12 @@ function raffle(){
   if(d.restricted)a.append(e('p','bad','Участие ограничено. Обратитесь в поддержку.'));
   const draw=d.items.find(x=>x.active);
   if(draw)a.append(e('strong','gold draw-title',drawLabel(draw)),line('Мои билеты',draw.tickets),note(draw.scheduled_end_at?'До '+fmt(draw.scheduled_end_at):'Тираж открыт'));
-  else a.append(note('Тираж завершён. Посмотрите номера своих билетов.'));
+  else a.append(note('Тираж завершён.'));
+  const result=d.items.find(x=>x.winning_numbers?.length);
+  if(result)a.append(drawRecord(result));
   a.append(line('Накоплено',money(d.carry)));
   if(d.remaining!=null)a.append(line('До следующего билета',money(d.remaining)));
-  if(d.items.length)a.append(short('Билеты и тиражи',()=>{
-    const host=modal('Мои билеты');
-    for(const x of d.items){
-      const count=plural(x.tickets,{one:'билет',few:'билета',many:'билетов'});
-      const numbers=x.numbers?.length?
-        e('p','ticket-numbers gold',(x.numbers.length===1?'Билет ':'Номера билетов · ')+x.numbers.map(n=>'№\u00a0'+n).join(', ')):
-        note(x.tickets?'Номера пока не опубликованы.':'Билетов пока нет.');
-      host.append(box('stack tight ticket-record',line(drawLabel(x),count),drawPeriod(x),numbers));
-    }
-  }));
+  if(d.items.length)a.append(short('Билеты и тиражи',()=>ticketHistory(d)));
   if(d.phone)a.append(note(d.phone));
   a.append(btn(d.phone?'Изменить телефон':'Добавить телефон',()=>{
     const field=input(modal('Телефон участника'),'Номер с кодом страны','Для участия в тиражах. Смена телефона сохраняет историю.',{type:'tel',value:d.phone||''});
@@ -1134,7 +1188,7 @@ function tile(icon,title,summary,content,details){
 function shortcuts(){
   const last=data.history?.rows[0],r=data.referrals,d=data.draws;
   const draw=d?.items.find(i=>i.active);
-  const published=d?.items.find(i=>!i.active&&i.numbers?.length);
+  const published=d?.items.find(i=>!i.active&&(i.winning_numbers?.length||i.numbers?.length));
   const cards=box('cards shortcuts',
     tile('orders','Платежи',last?money(last.total):data.history?'Платежей пока нет':'Недоступно',orders,
       last?e('span','',paymentStatus(last.status),' · '+fmt(last.paid_at||last.created_at,'date')):'История оплат'),
@@ -1142,7 +1196,8 @@ function shortcuts(){
       r?.reserved>0?'В резерве · '+money(r.reserved):'Бонусы за приглашения'));
   if(draw||published){
     cards.append(tile('ticket','Розыгрыши',draw?plural(draw.tickets,{one:'билет',few:'билета',many:'билетов'}):
-      'Тираж завершён',raffle,draw?drawLabel(draw):published.name?.trim()||'Номера билетов доступны'));
+      'Тираж завершён',raffle,draw?drawLabel(draw):published.matches?.length?'Вы выиграли!':
+      published.winning_numbers?.length?'Результаты тиража №'+published.id:published.name?.trim()||'Мои билеты'));
   }
   if(!d)return box('stack',cards,note('Не удалось проверить доступные розыгрыши. Обновите кабинет.'));
   return cards;
@@ -1196,6 +1251,7 @@ function render(){
   const caption=box('split cab-title',e('h1','','Мой кабинет'),refresh);
   if(site.preview===true&&site.preview_labels?.banner)caption.append(e('p','test',site.preview_labels.banner));
   main.replaceChildren(caption);
+  for(const win of data.draws?.wins||[])main.append(winnerBanner(win));
   if(data.owner.restricted)main.append(p('Доступ к операциям ограничен. Обратитесь в поддержку.'));
   let expireBlocks;
   if(!data.access)main.append(p('Подписки временно недоступны. Обновите данные позже.'));
@@ -1213,7 +1269,7 @@ function render(){
   }else main.append(calculator());
   const actions=box('cab-links',short('Активировать промокод',promo));
   if(data.access?.length)actions.prepend(short('+ Новая подписка',pickPlan));
-  const help=site.brand.support_url||(site.brand.support_email?'mailto:'+site.brand.support_email:'');
+  const help=supportLink();
   if(help){
     const support=link('Поддержка',help);support.prepend(glyph('help'));actions.append(support);
   }

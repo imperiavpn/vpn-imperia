@@ -28,6 +28,12 @@
 #view-raffles :is(input:not([type=checkbox]),select){display:block;background:#0b1525;color:#f1f5fb;border:1px solid #405470;border-radius:9px;padding:9px 10px;width:100%;min-width:0;font:inherit;margin-top:4px;min-height:40px}
 #view-raffles .rf-checkbox{align-self:center}
 #view-raffles input[type=checkbox]{width:17px;height:17px;vertical-align:middle;accent-color:#79e6c6;margin-right:8px}
+#view-raffles .rf-winners{max-height:min(55vh,480px);overflow:auto;overscroll-behavior:contain}
+#view-raffles .rf-winner{display:grid;grid-template-columns:minmax(108px,1fr) minmax(0,2fr) minmax(0,1fr);align-items:center;gap:8px 14px;padding:12px 4px;border-top:1px solid #293d51}
+#view-raffles .rf-winner small{display:block;color:#a6bad2;font-size:12px}
+#view-raffles .rf-winner small.rf-success{color:#81e7c7}
+#view-raffles .rf-winner button.rf-user{padding:0;text-align:left;background:none;color:#91cbff;font-size:14px;text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere;white-space:normal;max-width:100%}
+@media(max-width:700px){#view-raffles .rf-winner{grid-template-columns:minmax(0,1fr);gap:4px}}
 #view-raffles .rf-empty{text-align:center;border:1px dashed #3a526a;padding:25px;border-radius:12px}
 #view-raffles :focus-visible{outline:2px solid #79e6c6;outline-offset:3px}
 #view-raffles .rf-catchup{

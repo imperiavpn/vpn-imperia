@@ -194,7 +194,7 @@ async def _apply_period(conn, sid, did, pid, tier, start, end, unpause, keep=Non
         WHERE id=$1
     """, did,tier,end,start,unpause)
     await conn.execute("""
-        UPDATE subscriptions SET active_period_id=$2,transition_at=$3,expiry_pause=false,
+        UPDATE subscriptions SET active_period_id=$2,transition_at=$3,expiry_pause=false,lifeline_archived_at=NULL,
                sync_state='pending',sync_at=now(),sync_attempts=0,sync_errors='{}',
                revision=revision+1 WHERE id=$1
     """,sid,pid,end)

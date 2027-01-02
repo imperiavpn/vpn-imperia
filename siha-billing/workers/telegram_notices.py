@@ -7,7 +7,8 @@ from datetime import timezone
 from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
 from arq import cron
 from core import arq_client, config, db, runtime_services
-from stores import bot_phrases
+from bot import imperial
+from stores import bot_phrases, project_settings as project
 
 log=logging.getLogger(__name__)
 BATCH=12
@@ -48,7 +49,20 @@ async def prepare(pool):
                 event["cursor_id"],event["created_at"],event["event"],event["body"])
 
 
-async def deliver(pool,send):
+def congratulations(row):
+    from aiogram.types import InlineKeyboardMarkup
+    did=row["winning_draw"]
+    numbers=row["winning_tickets"]
+    label="Ваш выигрышный билет" if len(numbers)==1 else "Ваши выигрышные билеты"
+    listed=", ".join(f"№{n}" for n in numbers[:100])
+    if len(numbers)>100:
+        listed+=f" и ещё {len(numbers)-100} в тираже"
+    text=f"🎉 Поздравляем с выигрышем!\n\nТираж №{did}\n{label} · {listed}"
+    button=imperial.choice("Открыть тираж",f"receipt:tickets:{did}:0")
+    return text,InlineKeyboardMarkup(inline_keyboard=[[button]])
+
+
+async def deliver(pool,send,*,bot=None):
     rows=await pool.fetch("""WITH ready AS (
        SELECT DISTINCT ON(tg_id) tg_id,id FROM (
          SELECT tg_id,due,id FROM telegram_notices WHERE state='pending' AND due<=now()
@@ -57,32 +71,58 @@ async def deliver(pool,send):
        WHERE n.state='pending' ORDER BY n.due,n.id LIMIT $1 FOR UPDATE OF n SKIP LOCKED),
       leased AS (UPDATE telegram_notices SET state='sending',attempts=attempts+1,due=now()
        WHERE id IN (SELECT id FROM batch) RETURNING *)
-      SELECT l.*,o.provider AS order_provider,o.operation AS order_operation, NOT t.blocked AND NOT u.is_deleted AND u.merged_into_user_id IS NULL
+      SELECT l.*,wins.winning_draw,wins.winning_tickets,o.provider AS order_provider,o.operation AS order_operation,
+        o.total,o.external,o.reserved,o.tier,f.result->>'days' AS days,stars.stars,
+        f.result->>'until' AS until,sub.id AS paid_sid,sub.link_version,
+        CASE WHEN l.kind='paid' THEN (SELECT count(*) FROM subscriptions x
+           WHERE x.user_id=u.user_id AND x.slot_mode
+           AND (x.created_at,x.id)<=(sub.created_at,sub.id)) END AS sub_number,
+        NOT t.blocked AND NOT u.is_deleted AND u.merged_into_user_id IS NULL
+        AND (l.kind<>'paid' OR (o.user_id=u.user_id AND sub.user_id=u.user_id AND sub.slot_mode))
         AND (l.order_id IS NULL OR o.status='confirmed')
         AND (l.kind<>'draw' OR p.draws)
+        AND (l.kind<>'winner' OR (wins.winning_draw IS NOT NULL AND
+          (SELECT delivery_enabled AND updated_at>clock_timestamp()-interval '15 seconds'
+           FROM billing_heartbeat WHERE id=1)))
         AND (l.kind<>'expiry' OR (p.reminders AND s.paid_until=l.expected_end AND s.user_id=u.user_id
          AND NOT u.is_frozen AND NOT u.is_chargeback_banned AND NOT u.subscription_stopped
          AND split_part(l.event,':',4)::int=ANY(p.days)
          AND l.expected_end>now()+make_interval(days=>split_part(l.event,':',4)::int)-interval '60 minutes')) AS eligible,
        (SELECT count(*) FROM raffle_tickets b WHERE b.order_id=l.order_id AND b.void_at IS NULL) tickets
       FROM leased l JOIN telegram_chats t USING(tg_id) LEFT JOIN users u USING(tg_id)
+      LEFT JOIN LATERAL (
+         SELECT d.id AS winning_draw,array_agg(t.number ORDER BY array_position(d.winning_numbers,t.number))
+             AS winning_tickets
+         FROM raffle_winner_state w JOIN raffle_tickets t ON t.id=w.ticket_id
+         JOIN raffle_draw_entries e ON e.order_id=t.order_id JOIN raffle_draws d ON d.id=t.draw_id
+         WHERE l.kind='winner' AND w.notice_id=l.id AND e.user_id=u.user_id AND t.void_at IS NULL
+           AND d.finalized_at IS NOT NULL AND d.winners_published_at IS NOT NULL
+           AND (d.mode='instant' OR d.numbers_visible) AND t.number=ANY(d.winning_numbers)
+         GROUP BY d.id
+         -- Never mark an entire group sent after only a subset remained valid.
+         HAVING count(*)=(SELECT count(*) FROM raffle_winner_state x WHERE x.notice_id=l.id)
+      ) wins ON true
       LEFT JOIN orders o ON o.id=l.order_id LEFT JOIN subscriptions s ON s.id=l.sid
+      LEFT JOIN order_fulfillments f ON l.kind='paid' AND f.order_id=o.id
+      LEFT JOIN subscriptions sub ON sub.id=f.subscription_id
+      LEFT JOIN telegram_stars stars ON stars.order_id=f.order_id
       CROSS JOIN telegram_preferences p""",BATCH,timeout=5)
     limit=asyncio.Semaphore(4)
 
     async def one(row):
         state,error,delay="skipped",None,0
         if row["eligible"]:
-            message=row["body"]
-            if row["kind"]=="paid" and row["order_provider"]=="test":
-                action={"grant":"Подписка оформлена","renew":"Подписка продлена",
-                        "upgrade":"Лимит устройств увеличен","trial":"Пробный доступ подключён"}
-                message=action[row["order_operation"]]+". Тестовая оплата без списания денег."
-            if row["kind"]=="paid" and row["tickets"]:
-                message+=f" Билетов начислено: {row['tickets']}."
+            prepared=False
             try:
                 async with limit,asyncio.timeout(10):
-                    sent=await send(row["tg_id"],message)
+                    if row["kind"] in ("paid","winner"):
+                        message,keyboard=(imperial.receipt(row) if row["kind"]=="paid" else congratulations(row))
+                        prepared=True
+                        sent=await send(row["tg_id"],message,parse_mode="HTML",
+                            disable_web_page_preview=True,reply_markup=keyboard,request_timeout=8)
+                    else:
+                        prepared=True
+                        sent=await send(row["tg_id"],row["body"])
                 state="sent"
             except TelegramForbiddenError:
                 state,error="blocked","403"
@@ -90,7 +130,12 @@ async def deliver(pool,send):
                 delay=max(1,int(exc.retry_after))
                 state,error=("pending" if row["attempts"]<5 else "failed"),"429"
             except Exception as exc:
-                state,error="uncertain",type(exc).__name__
+                error=type(exc).__name__
+                if prepared:
+                    state="uncertain"
+                else:
+                    # Only local preparation failed. Telegram has not seen this message.
+                    state,delay=("pending" if row["attempts"]<5 else "failed"),30
         async with pool.acquire(timeout=3) as c,c.transaction():
             if state=="sent":
                 await bot_phrases.note_message(c,row["tg_id"],getattr(sent,"message_id",None))
@@ -98,6 +143,13 @@ async def deliver(pool,send):
                 await c.execute("UPDATE telegram_chats SET blocked=true WHERE tg_id=$1",row["tg_id"])
             await c.execute("""UPDATE telegram_notices SET state=$2,error=$3,due=now()+make_interval(secs=>$4)
                  WHERE id=$1 AND state='sending'""",row["id"],state,error,delay)
+        # A failed cleanup must never turn a delivered receipt into a retry.
+        if state=="sent" and row["kind"]=="paid" and bot is not None:
+            try:
+                async with limit:
+                    await imperial.retire_payment(pool,bot,row["tg_id"],row["order_id"])
+            except Exception as exc:
+                log.warning("Paid menu cleanup id=%d error=%s",row["id"],type(exc).__name__)
         if error:
             log.warning("Telegram notice id=%d outcome=%s error=%s",row["id"],state,error)
         return state
@@ -132,7 +184,7 @@ async def dispatch(ctx):
         return {}
     if not bot:
         ctx["bot"] = bot = await make_bot(token)
-    return await deliver(ctx["pool"], bot.send_message)
+    return await deliver(ctx["pool"],bot.send_message,bot=bot)
 
 
 async def start(ctx):
@@ -140,10 +192,15 @@ async def start(ctx):
         raise RuntimeError("Telegram delivery is disabled")
     ctx["profiles"] = await runtime_services.start()
     ctx["pool"]=await db.get_pool()
+    ctx["project"]=await project.start(ctx["pool"])
     ctx["bot"]=None
 
 
 async def stop(ctx):
+    listener=ctx.get("project")
+    if listener:
+        listener.cancel()
+        await asyncio.gather(listener,return_exceptions=True)
     if ctx.get("bot"):
         await ctx["bot"].session.close()
     await runtime_services.stop(ctx.get("profiles"))

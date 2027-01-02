@@ -50,7 +50,116 @@ async def current(c):
     return draw
 
 
+def ticket_numbers(raw):
+    if not isinstance(raw,list) or any(not isinstance(n,str) or not n.isascii() or not n.isdigit()
+                                      or not 1<=len(n)<=19 or not 0<int(n)<2**63 for n in raw):
+        raise Invalid("Введите положительные целые номера билетов.")
+    return list(map(int,raw))
+
+
+async def winner_owners(c, draws):
+    """One indexed lookup batch for the whole administration page or an unsaved draft."""
+    pairs=[(did,n) for did,nums in draws for n in nums]
+    if not pairs:
+        return []
+    ids,numbers=zip(*pairs)
+    return await c.fetch("""
+        SELECT w.did AS draw_id,w.num::text AS number,t.void_at IS NOT NULL AS voided,
+            u.user_id::text AS user_id,u.primary_identity,u.email,u.google_email,
+            u.username,u.first_name,u.last_name,u.full_name,u.login,u.user_short,u.tg_id::text AS tg_id,
+            u.is_deleted OR u.merged_into_user_id IS NOT NULL OR coalesce(ch.blocked,false) AS unavailable,
+            n.state AS delivery
+        FROM unnest($1::bigint[],$2::bigint[]) WITH ORDINALITY AS w(did,num,ord)
+        LEFT JOIN raffle_tickets t ON t.draw_id=w.did AND t.number=w.num
+        LEFT JOIN raffle_draw_entries e ON e.order_id=t.order_id
+        LEFT JOIN users u ON u.user_id=e.user_id
+        LEFT JOIN telegram_chats ch ON ch.tg_id=u.tg_id
+        LEFT JOIN raffle_winner_state s ON s.ticket_id=t.id
+        LEFT JOIN telegram_notices n ON n.id=s.notice_id
+        ORDER BY w.ord""",ids,numbers,timeout=5)
+
+
+async def queue_winners(c, actor, did, numbers):
+    # Caller holds the draw lock. The ticket ledger deduplicates even when
+    # a publication is corrected, reordered or a Telegram account is linked later.
+    if not await c.fetchval("""SELECT delivery_enabled AND updated_at>clock_timestamp()-interval '15 seconds'
+                               FROM billing_heartbeat WHERE id=1"""):
+        raise Invalid("Рассылка отключена или нет сигнала от службы биллинга.")
+    await c.execute("""
+        INSERT INTO telegram_chats(tg_id)
+        SELECT DISTINCT u.tg_id FROM raffle_tickets t JOIN raffle_draw_entries e USING(order_id)
+        JOIN users u USING(user_id)
+        WHERE t.draw_id=$1 AND t.number=ANY($2::bigint[]) AND t.void_at IS NULL
+          AND u.tg_id>0 AND NOT u.is_deleted AND u.merged_into_user_id IS NULL
+        ON CONFLICT DO NOTHING""",did,numbers)
+    count=await c.fetchval("""
+        WITH eligible AS MATERIALIZED (
+          SELECT t.id,u.tg_id,n.id AS skipped FROM raffle_tickets t JOIN raffle_draw_entries e USING(order_id)
+          JOIN users u USING(user_id) JOIN telegram_chats ch USING(tg_id)
+          LEFT JOIN raffle_winner_state s ON s.ticket_id=t.id
+          LEFT JOIN telegram_notices n ON n.id=s.notice_id
+          WHERE t.draw_id=$1 AND t.number=ANY($2::bigint[]) AND t.void_at IS NULL
+            AND u.tg_id>0 AND NOT ch.blocked AND NOT u.is_deleted AND u.merged_into_user_id IS NULL
+            AND (s.notice_id IS NULL OR n.state='skipped')
+        ), notices AS (
+          INSERT INTO telegram_notices(tg_id,event,kind,body)
+          SELECT tg_id,concat('winner:', $1::bigint, ':',min(id),':',coalesce(max(skipped),0)),'winner',''
+          FROM eligible GROUP BY tg_id RETURNING tg_id,id
+        ), marked AS (
+          INSERT INTO raffle_winner_state AS s(ticket_id,notice_id)
+          SELECT e.id,n.id FROM eligible e JOIN notices n USING(tg_id)
+          ON CONFLICT(ticket_id) DO UPDATE SET notice_id=excluded.notice_id
+        ) SELECT count(*) FROM notices""",did,numbers,timeout=5)
+    await audit(c,actor,"raffle.notify_winners",str(did),dict(queued=count))
+    return {"queued":count}
+
+
+async def winner_action(c,actor,action,data):
+    did=int(data["draw_id"])
+    row=await c.fetchrow("""SELECT winning_numbers,winners_published_at,mode,numbers_visible
+        FROM raffle_draws WHERE id=$1 AND stopped_at IS NOT NULL AND finalized_at IS NOT NULL
+        FOR UPDATE""",did)
+    if not row:
+        raise Invalid("Сначала завершите тираж.")
+    published=row["winners_published_at"] is not None
+    numbers=row["winning_numbers"]
+    if data.get("expected")!=list(map(str,numbers)) or data.get("published") is not published:
+        raise Invalid("Результат изменился. Обновите список тиражей.")
+    if action=="notify_winners":
+        if not published or not numbers or data.get("confirmed") is not True:
+            raise Invalid("Опубликуйте результат и подтвердите отправку победителям.")
+        if row["mode"]=="grouped" and not row["numbers_visible"]:
+            raise Invalid("Сначала покажите участникам номера билетов.")
+        return await queue_winners(c,actor,did,numbers)
+    if action=="save_winners":
+        if published:
+            raise Invalid("Перед изменением снимите результаты с публикации.")
+        numbers=ticket_numbers(data.get("numbers"))
+        if len(set(numbers))!=len(numbers):
+            raise Invalid("Один и тот же билет указан дважды.")
+    elif action=="publish_winners":
+        if not numbers or published or data.get("confirmed") is not True:
+            raise Invalid("Сохраните номера и подтвердите публикацию.")
+        if row["mode"]=="grouped" and not row["numbers_visible"]:
+            raise Invalid("Сначала покажите участникам номера билетов.")
+    elif not published or data.get("confirmed") is not True:
+        raise Invalid("Подтвердите снятие результатов с публикации.")
+    if action!="hide_winners" and numbers:
+        valid=set(r["number"] for r in await c.fetch("""SELECT number FROM raffle_tickets
+            WHERE draw_id=$1 AND number=ANY($2::bigint[]) AND void_at IS NULL FOR SHARE""",did,numbers))
+        missing=next((n for n in numbers if n not in valid),None)
+        if missing is not None:
+            raise Invalid(f"Билет №{missing} не выдавался в этом тираже или аннулирован.")
+    await c.execute("""UPDATE raffle_draws SET winning_numbers=$2,
+         winners_published_at=CASE WHEN $3 THEN clock_timestamp() END WHERE id=$1""",
+         did,numbers,action=="publish_winners")
+    await audit(c,actor,"raffle."+action,str(did),dict(numbers=numbers))
+    return {"draw_id":did}
+
+
 async def lifecycle(c, actor, action, data):
+    if action in ("save_winners","publish_winners","hide_winners","notify_winners"):
+        return await winner_action(c,actor,action,data)
     draw=await current(c)
     did=data.get("draw_id")
     end=data.get("scheduled_end_at")
@@ -140,6 +249,58 @@ def ticket_award(base, prices, total, external, *, tier_step, draw_step, balance
     first = Decimal(str(prices[min(prices, key=int)]))
     bonus = int(max(Decimal(0), total - first) // tier_step) if tier_step else 0
     return base + bonus, 0, balance
+
+
+DRAW_PAGE = 5
+NUMBER_PAGE = 18
+WINNER_PAGE = 8
+
+# Participation and live visibility are separate. A draft result is never returned.
+_LIVE = """(d.stopped_at IS NULL AND (d.scheduled_end_at IS NULL OR d.scheduled_end_at>now())
+             AND (SELECT raffle_enabled FROM billing_settings WHERE id=1))"""
+
+
+async def participant_draws(c, uid, page=0):
+    """Fetch counts for this page only, without collecting the entire ticket history."""
+    return await c.fetch(f"""
+        WITH eligible AS (
+            SELECT DISTINCT e.draw_id AS id FROM raffle_draw_entries e
+            WHERE e.user_id=$1 AND EXISTS(SELECT FROM raffle_tickets t
+                WHERE t.order_id=e.order_id AND t.void_at IS NULL)
+            UNION SELECT d.id FROM raffle_draws d WHERE {_LIVE}
+        ), page AS (
+            SELECT d.id,{_LIVE} AS active,d.started_at,count(*) OVER() AS total
+            FROM eligible JOIN raffle_draws d USING(id)
+            ORDER BY d.started_at DESC,d.id DESC LIMIT $2 OFFSET $3
+        )
+        SELECT page.*,(SELECT count(*) FROM raffle_draw_entries e JOIN raffle_tickets t USING(order_id)
+            WHERE e.user_id=$1 AND e.draw_id=page.id AND t.void_at IS NULL) AS tickets
+        FROM page ORDER BY started_at DESC,id DESC""",uid,DRAW_PAGE,page*DRAW_PAGE,timeout=4)
+
+
+async def participant_draw(c, uid, did, page, winners):
+    row=await c.fetchrow(f"""
+        WITH mine AS MATERIALIZED (
+            SELECT t.number FROM raffle_draw_entries e JOIN raffle_tickets t USING(order_id)
+            WHERE e.draw_id=$2 AND e.user_id=$1 AND t.void_at IS NULL
+        ), selected AS (
+            SELECT d.id,{_LIVE} AS active,d.finalized_at,
+                   (d.mode='instant' OR (d.finalized_at IS NOT NULL AND d.numbers_visible)) AS visible,
+                   CASE WHEN d.finalized_at IS NOT NULL AND d.winners_published_at IS NOT NULL
+                            AND (d.mode='instant' OR d.numbers_visible)
+                        THEN d.winning_numbers ELSE '{{}}'::bigint[] END AS results
+            FROM raffle_draws d WHERE d.id=$2
+        )
+        SELECT id,active,finalized_at,visible,(SELECT count(*) FROM mine) AS tickets,
+            CASE WHEN visible THEN ARRAY(SELECT number FROM mine WHERE number IS NOT NULL
+                ORDER BY number LIMIT $3 OFFSET $4) END AS numbers,
+            cardinality(results) AS winners,results[$5:$6] AS winning_numbers,
+            ARRAY(SELECT number FROM mine WHERE number=ANY(results)) AS matches
+        FROM selected WHERE active OR EXISTS(SELECT FROM mine)
+    """,uid,did,NUMBER_PAGE,page*NUMBER_PAGE,winners*WINNER_PAGE+1,(winners+1)*WINNER_PAGE,timeout=4)
+    if not row:
+        raise Invalid("Тираж недоступен. Обновите список.")
+    return row
 
 
 async def ticket_context(c, uid):

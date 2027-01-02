@@ -63,6 +63,8 @@ CREATE TABLE IF NOT EXISTS raffle_draws(
  CHECK(finalized_at IS NULL OR stopped_at IS NOT NULL)
 );
 ALTER TABLE raffle_draws ADD COLUMN IF NOT EXISTS show_history_period boolean NOT NULL DEFAULT false;
+ALTER TABLE raffle_draws ADD COLUMN IF NOT EXISTS winning_numbers bigint[] NOT NULL DEFAULT '{}',
+ ADD COLUMN IF NOT EXISTS winners_published_at timestamptz;
 CREATE UNIQUE INDEX IF NOT EXISTS raffle_one_active ON raffle_draws((true)) WHERE stopped_at IS NULL;
 CREATE TABLE IF NOT EXISTS raffle_profiles(
  user_id bigint PRIMARY KEY REFERENCES users, phone text, blocked boolean NOT NULL DEFAULT false,

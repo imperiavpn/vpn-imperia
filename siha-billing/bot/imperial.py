@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import html
+from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 import logging
 import os
@@ -17,14 +18,14 @@ from aiogram import Dispatcher, F
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import CommandStart, Command
 from aiogram.types import (BufferedInputFile, CopyTextButton, FSInputFile, InlineKeyboardButton as Button,
-                           InlineKeyboardMarkup, InputMediaAnimation, InputMediaPhoto, InputMediaVideo,
+                           InlineKeyboardMarkup, InputMediaAnimation, InputMediaPhoto, InputMediaVideo, WebAppInfo,
                            KeyboardButton, ReplyKeyboardMarkup)
 from redis.asyncio import Redis
 
 from bot import stars, tg_session
 from core import config, db, sub_guard, runtime_services
 from stores import (account_merge, bot_phrases, checkout, customer, customer_auth, project_settings as project,
-                    promo_store, raffle, subscriptions, telegram_identity, trial_store)
+                    promo_store, raffle, slots, subscriptions, telegram_identity, trial_store)
 from stores.pricing import Invalid
 
 log=logging.getLogger(__name__)
@@ -47,6 +48,7 @@ class Screen:
     rows: list = field(default_factory=list)
     photo: bytes | None = None
     parse_mode: str | None = None
+    payment_ref: UUID | None = None
 
 
 async def register(pool,tg_id,payload,*,user=None):
@@ -71,7 +73,7 @@ def subscription_summary(plans, now):
               else "подписки" if 2<=n%10<=4 else "подписок")
         return f"{n} {word}"
     item=active[0]
-    end=item["until_at"] or item["paid_until"]
+    end=item["until_at"] if item["access"]=="LIFELINE" else item["paid_until"]
     if end:
         remaining=max(0,(end-now).total_seconds())
         if remaining>=86400:
@@ -90,20 +92,32 @@ def subscription_summary(plans, now):
 
 
 async def home(pool,uid,tg_id=None):
-    info=await customer.cabinet(pool,uid)
-    v=project.values()
+    async def section(fn):
+        try:
+            async with asyncio.timeout(5),pool.acquire(timeout=3) as c:
+                return await fn(c,uid)
+        except Exception as exc:
+            log.error("Home section %s unavailable: %s",fn.__name__,type(exc).__name__)
+            return None
+
+    subs,draws=await asyncio.gather(section(customer.access),section(raffle.participant_draws))
     if tg_id is None:
         tg_id=await pool.fetchval("SELECT tg_id FROM users WHERE user_id=$1",uid,timeout=3)
-    status=subscription_summary(info["access"],info["now"])
-    rows=[[choice("Подключить VPN","connect")],[choice("Купить / Продлить","offers")]]
+    status=subscription_summary(subs,datetime.now(timezone.utc))
+    rows=[[Button(text="Открыть кабинет",web_app=WebAppInfo(url=cabinet_url()))],
+          [choice("Подключить VPN","connect")],[choice("Купить / Продлить","offers")]]
     bottom=[]
-    if any(d["active"] or d["tickets"] for d in (info["draws"] or {}).get("items",[])):
+    active=next((d for d in draws or [] if d["active"]),None)
+    if active:
+        status+=f"\n\n🎉 ИДЁТ РОЗЫГРЫШ\n🎟 Тираж №{active['id']} · ваших билетов: {active['tickets']}"
+        rows.append([choice("🎉 РОЗЫГРЫШ","draw")])
+    elif draws:
         bottom.append(choice("Розыгрыш","draw"))
-    if v["support_url"]:
-        bottom.append(Button(text="Поддержка",url=v["support_url"]))
-    else:
-        bottom.append(choice("Поддержка","support"))
-    rows.append(bottom)
+    support=support_button("Поддержка")
+    if support:
+        bottom.append(support)
+    if bottom:
+        rows.append(bottom)
     return Screen(f"{project.brand()}\nTelegram ID: {tg_id}\n\n{status}",rows)
 
 
@@ -124,6 +138,21 @@ async def discard_card(bot,tg_id,mid):
         log.warning("Previous Telegram card cleanup failed: %s",type(exc).__name__)
 
 
+async def retire_payment(pool,bot,tg_id,order_id):
+    """Claim only the menu showing this paid invoice or its original quote."""
+    mid=await pool.fetchval("""WITH old AS (
+        SELECT t.tg_id,t.message_id FROM telegram_chats t
+        JOIN users u USING(tg_id) JOIN orders o ON o.user_id=u.user_id
+        WHERE t.tg_id=$1 AND o.id=$2 AND o.status='confirmed'
+          AND t.payment_ref IN (o.id,o.request_id)
+          AND t.message_id IS DISTINCT FROM t.menu_message_id
+        FOR UPDATE OF t)
+        UPDATE telegram_chats AS t SET message_id=NULL,media=NULL,payment_ref=NULL
+        FROM old WHERE t.tg_id=old.tg_id RETURNING old.message_id""",tg_id,order_id,timeout=3)
+    if mid:
+        await discard_card(bot,tg_id,mid)
+
+
 async def render(pool,bot,tg_id,screen,*,starter=None,fresh=False,home_click=False,renew_keyboard=False):
     try:
         return await _render(pool,bot,tg_id,screen,starter=starter,renew_keyboard=renew_keyboard,fresh=fresh,home_click=home_click)
@@ -138,7 +167,7 @@ async def render(pool,bot,tg_id,screen,*,starter=None,fresh=False,home_click=Fal
 
 async def _render(pool,bot,tg_id,screen,*,restore=False,starter=None,fresh=False,home_click=False,renew_keyboard=False):
     """Keep the inline menu at the bottom, without deleting its reply keyboard carrier."""
-    chat=await pool.fetchrow("""SELECT t.message_id,t.last_other_id,t.media,t.brand_file,t.brand_version,t.menu_message_id,d.bot_file_id,d.bot_media_kind
+    chat=await pool.fetchrow("""SELECT t.message_id,t.payment_ref,t.last_other_id,t.media,t.brand_file,t.brand_version,t.menu_message_id,d.bot_file_id,d.bot_media_kind
         FROM telegram_chats t LEFT JOIN raffle_draws d ON d.stopped_at IS NULL
           AND (d.scheduled_end_at IS NULL OR d.scheduled_end_at>now())
         WHERE tg_id=$1""",tg_id,timeout=3)
@@ -162,15 +191,20 @@ async def _render(pool,bot,tg_id,screen,*,restore=False,starter=None,fresh=False
     payload=dict(caption=screen.caption[:980],parse_mode=screen.parse_mode,reply_markup=InlineKeyboardMarkup(inline_keyboard=screen.rows))
     typ={"animation":InputMediaAnimation,"photo":InputMediaPhoto,"video":InputMediaVideo}[kind]
     previous=chat["message_id"]
-    move=fresh or (home_click and previous and chat["last_other_id"]>previous)
+    # A worker may already be deleting a paid invoice. Never reuse that
+    # message for an unrelated screen, even during concurrent navigation.
+    leaving_checkout=chat["payment_ref"] and chat["payment_ref"]!=screen.payment_ref
+    move=fresh or leaving_checkout or (home_click and previous and chat["last_other_id"]>previous)
     mid=None if move else previous
     if mid:
         try:
             if identity==chat["media"] and not screen.photo:
-                await bot.edit_message_caption(chat_id=tg_id,message_id=mid,**payload)
-                return
-            sent=await bot.edit_message_media(chat_id=tg_id,message_id=mid,
-                media=typ(media=media,caption=payload["caption"],parse_mode=screen.parse_mode),reply_markup=payload["reply_markup"])
+                sent=await bot.edit_message_caption(chat_id=tg_id,message_id=mid,**payload)
+                if chat["payment_ref"]==screen.payment_ref:
+                    return
+            else:
+                sent=await bot.edit_message_media(chat_id=tg_id,message_id=mid,
+                    media=typ(media=media,caption=payload["caption"],parse_mode=screen.parse_mode),reply_markup=payload["reply_markup"])
         except TelegramBadRequest as exc:
             reason=exc.message.lower()
             if "message is not modified" in reason:
@@ -182,11 +216,18 @@ async def _render(pool,bot,tg_id,screen,*,restore=False,starter=None,fresh=False
         send={"animation":bot.send_animation,"video":bot.send_video,"photo":bot.send_photo}[kind]
         sent=await send(chat_id=tg_id,**{kind:media},**payload)
     cached=sent.animation.file_id if identity=="brand:"+BRAND_VERSION and getattr(sent,"animation",None) else None
-    await pool.execute("""UPDATE telegram_chats SET message_id=$2,media=$3,brand_file=coalesce($4,brand_file),
+    await pool.execute("""UPDATE telegram_chats SET message_id=$2,media=$3,payment_ref=$6,brand_file=coalesce($4,brand_file),
             brand_version=CASE WHEN $4::text IS NULL THEN brand_version ELSE $5 END
-            WHERE tg_id=$1""",tg_id,mid or sent.message_id,identity,cached,BRAND_VERSION,timeout=3)
+            WHERE tg_id=$1""",tg_id,mid or sent.message_id,identity,cached,BRAND_VERSION,screen.payment_ref,timeout=3)
     if not mid and previous and previous!=sent.message_id and previous!=chat["menu_message_id"]:
         await discard_card(bot,tg_id,previous)
+    if screen.payment_ref:
+        # A fast webhook may have won the race with send_animation.
+        await retire_payment(pool,bot,tg_id,screen.payment_ref)
+
+
+def subscription_label(number,term):
+    return f"Подписка № {number} · {term}"
 
 
 async def connect(pool,guard,uid,sid):
@@ -195,7 +236,7 @@ async def connect(pool,guard,uid,sid):
     if not active:
         return Screen("Сначала оформите подписку.",[[choice("Тарифы","offers")],back()])
     if sid is None and len(active)>1:
-        return Screen("Выберите подписку",[[choice(f"№ {s['number']} · {s['name']}",f"connect:{s['id']}")] for s in active[:25]]+[back()])
+        return Screen("Выберите подписку",[[choice(subscription_label(s["number"],s["name"]),f"connect:{s['id']}")] for s in active[:25]]+[back()])
     s=next((r for r in active if sid in (None,r["id"])),None)
     if not s:
         raise Invalid("Обновите список подписок.")
@@ -217,6 +258,43 @@ async def connect(pool,guard,uid,sid):
 def rub(amount):
     whole,_,fraction=f"{Decimal(str(amount)):,.2f}".partition(".")
     return whole.replace(","," ")+(","+fraction if fraction!="00" else "")+" ₽"
+
+
+def receipt(row):
+    """Build the private receipt at delivery time. Never persist a signed URL."""
+    action={"grant":"оформлена","renew":"продлена","trial":"пробный доступ подключён",
+            "upgrade":"лимит устройств увеличен"}[row["order_operation"]]
+    title=f"Подписка № {row['sub_number']}"
+    title+=(" · " if row["order_operation"] in ("trial","upgrade") else " ")+action
+    provider=row["order_provider"]
+    if provider=="test":
+        payment=f"{rub(row['total'])} · Тестовая оплата без списания денег"
+    elif provider=="stars":
+        payment=f"{row['stars']} ⭐ · Telegram Stars"
+    elif provider=="referral":
+        payment=f"{rub(row['total'])} · Реферальный баланс"
+    else:
+        name={"lava":"LAVA","platega":"Platega","freekassa":"FreeKassa"}.get(provider,provider)
+        payment=f"{rub(row['external'])} · {html.escape(name)}"
+    if row["reserved"] and provider!="referral":
+        payment+=f"\n{rub(row['reserved'])} · Реферальный баланс"
+    end=datetime.fromisoformat(row["until"]).astimezone(timezone.utc)
+    lines=[f"<b>✅ {title}</b>",payment,f"Заказ № {row['order_id']}",""]
+    if row["order_operation"]!="upgrade":
+        lines.append(f"Срок: {row['days']} дн.")
+    lines.extend([f"Действует до {end:%d.%m.%Y %H:%M} UTC",f"Устройств: {row['tier']}"])
+    if row["tickets"]:
+        lines.append(f"Билетов начислено: {row['tickets']}")
+    sid=row["paid_sid"]
+    base=project.values()["cabinet_url"].rstrip("/")
+    if not base.startswith("https://"):
+        raise Invalid("Не настроен адрес кабинета.")
+    url=base+"/sub/"+slots.link(sid,row["link_version"])
+    lines.extend(["","Нажмите на ссылку, чтобы скопировать:",f"<code>{html.escape(url)}</code>"])
+    keyboard=InlineKeyboardMarkup(inline_keyboard=[
+        [choice("Подключить VPN",f"receipt:connect:{sid}")],
+        [choice("Главное меню","receipt:home")]])
+    return "\n".join(lines),keyboard
 
 
 def months(days):
@@ -255,14 +333,74 @@ def buy_title(plan,plans):
     return "Купить на "+duration(plan["duration_days"])+(f" (-{discount}%)" if discount else "")
 
 
+def buy_button(plan,plans):
+    prices=plan["price_tiers"]
+    total=rub(prices[min(prices,key=int)])
+    title=buy_title(plan,plans)
+    label=f"{title} · от {total}"
+    if len(label)>37 and months(plan["duration_days"]):
+        label=label.replace(duration(plan["duration_days"]),f"{months(plan['duration_days'])} мес")
+    return choice(label,"plan:"+str(plan["id"]))
+
+
+async def renewals(c,uid):
+    # Same last paid tier, scheduled downgrade and active tariff as checkout.price.
+    # Number all subscriptions before excluding trials or a retired plan.
+    rows=await c.fetch("""WITH owned AS (
+        SELECT s.id,s.plan_id,s.is_trial,s.next_tier,s.lifeline_archived_at,
+               row_number() OVER (ORDER BY s.created_at,s.id) AS number
+        FROM subscriptions s WHERE s.user_id=$1 AND s.slot_mode)
+        SELECT s.*,p.duration_days,p.price_tiers,p.base_tickets,last.tier
+        FROM owned s JOIN plans p ON p.id=s.plan_id
+        CROSS JOIN LATERAL (SELECT tier FROM subscription_periods WHERE subscription_id=s.id
+          ORDER BY starts_at DESC LIMIT 1) last
+        WHERE NOT s.is_trial AND s.lifeline_archived_at IS NULL AND p.is_active AND p.billing_period='term'
+            AND EXISTS(SELECT FROM plan_pools WHERE plan_id=p.id)
+        ORDER BY s.id DESC""",uid,timeout=4)
+    results=[]
+    for row in rows:
+        tier=subscriptions.renewal_tier(row,row["tier"],None)
+        prices=subscriptions.unpack(row["price_tiers"]) or {}
+        if str(tier) not in prices:
+            continue
+        days=row["duration_days"]
+        price=rub(prices[str(tier)])
+        label=subscription_label(row["number"],duration(days))+" · "+price
+        if len(label)>37 and months(days):
+            label=subscription_label(row["number"],f"{months(days)} мес")+" · "+price
+        results.append((choice(label,"renew:"+str(row["id"])),row))
+    return results
+
+
+def draw_terms(plans,context):
+    if not context:
+        return []
+    if context["restricted"]:
+        return ["Участие в розыгрыше ограничено."]
+    lines=[]
+    awards=sorted({(p["duration_days"],p["base_tickets"]) for p in plans})
+    for days,n in awards:
+        word=("билетов" if 11<=n%100<=14 else "билет" if n%10==1
+              else "билета" if 2<=n%10<=4 else "билетов")
+        lines.append(f"{n} {word} за {duration(days)}")
+    if lines:
+        lines[0]="Розыгрыш: "+lines[0]
+    if lines and context["draw_step"]:
+        lines.append("Дополнительно 1 билет за каждые "+rub(context["draw_step"])+".")
+    return lines
+
+
 def tier_screen(item,plans,tiers,tickets):
     count=months(item["duration_days"])
-    lines=[buy_title(item,plans),"Выберите количество устройств.",
-           "В скобках — цена за устройство "+("в месяц." if count else "за весь срок.")]
+    lines=["Купить на "+duration(item["duration_days"]),"Выберите количество устройств."]
     rows=[]
     for k,v in tiers:
         per=round_half(Decimal(str(v))/(int(k)*(count or 1)))
-        rows.append([choice(f"{k} устр. · {rub(v)} ({rub(per)}/устр.)",f"grant:{item['id']}:{k}")])
+        unit="за 1 устр./мес" if count else "за 1 устр. за срок"
+        label=f"{k} устр. · {rub(v)} ({rub(per)} {unit})"
+        if len(label)>41:
+            label=f"{k} устр. · {rub(v).replace(' ','')} ({rub(per)} {unit})"
+        rows.append([choice(label,f"grant:{item['id']}:{k}")])
     if tickets:
         lines.append("Билеты за покупку\n"+" · ".join(f"{n} устр. — {tickets[n]}" for n,_ in tiers))
     return Screen("\n".join(lines),rows+[back()])
@@ -274,7 +412,7 @@ async def quote(pool,uid,tg_id,p):
         methods=await checkout.available_methods(c,"bot",uid)
         text=f"{q['name']} · {q['days']} дн. · устройств: {q['tier']}\nК оплате: {rub(q['total'])}"
         if q["tickets"] is not None:
-            text+=f"\nБилетов за заказ: {q['tickets']}"
+            text+=f"\nБилетов в розыгрыш: +{q['tickets']}"
         if not methods:
             return Screen(text+"\nНет доступных способов оплаты.",[back()])
         snapshot=dict(uid=uid,request=p.model_dump(mode="json"),methods=methods,stamp=q["stamp"])
@@ -285,7 +423,7 @@ async def quote(pool,uid,tg_id,p):
     for i,m in enumerate(methods):
         extra=f" · {stars.amount(q['total'],m)} ⭐" if m["provider"]=="stars" else ""
         rows.append([choice(m["title"]+extra,f"pay:{p.request_id.hex}:{i}")])
-    return Screen(text,rows+[back()])
+    return Screen(text,rows+[back()],payment_ref=p.request_id)
 
 
 async def pay(pool,bot,uid,tg_id,key,idx):
@@ -304,18 +442,79 @@ async def pay(pool,bot,uid,tg_id,key,idx):
 
 
 def order_screen(order):
-    paid=order["status"]=="confirmed"
-    msg="Оплата получена." if paid else "Заказ оформлен. Проверьте статус после оплаты."
+    # The transactional outbox is the sole publisher of successful payments.
+    if order["status"]=="confirmed":
+        return None
+    msg="Заказ оформлен. Проверьте статус после оплаты."
     rows=[]
-    if paid and order.get("provider")=="test":
-        msg="Тестовая оплата подтверждена. Деньги не списаны."
     if order["payment_url"]:
         rows.append([Button(text="Перейти к оплате",url=order["payment_url"])])
-    if not paid:
-        rows.append([choice("Проверить оплату","order:"+str(order["id"]))])
-        if order["status"] not in checkout.OPEN:
-            msg="Заказ не оплачен или требует проверки. Подробности в кабинете."
-    return Screen(msg,rows+[back()])
+    rows.append([choice("Проверить оплату","order:"+str(order["id"]))])
+    if order["status"] not in checkout.OPEN:
+        msg="Заказ не оплачен или требует проверки. Подробности в кабинете."
+    return Screen(msg,rows+[back()],payment_ref=order["id"])
+
+
+def pager(page,total,size,key):
+    pages=(total+size-1)//size
+    if pages<=1:
+        return []
+    row=[]
+    if page:
+        row.append(choice("‹ Назад",key(page-1)))
+    row.append(choice(f"{page+1} / {pages}","page"))
+    if page+1<pages:
+        row.append(choice("Вперёд ›",key(page+1)))
+    return [row]
+
+
+def page_arg(args,i):
+    page=int(args[i]) if len(args)>i else 0
+    if not 0<=page<=999999:
+        raise Invalid("Страница недоступна.")
+    return page
+
+
+async def draw_list(pool,uid,page):
+    draws=await raffle.participant_draws(pool,uid,page)
+    if page and not draws:
+        return await draw_list(pool,uid,0)
+    if not draws:
+        return Screen("Сейчас нет активного тиража. История участия пока пуста.",[back()])
+    rows=[]
+    for d in draws:
+        title=f"Тираж №{d['id']}"
+        if d["active"]:
+            title="🎉 "+title+" · Идёт"
+        rows.append([choice(f"{title} · {d['tickets']} бил.",f"tickets:{d['id']}:{page}")])
+    rows+=pager(page,draws[0]["total"],raffle.DRAW_PAGE,lambda i:f"draw:{i}")
+    return Screen("Розыгрыши\n\nЗдесь показаны тиражи, в которых вы участвовали, "
+                  "и текущий тираж, если он идёт. Выберите тираж, чтобы посмотреть билеты.",rows+[back()])
+
+
+async def draw_detail(pool,uid,args):
+    did=int(args[0])
+    source,page,wp=(page_arg(args,i) for i in (1,2,3))
+    d=await raffle.participant_draw(pool,uid,did,page,wp)
+    status="Идёт" if d["active"] else "Завершён" if d["visible"] and d["finalized_at"] else "Остановлен"
+    text=[f"Тираж №{did} · {status}",f"Ваших билетов: {d['tickets']}"]
+    rows=[]
+    key=f"tickets:{did}:{source}:"
+    if not d["visible"]:
+        text.append("Номера билетов будут присвоены после остановки тиража." if d["active"]
+                    else "Номера билетов пока не опубликованы.")
+    elif d["tickets"]:
+        text.append("Ваши номера билетов\n"+", ".join(map(str,d["numbers"])))
+        rows+=pager(page,d["tickets"],raffle.NUMBER_PAGE,lambda i:f"{key}{i}:{wp}")
+    if d["winners"]:
+        matches=set(d["matches"])
+        nums=[f"{i}) №{n}"+(" 🎉 ваш билет" if n in matches else "")
+              for i,n in enumerate(d["winning_numbers"],wp*raffle.WINNER_PAGE+1)]
+        text.append("Выпавшие номера"+(" · Вы выиграли!" if matches else "")+"\n"+"\n".join(nums))
+        rows+=pager(wp,d["winners"],raffle.WINNER_PAGE,lambda i:f"{key}{page}:{i}")
+    rows.extend([[choice("‹ К тиражам",f"draw:{source}")],back()])
+    return Screen("\n\n".join(text),rows)
+
 
 async def menu(pool,bot,guard,uid,tg_id,action):
     route,*args=action.split(":")
@@ -324,27 +523,23 @@ async def menu(pool,bot,guard,uid,tg_id,action):
     if route=="support":
         button=support_button()
         return Screen("Свяжитесь с поддержкой, если вам нужна помощь." if button else
-                      project.values().get("support_email") or "Контакт доступен в кабинете.",
+                      project.values().get("support_email") or "Контакт поддержки пока не указан.",
                       ([[button]] if button else [])+[back()])
     if route=="cabinet":
         return Screen("Ваши подписки и устройства",[[Button(text="Открыть кабинет",url=cabinet_url())],back()])
     if route=="draw":
-        async with pool.acquire(timeout=3) as c:
-            draws=await customer.draws(c,uid)
-        lines=[]
-        for d in draws["items"]:
-            line=(d["name"] or f"Тираж № {d['id']}")+f" · билетов: {d['tickets']}"
-            if d["numbers"]:
-                line+="\nНомера: "+", ".join(map(str,d["numbers"][:24]))
-            lines.append(line)
-        return Screen("\n\n".join(lines) or "Активного тиража нет.",[back()])
+        return await draw_list(pool,uid,page_arg(args,0))
+    if route=="tickets":
+        return await draw_detail(pool,uid,args)
     if route=="offers":
         offers=await customer.catalog(pool)
         async with pool.acquire(timeout=3) as c:
-            subs=await customer.access(c,uid)
-        rows=[[choice("Продлить подписку № "+str(s["number"])+" — "+duration(s["days"]),"renew:"+str(s["id"]))]
-              for s in subs if not s["is_trial"]]
-        rows.extend([choice(buy_title(p,offers["plans"]),"plan:"+str(p["id"]))] for p in offers["plans"])
+            existing=await renewals(c,uid)
+            context=await raffle.ticket_context(c,uid)
+        plans=offers["plans"]
+        rows=[[button] for button,_ in existing]
+        rows.extend([buy_button(p,plans)] for p in plans)
+        descriptions=[p for _,p in existing]+plans
         if offers["trial"] and not await pool.fetchval("SELECT trial_granted FROM users WHERE user_id=$1",uid,timeout=3):
             rows.append([choice("Пробный доступ","trial")])
         page=int(args[0]) if args else 0
@@ -354,8 +549,13 @@ async def menu(pool,bot,guard,uid,tg_id,action):
             nav.append(choice("‹ Назад",f"offers:{page-1}"))
         if start+9<len(rows):
             nav.append(choice("Далее ›",f"offers:{page+1}"))
-        return Screen("Продление или новая подписка" if rows else "Тарифов пока нет.",
-                      rows[start:start+9]+([nav] if nav else [])+[back()])
+        title="Продление или новая подписка" if rows else "Тарифов пока нет."
+        if existing and start<len(existing):
+            title+="\nВыберите подписку для продления или новый тариф."
+        conditions=draw_terms(descriptions[start:start+9],context)
+        if conditions:
+            title+="\n\n"+"\n".join(conditions)
+        return Screen(title,rows[start:start+9]+([nav] if nav else [])+[back()])
     if route=="plan":
         plans=await project.catalog(pool)
         item=plans.get(int(args[0]))
@@ -409,12 +609,9 @@ def cabinet_url():
     return project.values()["cabinet_url"].rstrip("/")+"/cabinet"
 
 
-def support_button():
-    settings=project.values()
-    url=settings.get("support_bot_url") or settings.get("support_url")
-    if url:
-        return Button(text="Чат поддержки",url=url)
-    return None
+def support_button(label="Чат поддержки"):
+    url=project.support_link(telegram=True)
+    return Button(text=label,url=url) if url else None
 
 
 async def text_screen(pool,bot,guard,uid,tg_id,message):
@@ -527,10 +724,18 @@ def dispatcher(pool,bot,guard):
                         screen=await start_screen(pool,bot,guard,uid,tg_id,arg)
                     except (Invalid,ValueError):
                         screen=Screen("Запрос устарел. Повторите действие.")
+                    if screen is None:
+                        return
+                    if screen.payment_ref:
+                        # Resumed invoices must be tracked just like a normal checkout.
+                        return await render(pool,bot,tg_id,screen)
                     await bot.send_message(chat_id=tg_id,text=screen.caption,
                         reply_markup=InlineKeyboardMarkup(inline_keyboard=screen.rows) if screen.rows else None,
                         request_timeout=8)
                     return
+                receipt_click=callback_mid is not None and arg.startswith("receipt:")
+                if receipt_click:
+                    arg=arg.removeprefix("receipt:")
                 if unhandled:
                     return await bot_phrases.note_message(pool,tg_id,message.message_id)
                 try:
@@ -546,9 +751,11 @@ def dispatcher(pool,bot,guard):
                     log.error("Menu failed: %s",type(exc).__name__)
                     screen=Screen("Не удалось открыть раздел. Проверьте кабинет и повторите позже.",[back()])
                 if screen is None:
-                    return await unknown_reply(pool,bot,tg_id)
+                    if free_text:
+                        await unknown_reply(pool,bot,tg_id)
+                    return
                 await render(pool,bot,tg_id,screen,starter=user if first else None,
-                             fresh=message is not None,home_click=arg=="home")
+                             fresh=receipt_click or message is not None,home_click=arg=="home")
 
     @dp.message(CommandStart(),F.chat.type=="private")
     async def start(message):
@@ -566,8 +773,17 @@ def dispatcher(pool,bot,guard):
     async def click(query):
         if query.from_user.id!=query.message.chat.id:
             return
-        await query.answer()
-        await show(query.from_user,query.data or "home",False,callback_mid=query.message.message_id)
+        async def acknowledge():
+            try:
+                async with asyncio.timeout(4):
+                    await query.answer()
+            except Exception as exc:
+                # A stale callback acknowledgement must not swallow a navigation click.
+                log.warning("Callback acknowledgement failed: %s",type(exc).__name__)
+        if query.data=="page":
+            return await acknowledge()
+        await asyncio.gather(acknowledge(),show(query.from_user,query.data or "home",False,
+                                               callback_mid=query.message.message_id))
 
     @dp.pre_checkout_query()
     async def check(q):

@@ -349,6 +349,55 @@ class Slots(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.response("single")).status_code,403)
 
 
+    async def test_lifeline_archive_revokes_both_clients_and_preserves_history(self):
+        from stores import lifeline,customer
+        from bot import imperial
+        idx,_=await self.ready("archive-"+str(self.uid))
+        cfg=await self.p.fetchrow("SELECT lifeline_mode,lifeline_days FROM billing_settings")
+        try:
+            async with self.p.acquire() as c,c.transaction():
+                await c.execute("UPDATE billing_settings SET lifeline_mode='days',lifeline_days=2")
+                end=await c.fetchval("SELECT now()-interval '25 hours'")
+                await c.execute("""UPDATE subscription_periods SET starts_at=$2::timestamptz-interval '30 days',
+                    ends_at=$2 WHERE subscription_id=$1""",self.sid,end)
+                await c.execute("UPDATE subscriptions SET paid_until=$2,transition_at=$2 WHERE id=$1",self.sid,end)
+                await c.execute("UPDATE devices SET expires_at=$2 WHERE id=$1",self.did,end)
+                await subscriptions.advance(c,self.sid,datetime.now(timezone.utc))
+                await c.execute("""INSERT INTO lifeline_clients(slot_id,server_id,email,sealed,generation,ip_limit,ready)
+                    VALUES($1,$2,$3,$4,1,4,true)""",idx,self.node,"life-"+str(idx),slots.issue())
+            self.assertNotIn(self.sid,await lifeline.archive_due(self.p))
+            self.assertEqual(await self.p.fetchval("SELECT access FROM slot_rights WHERE id=$1",idx),"LIFELINE")
+            await self.p.execute("UPDATE billing_settings SET lifeline_mode='unlimited'")
+            self.assertNotIn(self.sid,await lifeline.archive_due(self.p))
+            await self.p.execute("UPDATE billing_settings SET lifeline_mode='days',lifeline_days=1")
+            runs=await asyncio.gather(lifeline.archive_due(self.p),lifeline.archive_due(self.p))
+            self.assertEqual(sum(self.sid in result for result in runs),1)
+            self.assertNotIn(self.sid,await lifeline.archive_due(self.p))
+            await lifeline.retire(self.p)
+            self.assertTrue(await self.p.fetchval("SELECT retiring FROM lifeline_clients WHERE slot_id=$1",idx))
+            self.assertEqual((await self.admit("archive-"+str(self.uid)))[0],404)
+            self.assertTrue(await self.p.fetchval("SELECT revoked_at IS NOT NULL FROM subscription_slots WHERE id=$1",idx))
+            async with self.p.acquire() as c:
+                self.assertEqual(await customer.access(c,self.uid),[])
+                self.assertEqual(await imperial.renewals(c,self.uid),[])
+            panel=SimpleNamespace(apply_batch=AsyncMock(return_value={}))
+            await lifeline.deliver(self.p,panel,self.node)
+            self.assertFalse(await self.p.fetchval("SELECT EXISTS(SELECT FROM lifeline_clients WHERE slot_id=$1)",idx))
+            ticket=await self.p.fetchval("SELECT ticket FROM subscription_slot_nodes WHERE slot_id=$1 AND server_id=$2",idx,self.node)
+            self.assertTrue(await xray_retry.deliver_slot(self.p,panel,self.node,idx,ticket))
+            self.assertEqual([ch.action for call in panel.apply_batch.await_args_list for ch in call.args[0]
+                              if ch.subscription==self.sid],["delete","delete"])
+            self.assertEqual(await self.p.fetchval("SELECT count(*) FROM subscription_periods WHERE subscription_id=$1",self.sid),1)
+            self.assertTrue(await self.p.fetchval("SELECT 1 FROM subscription_actions WHERE subscription_id=$1",self.sid))
+            await self.p.execute("UPDATE billing_settings SET lifeline_mode='unlimited'")
+            self.assertEqual(await self.p.fetchval("SELECT access FROM subscription_rights WHERE id=$1",self.sid),"DENIED")
+            async with self.p.acquire() as c:
+                await subscriptions.execute(c,uid=self.uid,operation="renew",request_id=uuid4(),sid=self.sid,actor="qa")
+                self.assertEqual((await customer.access(c,self.uid))[0]["access"],"FULL")
+                self.assertNotEqual(await slots.link_for(c,self.did),self.token)
+        finally:
+            await self.p.execute("UPDATE billing_settings SET lifeline_mode=$1,lifeline_days=$2",*cfg)
+
     async def test_policy_window_and_blocks(self):
         from stores import subscription_policy as policy
         from stores import sub_swr

@@ -48,6 +48,41 @@ async def request_grant(c, slot):
         ON CONFLICT DO NOTHING RETURNING true""",slot,"lifeline-"+secrets.token_hex(12),slots.issue()))
 
 
+async def archive_due(pool):
+    """Retire only expired slot subscriptions. The billing timeline remains intact."""
+    async with pool.acquire(timeout=3) as c,c.transaction():
+        await c.execute("SET LOCAL lock_timeout='2s'; SET LOCAL statement_timeout='5s'")
+        mode,days=await c.fetchrow("SELECT lifeline_mode,lifeline_days FROM billing_settings WHERE id=1 FOR SHARE")
+        if mode=="unlimited":
+            return []
+        # Lock the same subscription as a concurrent payment. Never archive a
+        # prepaid next period, even when the ARQ period transition is delayed.
+        rows=await c.fetch("""
+            WITH due AS MATERIALIZED (
+              SELECT s.id FROM subscriptions s
+              JOIN devices d ON d.id=s.device_id
+              JOIN subscription_periods p ON p.id=s.active_period_id
+              WHERE s.slot_mode AND s.lifeline_archived_at IS NULL
+                AND s.paid_until<=now()-make_interval(hours=>$1)
+                AND d.expires_at<=now()-make_interval(hours=>$1) AND p.ends_at<=now()
+                AND NOT EXISTS(SELECT FROM subscription_periods nx
+                               WHERE nx.subscription_id=s.id AND nx.ends_at>now())
+              ORDER BY s.paid_until,s.id LIMIT 64 FOR UPDATE OF s SKIP LOCKED
+            )
+            UPDATE subscriptions s SET lifeline_archived_at=now(),link_version=link_version+1
+            FROM due WHERE s.id=due.id RETURNING s.id
+        """,days*24 if mode=="days" else 0)
+        ids=[r["id"] for r in rows]
+        if ids:
+            # Existing slot_changed and life_slot triggers enqueue both deletes.
+            # A stale delivery cannot overwrite a newer generation / ticket.
+            await c.execute("""UPDATE subscription_slots SET revoked_at=now(),generation=generation+1
+                WHERE subscription_id=ANY($1::bigint[]) AND revoked_at IS NULL""",ids)
+            await subscriptions.audit(c,"system","subscription.archive","lifeline",
+                                      {"ids":ids,"mode":mode,"days":days if mode=="days" else 0})
+        return ids
+
+
 async def retire(pool):
     # A durable tombstone survives an offline panel and any ambiguous deletion.
     return await pool.execute("""

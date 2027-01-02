@@ -1509,15 +1509,17 @@ async function loadUsers(){
     const inactiveBadge=u.is_inactive?`<span class="ml-1 inline-block bg-orange-500/20 text-orange-400 text-[10px] px-1.5 py-0.5 rounded font-semibold uppercase" title="Ошибок рассылки: ${u.broadcast_failures||0}"><i class="fa-solid fa-ban mr-0.5"></i>заблок.</span>`:'';
     const exBadge=u.excluded_from_analytics?`<span class="ml-1 inline-block bg-gray-500/20 text-gray-400 text-[10px] px-1.5 py-0.5 rounded font-semibold uppercase" title="Вне статистики (test/family) — не учитывается в аналитике дашборда"><i class="fa-solid fa-chart-line mr-0.5"></i>вне стат.</span>`:'';
     const name=userDisplayName(u);
+    const handle=u.tg_id&&u.username?'@'+u.username.replace(/^@/,''):'';
+    const subline='ID '+u.user_id+(handle&&handle!==name?' · '+handle:'');
     const bonusCell=u.balance_bonus>0?`<span class="text-purple-300">${u.balance_bonus.toFixed(2)}</span>`:'<span class="text-gray-600">—</span>';
     const total=(u.device_count||0)+(u.devices_deleted_count||0);
     const devCell=u.devices_deleted_count>0?`${u.device_count} / <span class="text-gray-500" title="Всего за историю (current + удалённые)">${total}</span>`:`${u.device_count}`;
     return `<tr onclick="openUserDetail(${u.user_id})" class="border-t border-gray-700/60 hover:bg-gray-700/30 cursor-pointer">
       <td class="px-4 py-3"><div class="flex items-center gap-2"><span class="w-2 h-2 rounded-full ${dot}"></span>
-        <div><div class="font-semibold truncate max-w-[180px]" title="${esc(name)}">${esc(name)}${inactiveBadge}${exBadge}</div>
-        ${[u.tg_id&&u.username?'@'+u.username.replace(/^@/,''):'',u.tg_id&&telegramName(u),u.email||u.google_email].filter(v=>v&&v!==name).map(v=>'<div class="text-xs text-gray-300 break-all">'+esc(v)+'</div>').join('')}
-        ${u.tg_id&&name!=='Telegram ID '+u.tg_id?'<div class="text-xs text-gray-400">Telegram ID '+esc(u.tg_id)+'</div>':''}
-        <div class="text-xs text-gray-500 font-mono">ID ${u.user_id}${u.phone?' · '+esc(u.phone):''}</div></div></div></td>
+        <div class="user-summary">
+          <div class="font-semibold" title="${esc(name)}">${esc(name)}${inactiveBadge}${exBadge}</div>
+          <div class="text-xs text-gray-400" title="${esc(subline)}">${esc(subline)}</div>
+        </div></div></td>
       <td class="px-3 py-3 text-right font-bold ${u.balance<=0?'text-red-400':''}">${u.balance.toFixed(2)}</td>
       <td class="px-3 py-3 text-right">${bonusCell}</td>
       <td class="px-3 py-3 text-right text-green-400">${u.topup_total.toFixed(0)}₽</td>
@@ -1896,15 +1898,17 @@ async function openUserDetail(uid){
     : `<button onclick="setExcluded(${u.user_id},true)" class="text-xs bg-gray-600/20 text-gray-300 hover:bg-gray-600/30 px-3 py-1 rounded-lg font-semibold" title="Исключить из аналитики (тест/семейный аккаунт). Не влияет на биллинг/подписку"><i class="fa-solid fa-chart-line mr-1"></i>вне статистики</button>`;
   const display=userDisplayName(u);
   const altParts=[];
-  if(u.tg_id&&u.username&&u.primary_identity==='email')altParts.push('@'+u.username.replace(/^@/,''));
+  const handle=u.username?'@'+u.username.replace(/^@/,''):'';
+  if(u.tg_id&&handle&&display!==handle)altParts.push(handle);
   if(u.tg_id&&telegramName(u)&&display!==telegramName(u))altParts.push(telegramName(u));
   if(u.tg_id&&display!=='Telegram ID '+u.tg_id)altParts.push('Telegram ID '+u.tg_id);
   // Почта ЕДИНАЯ: email, иначе google_email (разделение чисто бэкендовое) — без метки «google:».
-  if(u.email && display!==u.email) altParts.push(u.email);
-  else if(u.google_email && display!==u.google_email) altParts.push(u.google_email);
+  for(const email of new Set([u.email,u.google_email])){
+    if(email&&display!==email)altParts.push(email);
+  }
   if(u.login && display!==u.login) altParts.push('login:'+u.login);
   if(u.phone) altParts.push(u.phone);
-  const altLine=altParts.length?'<div class="text-xs text-gray-500 mt-0.5">'+altParts.map(esc).join(' · ')+'</div>':'';
+  const altLine=altParts.length?'<div class="text-xs text-gray-500 mt-0.5" style="overflow-wrap:anywhere">'+altParts.map(esc).join(' · ')+'</div>':'';
   // ── Секции карточки юзера обёрнуты в свёрнутые аккордеоны ──
   // Длина карточки у активного юзера с 10+ устройствами + 100 транзакций
   // + трафик разбитый по серверам + список тарифов = >3 экранов. Скроллить

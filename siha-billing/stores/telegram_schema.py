@@ -28,6 +28,18 @@ async def migrate_phrases(c):
                 [(phrase,action) for action,words in SEEDS.items() for phrase in words])
 
 
+# The ticket is immutable, including after an account merge. Acknowledgement
+# and delivery are independent and survive hiding/re-publishing the same result.
+WINNERS="""
+CREATE TABLE IF NOT EXISTS raffle_winner_state(
+ ticket_id bigint PRIMARY KEY REFERENCES raffle_tickets,
+ read_at timestamptz,
+ notice_id bigint REFERENCES telegram_notices,
+ CHECK(read_at IS NOT NULL OR notice_id IS NOT NULL));
+CREATE INDEX IF NOT EXISTS raffle_winner_notice ON raffle_winner_state(notice_id)
+ WHERE notice_id IS NOT NULL;
+"""
+
 DDL="""
 CREATE TABLE IF NOT EXISTS telegram_star_rates(
  id smallint PRIMARY KEY CHECK(id=1), latest numeric CHECK(latest BETWEEN 10 AND 1000),
@@ -41,6 +53,8 @@ ALTER TABLE telegram_chats ADD COLUMN IF NOT EXISTS keyboard_installed boolean N
 ALTER TABLE telegram_chats ADD COLUMN IF NOT EXISTS brand_version text;
 -- A previous release deleted the keyboard carrier, so keyboard_installed alone is not proof.
 ALTER TABLE telegram_chats ADD COLUMN IF NOT EXISTS menu_message_id bigint;
+-- Only a transient checkout screen can be retired by the paid-order consumer.
+ALTER TABLE telegram_chats ADD COLUMN IF NOT EXISTS payment_ref uuid;
 CREATE TABLE IF NOT EXISTS telegram_preferences(
  id smallint PRIMARY KEY CHECK(id=1), reminders boolean NOT NULL DEFAULT true,
  days int[] NOT NULL DEFAULT '{3,1,0}', draws boolean NOT NULL DEFAULT false);
@@ -90,6 +104,10 @@ CREATE OR REPLACE TRIGGER telegram_draw_changed AFTER INSERT OR UPDATE OF stoppe
 CREATE OR REPLACE FUNCTION tg_paid_event() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF NEW.paid_at IS NULL OR OLD.paid_at IS NOT NULL THEN RETURN NEW; END IF;
+ -- Web/Mini App purchases may precede the first /start. Never clear a prior block.
+ INSERT INTO telegram_chats(tg_id)
+ SELECT tg_id FROM users WHERE user_id=NEW.user_id AND tg_id>0 AND NOT is_deleted
+ ON CONFLICT DO NOTHING;
  INSERT INTO telegram_notices(tg_id,event,kind,body,order_id)
  SELECT t.tg_id,'paid:'||NEW.id,'paid',
    CASE NEW.operation WHEN 'renew' THEN 'Подписка продлена' WHEN 'upgrade' THEN 'Лимит устройств увеличен'
@@ -113,4 +131,4 @@ BEGIN
 END $$;
 CREATE OR REPLACE TRIGGER telegram_order_paid AFTER UPDATE OF paid_at ON orders
  FOR EACH ROW EXECUTE FUNCTION tg_paid_event();
-"""
+"""+WINNERS

@@ -226,6 +226,10 @@ def test_bot_subscription_copy():
     now=datetime.now(timezone.utc)
     one=dict(access="FULL",paid_until=now+timedelta(days=30),until_at=None,devices=[],tier=3)
     assert "Осталось 30 дн." in subscription_summary([one,dict(access="expired")],now)
+    assert "Осталось 30 дн." in subscription_summary([dict(one,until_at=now+timedelta(days=37))],now)
+    life=dict(one,access="LIFELINE",paid_until=now-timedelta(days=1))
+    assert "Без ограничения срока" in subscription_summary([life],now)
+    assert "Осталось 6 дн." in subscription_summary([dict(life,until_at=now+timedelta(days=6))],now)
     for count,label in [(2,"подписки"),(4,"подписки"),(5,"подписок"),(11,"подписок"),(21,"подписка")]:
         assert subscription_summary([one]*count,now)==f"{count} {label}"
 
@@ -246,9 +250,13 @@ def test_bot_prices_and_periods():
             enumerate(((31,"350.00"),(92,"950.00"),(184,"1800.00"),(366,"3300.00")))]
     assert [ui.buy_title(p,offers) for p in offers]==[
         "Купить на 1 месяц","Купить на 3 месяца (-10%)","Купить на 6 месяцев (-14%)","Купить на 12 месяцев (-21%)"]
+    assert ui.buy_button(offers[1],offers).text=="Купить на 3 месяца (-10%) · от 950 ₽"
+    assert ui.buy_button(dict(offers[0],price_tiers={"4":"600","2":"350"}),offers).text=="Купить на 1 месяц · от 350 ₽"
     assert ui.rub("1200.00")=="1 200 ₽" and ui.rub("1200.10")=="1 200,10 ₽"
-    assert ui.tier_screen(offers[0],offers,[("4","650.00")],{}).rows[0][0].text=="4 устр. · 650 ₽ (163 ₽/устр.)"
-    assert "158 ₽/устр." in ui.tier_screen(offers[1],offers,[("2","950")],{}).rows[0][0].text
+    assert ui.tier_screen(offers[0],offers,[("4","650.00")],{}).rows[0][0].text=="4 устр. · 650 ₽ (163 ₽ за 1 устр./мес)"
+    tiers=ui.tier_screen(offers[1],offers,[("2","950")],{})
+    assert tiers.rows[0][0].text=="2 устр. · 950 ₽ (158 ₽ за 1 устр./мес)"
+    assert tiers.caption=="Купить на 3 месяца\nВыберите количество устройств."
 
 
 @pytest.mark.asyncio
@@ -405,11 +413,15 @@ async def test_allowlisted_payment_grant_renewal_rewards_notification_and_revoca
             assert not await pool.fetchval("""SELECT count(*) FROM referral_ledger l JOIN orders o ON o.id=l.order_id
                 WHERE o.user_id=$1""",uid)
             from workers import telegram_notices as notices
+            monkeypatch.setattr(project_settings,"values",lambda:dict(cabinet_url="https://cabinet.invalid"))
             notify=AsyncMock()
             for _ in range(2):
                 await notices.deliver(pool,notify)
             sent=[args.args[1] for args in notify.await_args_list if args.args[0]==tg]
             assert len(sent)==2 and all("без списания" in t and "Билетов начислено: 1" in t for t in sent)
+            assert "оформлена" in sent[0] and "продлена" in sent[1]
+            assert all(f"<code>https://cabinet.invalid/sub/s{sid}." in t and "Действует до " in t for t in sent)
+            assert all("Устройств: 1" in t and "Заказ № " in t and "Тестовая оплата" in t for t in sent)
             assert income==await revenue()
             gateway.assert_not_awaited()
     finally:

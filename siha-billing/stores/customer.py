@@ -112,15 +112,18 @@ def os_label(os_name,version):
 
 async def access(c,uid):
     items={}
-    rows=await c.fetch("""SELECT s.id,s.revision,s.link_version,s.is_trial,s.plan_id,s.next_tier,s.sync_state,
-        row_number() OVER (ORDER BY s.created_at,s.id) AS number,
+    # Number before filtering to retain the numbers printed on older receipts.
+    rows=await c.fetch("""WITH numbered AS (
+        SELECT id,row_number() OVER (ORDER BY created_at,id) AS number FROM subscriptions
+        WHERE user_id=$1 AND slot_mode)
+        SELECT s.id,s.revision,s.link_version,s.is_trial,s.plan_id,s.next_tier,s.sync_state,n.number,
         p.tier,p.price,p.terms,p.ends_at,r.access,r.until_at,r.paid_until,r.forbidden,r.paused,r.expiry_pause,
         b.hwid_delete_cooldown_minutes,b.links_beta,a.price_tiers,m.exhausted AS month_exhausted
-        FROM subscriptions s JOIN subscription_rights r USING(id)
+        FROM subscriptions s JOIN numbered n USING(id) JOIN subscription_rights r USING(id)
         JOIN subscription_periods p ON p.id=s.active_period_id CROSS JOIN billing_settings b
         LEFT JOIN plans a ON a.id=s.plan_id AND a.is_active AND a.billing_period='term'
         LEFT JOIN subscription_meter m ON m.sid=s.id
-        WHERE s.user_id=$1 AND s.slot_mode ORDER BY s.id DESC""",uid)
+        WHERE s.user_id=$1 AND s.slot_mode AND s.lifeline_archived_at IS NULL ORDER BY s.id DESC""",uid)
     for row in rows:
         rec=dict(row)
         terms=subs.unpack(rec.pop("terms"))
@@ -140,12 +143,15 @@ async def access(c,uid):
                     app_version=dev["app_version"],seen=dev["last_seen_at"],added_at=dev["added_at"],
                     keep=dev["keep"],access=dev["access"])
         data.pop("id",None)
-        items[dev["sid"]]["devices"].append(data)
+        if dev["sid"] in items:
+            items[dev["sid"]]["devices"].append(data)
     for b in await c.fetch("""SELECT s.id,b.hwid,b.permanent,b.blocked_until,b.created_at,b.device_model,b.device_os,
               EXISTS(SELECT FROM hwid_blacklist x WHERE x.hwid=b.hwid) AS restricted
         FROM subscriptions s JOIN device_hwid_blocks b ON b.device_id=s.device_id
         WHERE s.user_id=$1 AND s.slot_mode AND b.reason IN ('manual','cooldown')
         AND (b.permanent OR b.blocked_until>now()) ORDER BY b.created_at DESC""",uid):
+        if b["id"] not in items:
+            continue
         items[b["id"]]["blocks"].append(dict(
             key=handle(uid,b["id"],(b["hwid"],b["created_at"])),permanent=b["permanent"],
             until=b["blocked_until"],restricted=b["restricted"],name=b["device_model"] or b["device_os"] or "Устройство"))
@@ -184,21 +190,72 @@ async def draws(c,uid):
          SELECT FROM raffle_phone_blacklist x WHERE x.active AND x.phone=p.phone) AS restricted,
          coalesce(b.amount,0) carry FROM users u LEFT JOIN raffle_profiles p USING(user_id)
          LEFT JOIN raffle_balances b USING(user_id) WHERE u.user_id=$1""",uid)
-    rows=await c.fetch("""WITH recent AS (
-        SELECT d.* FROM raffle_draws d WHERE (d.stopped_at IS NULL AND (d.scheduled_end_at IS NULL
-        OR d.scheduled_end_at>now())) OR EXISTS(SELECT FROM raffle_draw_entries e
-            WHERE e.draw_id=d.id AND e.user_id=$1)
-        ORDER BY d.id DESC LIMIT 12)
-        SELECT d.id,d.name,d.started_at,d.show_history_period,d.scheduled_end_at,d.mode,d.step,d.stopped_at,
-          (d.stopped_at IS NULL AND (d.scheduled_end_at IS NULL OR d.scheduled_end_at>now())) AS active,
-          count(t.id) tickets,CASE WHEN d.numbers_visible THEN
-          array_agg(t.number ORDER BY t.number) FILTER(WHERE t.number IS NOT NULL) END numbers
-        FROM recent d LEFT JOIN raffle_draw_entries e ON e.draw_id=d.id AND e.user_id=$1
-        LEFT JOIN raffle_tickets t ON t.order_id=e.order_id AND t.void_at IS NULL
-        GROUP BY d.id,d.name,d.started_at,d.show_history_period,d.scheduled_end_at,d.mode,d.step,d.stopped_at,d.numbers_visible
-        ORDER BY d.id DESC""",uid)
-    step=next((d["step"] for d in rows if d["active"]),None)
-    return dict(info,remaining=max(Decimal(0),step-info["carry"]) if step else None,items=[dict(r) for r in rows])
+    page=await draw_page(c,uid)
+    step=next((d["step"] for d in page["items"] if d["active"]),None)
+    wins=await c.fetch("""SELECT d.id,array_agg(t.number::text ORDER BY array_position(d.winning_numbers,t.number)) AS matches
+        FROM raffle_draw_entries e JOIN raffle_draws d ON d.id=e.draw_id
+        JOIN raffle_tickets t ON t.order_id=e.order_id AND t.number=ANY(d.winning_numbers)
+        LEFT JOIN raffle_winner_state s ON s.ticket_id=t.id
+        WHERE e.user_id=$1 AND d.stopped_at IS NOT NULL AND d.finalized_at IS NOT NULL
+          AND d.winners_published_at IS NOT NULL AND (d.mode='instant' OR d.numbers_visible)
+          AND t.void_at IS NULL AND s.read_at IS NULL
+        GROUP BY d.id ORDER BY d.id DESC""",uid,timeout=4)
+    return dict(info,remaining=max(Decimal(0),step-info["carry"]) if step else None,
+                wins=[dict(r) for r in wins],**page)
+
+
+async def draw_page(c,uid,before=None,*,only=None):
+    rows=await c.fetch("""
+        WITH recent AS (
+          SELECT d.id,d.name,d.started_at,d.show_history_period,d.scheduled_end_at,d.mode,d.step,d.stopped_at,
+            d.numbers_visible OR d.mode='instant' AS visible,
+            (d.stopped_at IS NULL AND (d.scheduled_end_at IS NULL OR d.scheduled_end_at>now())) AS active,
+            CASE WHEN d.stopped_at IS NOT NULL AND d.finalized_at IS NOT NULL AND d.winners_published_at IS NOT NULL
+                 AND (d.mode='instant' OR d.numbers_visible) THEN d.winning_numbers ELSE '{}'::bigint[] END AS results
+          FROM raffle_draws d WHERE ($2::bigint IS NULL OR d.id<$2) AND ($3::bigint IS NULL OR d.id=$3)
+        ), page AS (
+          SELECT * FROM recent d WHERE d.active OR cardinality(d.results)>0 OR EXISTS(
+             SELECT FROM raffle_draw_entries e WHERE e.draw_id=d.id AND e.user_id=$1)
+          ORDER BY id DESC LIMIT 13
+        )
+        SELECT d.*,m.tickets,CASE WHEN d.visible THEN m.numbers END AS numbers
+        FROM page d CROSS JOIN LATERAL (
+          SELECT count(*) tickets,array_agg(t.number ORDER BY t.number) FILTER(WHERE t.number IS NOT NULL) AS numbers
+          FROM raffle_draw_entries e JOIN raffle_tickets t USING(order_id)
+          WHERE e.draw_id=d.id AND e.user_id=$1 AND t.void_at IS NULL
+        ) m ORDER BY d.id DESC""",uid,before,only,timeout=4)
+    items=[]
+    for row in rows[:12]:
+        item=dict(row)
+        own=set(item["numbers"] or ())
+        results=item.pop("results")
+        item["winning_numbers"]=list(map(str,results))
+        item["matches"]=[str(n) for n in results if n in own]
+        if own:
+            item["numbers"]=[n if n<2**53 else str(n) for n in item["numbers"]]
+        items.append(item)
+    return dict(items=items,more=len(rows)>12)
+
+
+async def acknowledge_win(c,uid,did,raw):
+    numbers=raffle.ticket_numbers(raw)
+    if not numbers:
+        raise Invalid("Не указаны выигрышные билеты.")
+    # Only the tickets shown in this banner. A later correction must remain unread.
+    async with c.transaction():
+        valid=await c.fetchval("""SELECT winning_numbers FROM raffle_draws WHERE id=$1
+            AND stopped_at IS NOT NULL AND finalized_at IS NOT NULL AND winners_published_at IS NOT NULL
+            AND (mode='instant' OR numbers_visible) FOR SHARE""",did,timeout=4)
+        if not valid or not set(numbers).issubset(valid):
+            raise Invalid("Результаты изменились. Обновите кабинет.")
+        saved=await c.fetch("""INSERT INTO raffle_winner_state AS s(ticket_id,read_at)
+            SELECT t.id,clock_timestamp() FROM raffle_tickets t JOIN raffle_draw_entries e USING(order_id)
+            WHERE t.draw_id=$1 AND e.user_id=$2 AND t.number=ANY($3::bigint[]) AND t.void_at IS NULL
+            ON CONFLICT(ticket_id) DO UPDATE SET read_at=coalesce(s.read_at,excluded.read_at)
+            RETURNING ticket_id""",did,uid,numbers,timeout=4)
+        if len(saved)!=len(numbers):
+            raise Invalid("Обновите список билетов.")
+    return {"ok":True}
 
 
 async def cabinet(pool,uid):

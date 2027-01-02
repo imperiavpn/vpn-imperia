@@ -68,7 +68,12 @@ async def draws(c,offset,limit):
         FROM page p LEFT JOIN counts c ON c.draw_id=p.id LEFT JOIN messages m ON m.draw_id=p.id ORDER BY p.id DESC
     """,limit,offset)
     telegram=await c.fetchrow("SELECT days,draws,reminders FROM telegram_preferences WHERE id=1")
-    return dict(telegram=dict(telegram),settings=dict(config),items=[dict(r) for r in rows],total=await c.fetchval("SELECT count(*) FROM raffle_draws"))
+    owners={r["id"]:[] for r in rows}
+    for owner in await raffle.winner_owners(c,[(r["id"],r["winning_numbers"]) for r in rows]):
+        owners[owner["draw_id"]].append(dict(owner))
+    return dict(telegram=dict(telegram),settings=dict(config),items=[
+        dict(r,winning_numbers=list(map(str,r["winning_numbers"])),owners=owners[r["id"]]) for r in rows],
+        total=await c.fetchval("SELECT count(*) FROM raffle_draws"))
 
 
 @router.get("")
@@ -109,7 +114,14 @@ async def change(request:Request,action:str,data:dict):
         async with asyncio.timeout(50),request.app.state.db.acquire(timeout=4) as c,c.transaction():
             await c.execute("SET LOCAL lock_timeout='4s'; SET LOCAL statement_timeout='42s'")
             result={}
-            if action=="settings":
+            if action=="winner_preview":
+                did=int(data["draw_id"])
+                numbers=raffle.ticket_numbers(data["numbers"])
+                if not await c.fetchval("""SELECT 1 FROM raffle_draws WHERE id=$1
+                        AND stopped_at IS NOT NULL AND finalized_at IS NOT NULL""",did):
+                    raise Invalid("Сначала завершите тираж.")
+                result={"owners":[dict(r) for r in await raffle.winner_owners(c,[(did,numbers)])]}
+            elif action=="settings":
                 await settings(c,actor,data)
             elif action=="telegram":
                 days=data["days"]

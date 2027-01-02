@@ -86,7 +86,7 @@ window.loadRaffles = (() => {
   setInterval(poll,15000);
   async function apply(action,data,success='Сохранено') {
     const j=await request('/'+action,data);
-    await load(action==='notify'?'Добавлено в очередь — '+j.result.queued:success);
+    await load(['notify','notify_winners'].includes(action)?'Добавлено в очередь — '+j.result.queued:success);
   }
   async function load(text='') {
     const token=++seq;
@@ -236,6 +236,88 @@ window.loadRaffles = (() => {
       dlg.showModal();
     });
   }
+  function winnerList(target,owners) {
+    const labels={pending:'В очереди',sending:'Отправляется',sent:'Отправлено',blocked:'Бот заблокирован',
+      failed:'Ошибка отправки',skipped:'Пропущено',uncertain:'Проверьте доставку'};
+    target.replaceChildren();
+    for(const [index,u] of owners.entries()){
+      const rank=el('strong',(index+1)+') Билет №'+u.number);
+      const item=el('div',undefined,'rf-winner');
+      item.append(rank);
+      if(!u.user_id||u.voided){
+        item.append(el('span',u.voided?'Билет аннулирован':'Билет не найден в этом тираже','rf-error'));
+      }else{
+        const profile=el('div');
+        const name=btn(userDisplayName(u),()=>openUserDetail(u.user_id),'rf-user');
+        name.setAttribute('aria-label','Открыть карточку пользователя '+name.textContent);
+        const channels=[u.tg_id?'Telegram':'',u.email||u.google_email?'Почта':''].filter(Boolean);
+        profile.append(name,el('small','#'+u.user_id+(channels.length?' · '+channels.join(' · '):'')));
+        item.append(profile);
+        const status=labels[u.delivery]||(!u.tg_id?'Нет Telegram':u.unavailable?'Недоступно':'Не отправлено');
+        item.append(el('small',status,u.delivery==='sent'?'rf-success':''));
+      }
+      target.append(item);
+    }
+  }
+  function winnersPanel(d,s) {
+    const saved=d.winning_numbers||[],published=!!d.winners_published_at;
+    const ref={draw_id:d.id,expected:saved,published};
+    const box=panel('Выпавшие номера · '+(published?'опубликованы':saved.length?'черновик':'не заданы'));
+    const row=line();
+    const numbers=field(row,'winning_numbers','Билеты в порядке выпадения',
+      'Укажите номера через запятую или пробел. Первый номер соответствует первому месту. Пустое поле при сохранении очищает черновик. Участники увидят результат только после публикации.',
+      saved.join(', '));
+    numbers.placeholder='Например, 12, 4, 37';
+    numbers.readOnly=published;
+    const parse=()=>numbers.value.split(/[\s,]+/).filter(Boolean);
+    const preview=el('div',undefined,'rf-winners');
+    preview.setAttribute('aria-live','polite');
+    const action=btn(published?'Снять с публикации':'Опубликовать выпавшие номера',()=>{
+      const question=published?'Скрыть результаты тиража №'+d.id+' в боте и ЛК?':
+        'Показать участникам тиража №'+d.id+' выпавшие номера в указанном порядке?';
+      if(confirm(question))return apply(published?'hide_winners':'publish_winners',
+        {...ref,confirmed:true},published?'Публикация снята.':'Результаты опубликованы в боте и ЛК.');
+    });
+    const blocked=d.mode==='grouped'&&!d.numbers_visible;
+    let timer,revision=0;
+    function update(){
+      clearTimeout(timer);
+      const token=++revision,values=parse(),dirty=values.join(',')!==saved.join(',');
+      action.disabled=!published&&(dirty||!saved.length||blocked);
+      if(!dirty||!values.length)return winnerList(preview,dirty?[]:d.owners||[]);
+      preview.textContent='Проверяем билеты…';
+      timer=setTimeout(async()=>{
+        if(!box.isConnected)return;
+        try{
+          const reply=await request('/winner_preview',{draw_id:d.id,numbers:values});
+          if(revision===token)winnerList(preview,reply.result.owners);
+        }catch(error){
+          if(revision===token)preview.replaceChildren(el('span',error.message,'rf-error'));
+        }
+      },220);
+    }
+    numbers.oninput=update;update();
+    const controls=line();
+    if(!published)controls.append(btn('Сохранить черновик',()=>apply('save_winners',
+      {...ref,numbers:parse()},'Черновик сохранён. Участники его не видят.')));
+    controls.append(action);
+    box.append(row,preview,controls);
+    if(published){
+      const eligible=(d.owners||[]).filter(u=>u.tg_id&&!u.unavailable&&!u.voided&&(!u.delivery||u.delivery==='skipped'));
+      const count=new Set(eligible.map(u=>u.user_id)).size;
+      const send=btn('Уведомить победителей в бот',()=>{
+        if(confirm('Тираж №'+d.id+'. Отправить поздравления в Telegram? Получателей: '+count+
+          '. Выигрышных билетов: '+eligible.length+'. Несколько билетов одного участника войдут в одно сообщение.'))
+          return apply('notify_winners',{...ref,confirmed:true});
+      });
+      send.disabled=blocked||!s.delivery_enabled||!s.healthy||!count;
+      const reason=!s.delivery_enabled?'Отправка сообщений отключена на стенде.':
+        !s.healthy?'Нет сигнала службы биллинга.':count?'Получателей с Telegram · '+count:'Новых получателей нет.';
+      box.append(line(send,el('span',reason)));
+    }
+    if(blocked)box.append(el('p','Результаты скрыты, пока не опубликованы номера билетов участников.'));
+    return box;
+  }
   function drawCard(d,s) {
     const box=el('article');
     const active=!d.stopped_at,group=d.mode==='grouped',ref={draw_id:d.id};
@@ -279,6 +361,7 @@ window.loadRaffles = (() => {
       },'rf-danger'));
     }
     box.append(tools);
+    if (!active && d.finalized_at) box.append(winnersPanel(d,s));
     if (!group || !active) {
       const download=line();
       const head=field(download,'header','Добавить заголовок',

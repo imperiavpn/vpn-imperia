@@ -34,3 +34,6 @@
 .CodeMirror-foldgutter-folded:after{content:"\25b8"}   /* ▸ свёрнуто */
 .CodeMirror-foldgutter-open:after{content:"\25be"}     /* ▾ развёрнуто */
 .CodeMirror-foldmarker{background:#1f2937;color:#fbbf24;border-radius:.35rem;padding:0 .4em;font-family:ui-monospace,monospace;cursor:pointer}
+#users-rows .user-summary{width:clamp(150px,22vw,220px);min-width:0}
+#users-rows .user-summary>div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:20px;height:20px}
+#users-rows .user-summary>div+div{line-height:16px;height:16px}

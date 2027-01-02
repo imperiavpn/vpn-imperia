@@ -121,7 +121,8 @@ async def site(request:Request):
     state=request.app.state
     pool=state.db
     public_values={key:v for key,v in project.values().items()
-                   if key in ("brand_name","description","support_url","channel_url","support_email","bot_url","cabinet_url")}
+                   if key in ("brand_name","description","channel_url","support_email","bot_url","cabinet_url")}
+    public_values["support_url"]=project.support_link()
     from stores import auth_policy
     from core import turnstile
     out=dict(turnstile=turnstile.public_key(),password_policy=auth_policy.public(),brand=public_values,apps=project.render(project.current("apps")),

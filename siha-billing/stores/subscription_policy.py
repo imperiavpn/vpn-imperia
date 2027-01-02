@@ -91,7 +91,13 @@ def decoy(value):
     return v
 
 
-SCHEMA = """
+ARCHIVE = """
+ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS lifeline_archived_at timestamptz;
+CREATE INDEX IF NOT EXISTS lifeline_archive_due ON subscriptions(paid_until,id)
+ WHERE slot_mode AND lifeline_archived_at IS NULL;
+"""
+
+SCHEMA = ARCHIVE + """
 ALTER TABLE billing_settings
  ADD COLUMN IF NOT EXISTS lifeline_mode text NOT NULL DEFAULT 'disabled'
      CHECK(lifeline_mode IN ('disabled','days','unlimited')),
@@ -203,7 +209,7 @@ CREATE OR REPLACE VIEW subscription_rights AS
  SELECT s.id,s.device_id,s.user_id,s.slot_mode,s.lifeline_denied,s.paid_until,
         (s.expiry_pause AND d.paused_at IS NULL) expiry_pause,d.expires_at,p.starts_at,p.ends_at,b.lifeline_mode,
         coalesce(d.is_paused,false) paused,
-        (coalesce(u.is_deleted,false) OR u.is_frozen OR u.is_chargeback_banned
+        (s.lifeline_archived_at IS NOT NULL OR coalesce(u.is_deleted,false) OR u.is_frozen OR u.is_chargeback_banned
          OR u.subscription_stopped OR d.term_blocked OR
           EXISTS(SELECT FROM subscription_meter m WHERE m.sid=s.id AND m.exhausted)) forbidden,
         CASE WHEN b.lifeline_mode='days' THEN

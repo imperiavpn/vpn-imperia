@@ -95,6 +95,23 @@ def values(data=None):
     v["referral_template"] = v["cabinet_url"]+"/?ref={user_short}" if v["cabinet_url"] else ""
     return v
 
+def support_link(*, telegram=False):
+    """Ignore a placeholder pointing to this project's own homepage."""
+    settings=values()
+    home=urlsplit(settings.get("cabinet_url") or "").hostname
+    contacts=(settings.get("support_bot_url"),settings.get("support_url"))
+    for link in (contacts if telegram else reversed(contacts)):
+        if not link:
+            continue
+        target=urlsplit(link)
+        if target.scheme!="https" or not target.hostname:
+            continue
+        if target.hostname==home and not target.path.strip("/"):
+            continue
+        return link
+    return ""
+
+
 def expand(text, data=None):
     if not text or not isinstance(text,str) or "{" not in text:
         return text

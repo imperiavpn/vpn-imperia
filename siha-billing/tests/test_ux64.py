@@ -111,6 +111,10 @@ async def test_telegram_update_search_and_old_card(pool,monkeypatch):
     report=await auth.merge(pool,uid,token,"telegram",dict(id=rid,code=otp))
     await auth.merge(pool,uid,token,"confirm",dict(id=rid,revision=report["revision"]))
     assert not await auth.session(pool,token)
+    async with pool.acquire() as c:
+        for query in (email,"@"+profile.username,"Артур Синицын",str(tg),str(uid)):
+            result=await users_store.get_users(c,search=query)
+            assert any(row["user_id"]==uid for row in result["users"])
     request=NS(app=NS(state=NS(db=pool)))
     for module in (users,dashboard):
         monkeypatch.setattr(module,"_is_authed",lambda r:True)

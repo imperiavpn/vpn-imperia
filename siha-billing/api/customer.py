@@ -161,6 +161,13 @@ async def dispatch(op,request):
         response.delete_cookie(SESSION)
         return response
     if op=="me":
+        if data.get("section")=="draws":
+            async with pool.acquire(timeout=3) as c:
+                if data.get("action")=="read":
+                    return await customer.acknowledge_win(c,uid,integer(data["draw_id"]),data["numbers"])
+                if "draw_id" in data:
+                    return await customer.draw_page(c,uid,only=integer(data["draw_id"]))
+                return await customer.draw_page(c,uid,integer(data["before"]))
         view=await customer.cabinet(pool,uid)
         if preview:
             preview.present_devices(view)

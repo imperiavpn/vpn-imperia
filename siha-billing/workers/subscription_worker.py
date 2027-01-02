@@ -186,6 +186,8 @@ async def run():
                         running[-2]=asyncio.create_task(monthly_traffic.reconcile(pool))
                     await lifeline.retire(pool)
                     if time.monotonic()-last>4:
+                        if -3 not in running:
+                            running[-3]=asyncio.create_task(lifeline.archive_due(pool))
                         await slots.rotate_due(pool)
                         await pool.execute("""INSERT INTO subscription_node_sync(server_id)
                             SELECT id FROM servers WHERE is_active ON CONFLICT DO NOTHING""")
